@@ -59,7 +59,7 @@ func (m model) left() int {
 		return m.w
 	}
 	if m.page == list {
-		return m.w - max(44, m.w*2/5)
+		return m.w - max(50, m.w*9/20)
 	}
 	return max(62, m.w/2)
 }

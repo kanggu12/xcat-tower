@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kanggu12/xcat-tower/internal/core/nodes"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/engine/prune"
 	"github.com/kanggu12/xcat-tower/internal/front/mark"
@@ -44,6 +45,9 @@ func (t Text) Spare(p *prune.Plan, all bool, now time.Time) {
 			if i.Rest {
 				fit = words.T("build.half-gone")
 			}
+			if i.Only {
+				fit = words.T("prune.far", strings.Join(nodes.Fold(i.Far), ","))
+			}
 			rows = append(rows, []string{i.Name, fit, room, made})
 			continue
 		}
@@ -72,7 +76,7 @@ func (t Text) Spare(p *prune.Plan, all bool, now time.Time) {
 	}
 	for _, i := range goes {
 		// Those that were made here have nothing in them that somebody put there.
-		if !i.Named || !i.Root && len(i.Files) == 0 {
+		if !i.Named || i.Only || !i.Root && len(i.Files) == 0 {
 			continue
 		}
 		files := slices.Concat(i.Files, i.Temps)
@@ -102,14 +106,18 @@ func (t Text) Spare(p *prune.Plan, all bool, now time.Time) {
 		}
 		fmt.Fprintln(t.W, words.T("prune.rest", words.Count(used+newest+others), strings.Join(parts, ", ")))
 	}
-	if len(rows) > 0 && p.Served {
-		fmt.Fprintln(t.W, words.T("prune.served"))
+	if len(p.Servers) > 0 && slices.ContainsFunc(goes, func(i *prune.Item) bool { return !i.Only }) {
+		fmt.Fprintln(t.W, words.T("prune.served", strings.Join(nodes.Fold(p.Servers), ",")))
 	}
 }
 
 // Spare writes a line for each image that was looked at.
 func (l Lines) Spare(p *prune.Plan) {
 	for _, i := range p.Images {
+		on := append([]string{}, p.Servers...)
+		if i.Only {
+			on = i.Far
+		}
 		_ = l.enc.Encode(struct {
 			Type   string     `json:"type"`
 			Image  string     `json:"image"`
@@ -121,7 +129,8 @@ func (l Lines) Spare(p *prune.Plan) {
 			Made   *time.Time `json:"made"`
 			Files  []string   `json:"files"`
 			Copies string     `json:"copies"`      // The folder that nodes load its kernel from.
-			Served bool       `json:"copies_stay"` // Service nodes can have copies, and those stay.
-		}{"prune", i.Name, i.Folder, i.Why == nil, whyOf(i.Why), i.Rest, i.Size, moment(i.Made), slices.Concat(i.Files, i.Temps), i.Copies, p.Served})
+			On     []string   `json:"copies_on"`   // The service nodes that can have copies, which go, too.
+			Only   bool       `json:"only_copies"` // It is gone here, and only those are left.
+		}{"prune", i.Name, i.Folder, i.Why == nil, whyOf(i.Why), i.Rest, i.Size, moment(i.Made), slices.Concat(i.Files, i.Temps), i.Copies, on, i.Only})
 	}
 }

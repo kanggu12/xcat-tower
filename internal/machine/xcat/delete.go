@@ -19,7 +19,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/kanggu12/xcat-tower/internal/core/cluster"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/spare"
 	"github.com/kanggu12/xcat-tower/internal/machine/run"
@@ -321,20 +320,6 @@ func SharedTFTP(site map[string]string) bool {
 		return false
 	}
 	return true
-}
-
-// Elsewhere returns the other machine that has the boot files of a node, or "". here tells
-// of a name whether it is this machine.
-func Elsewhere(n cluster.Node, site map[string]string, here func(string) bool) string {
-	if SharedTFTP(site) {
-		return ""
-	}
-	for _, server := range []string{n.ServiceNode, n.TFTPServer} {
-		if server != "" && server != "<xcatmaster>" && server != site["master"] && !here(server) {
-			return server
-		}
-	}
-	return ""
 }
 
 // TFTPDir is where nodes load from.

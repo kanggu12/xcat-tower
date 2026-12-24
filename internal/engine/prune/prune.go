@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
@@ -44,6 +45,8 @@ type Machine interface {
 	Given(ctx context.Context) ([]spare.Given, error)
 	Nodes(ctx context.Context) ([]cluster.Node, error)
 	BootFiles(tftp string, nodes map[string]bool) ([]spare.Boot, error)
+	BootsOf(ctx context.Context, server string, tftp []string, nodes map[string]bool) ([]spare.Boot, error)
+	Unload(ctx context.Context, server, name, folder string, tftp []string) (left []string, err error)
 	Running(ctx context.Context, names []string, heard func(map[string]fact.Of[state.Running])) map[string]fact.Of[state.Running]
 	Power(ctx context.Context, nodes []cluster.Node) map[string]fact.Of[bool]
 	Here(ctx context.Context, host string) bool
@@ -88,6 +91,7 @@ type Item struct {
 
 	Temps  []string `json:"temps,omitempty"`  // What newer versions of rmimage delete there, too.
 	Copies string   `json:"copies,omitempty"` // The folder that nodes load from, when it is there.
+	Only   bool     `json:"only,omitempty"`   // It is gone here, and is left on service nodes.
 
 	Record *image.Record `json:"-"` // What is kept about it, when it was made here.
 	Why    error         `json:"-"` // Why it stays, or nil.
@@ -95,8 +99,8 @@ type Item struct {
 
 // Plan is what can be deleted, and what stays.
 type Plan struct {
-	Images []*Item
-	Served bool // Some nodes get their images from service nodes, which can have copies.
+	Images  []*Item
+	Servers []string // The service nodes that can have copies, which go, too.
 }
 
 // Plan finds out what can be deleted: of the images with these names, or of all that
@@ -130,13 +134,18 @@ func (p *Pruner) Plan(ctx context.Context, names []string, o Order) (*Plan, erro
 		}
 		slices.SortFunc(of, nodes.Compare)
 	}
-	all := &Plan{Served: slices.ContainsFunc(w.nodes, func(n cluster.Node) bool { return n.ServiceNode != "" })}
+	for name, d := range w.deletions {
+		if w.far(d) && (len(names) == 0 || chosen[name]) && !slices.Contains(of, name) {
+			of = append(of, name)
+		}
+	}
+	all := &Plan{Servers: w.copies()}
 	for _, name := range of {
 		i, err := w.judge(name, chosen, o.ignore())
 		if err != nil {
 			return nil, err
 		}
-		if len(names) == 0 && !i.Rest && !w.here(name) {
+		if len(names) == 0 && !i.Rest && !i.Only && !w.here(name) {
 			continue // Somebody has made it again, and it is theirs.
 		}
 		if i.Why == nil && i.Size == 0 && i.Root { // Nobody has kept how much room it takes.
@@ -160,6 +169,24 @@ type world struct {
 	deletions map[string]*image.Deletion
 	uses      spare.Uses
 	places    *disk.Places
+	servers   []string // The service nodes.
+	tftp      []string // The folders that nodes load from.
+}
+
+// copies are the service nodes that have files of their own that nodes load.
+func (w *world) copies() []string {
+	if xcat.SharedInstall(w.site) && xcat.SharedTFTP(w.site) {
+		return nil
+	}
+	return w.servers
+}
+
+// far reports whether an image that is gone here is still on service nodes. One that was
+// made again by its name has its copies, and nobody knows which they are.
+func (w *world) far(d *image.Deletion) bool {
+	_, defined := w.images[d.Name]
+	return !d.Gone.IsZero() && !defined && slices.ContainsFunc(d.Far, func(s string) bool { return slices.Contains(w.copies(), s) }) &&
+		!slices.ContainsFunc(w.others, func(o spare.Other) bool { return filepath.Clean(o.Folder) == filepath.Clean(d.Folder) })
 }
 
 // read reads all but what the nodes say.
@@ -180,18 +207,37 @@ func (p *Pruner) read(ctx context.Context) (*world, error) {
 	if w.uses.Given, err = p.Machine.Given(ctx); err != nil {
 		return nil, err
 	}
+	here := map[string]bool{}
+	mine := func(s string) bool {
+		if _, ok := here[s]; !ok {
+			here[s] = p.Machine.Here(ctx, s)
+		}
+		return here[s]
+	}
 	known, tftp := map[string]bool{}, map[string]bool{xcat.TFTPDir(w.site): true}
 	for _, n := range w.nodes {
 		known[n.Name] = true
 		if n.TFTPDir != "" {
 			tftp[n.TFTPDir] = true
 		}
-		if server := xcat.Elsewhere(n, w.site, func(s string) bool { return p.Machine.Here(ctx, s) }); server != "" {
-			return nil, reason.New(reason.OnServiceN, server)
+		from := cluster.Node{TFTPServer: n.TFTPServer} // It is another one than its service node where somebody has set one.
+		for _, s := range append(xcat.Servers(n, w.site, mine), xcat.Servers(from, w.site, mine)...) {
+			if !slices.Contains(w.servers, s) {
+				w.servers = append(w.servers, s)
+			}
 		}
 	}
-	for _, dir := range slices.Sorted(maps.Keys(tftp)) {
+	slices.SortFunc(w.servers, nodes.Compare)
+	w.tftp = slices.Sorted(maps.Keys(tftp))
+	for _, dir := range w.tftp {
 		boots, err := p.Machine.BootFiles(dir, known)
+		if err != nil {
+			return nil, err
+		}
+		w.uses.Boots = append(w.uses.Boots, boots...)
+	}
+	if !xcat.SharedTFTP(w.site) {
+		boots, err := w.served(ctx, known)
 		if err != nil {
 			return nil, err
 		}
@@ -247,6 +293,45 @@ func (p *Pruner) read(ctx context.Context) (*world, error) {
 		w.images[i.Name] = i
 	}
 	return w, nil
+}
+
+// served reads the boot files that service nodes have for themselves. One that says nothing
+// may start nodes with any image.
+func (w *world) served(ctx context.Context, known map[string]bool) ([]spare.Boot, error) {
+	boots, errs := make([][]spare.Boot, len(w.servers)), make([]error, len(w.servers))
+	each(w.servers, func(i int, s string) { boots[i], errs[i] = w.Machine.BootsOf(ctx, s, w.tftp, known) })
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	for i, err := range errs {
+		if err != nil {
+			return nil, reason.New(reason.ServersUnseen, w.servers[i]+": "+say(err))
+		}
+	}
+	return slices.Concat(boots...), nil
+}
+
+// say is an error as it goes into the text of another one.
+func say(err error) string {
+	var r *reason.Reason
+	if errors.As(err, &r) && r.About != "" {
+		return r.About
+	}
+	return err.Error()
+}
+
+// each does something with each service node, a few at the same time.
+func each(servers []string, do func(i int, s string)) {
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 16)
+	for i, s := range servers {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			do(i, s)
+		})
+	}
+	wg.Wait()
 }
 
 // ask asks the nodes what they run.
@@ -323,6 +408,9 @@ func (w *world) here(name string) bool {
 func (w *world) judge(name string, chosen map[string]bool, not spare.Ignore) (*Item, error) {
 	d := w.deletions[name]
 	i, defined := w.images[name]
+	if d != nil && w.far(d) {
+		return &Item{Deletion: *d, Named: chosen[name], Only: true}, nil
+	}
 	it := &Item{Deletion: image.Deletion{Name: name, Folder: i.RootImgDir}, Named: chosen[name]}
 	if r := w.made[name]; r != nil {
 		it.Record, it.Made = r, r.At

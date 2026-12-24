@@ -52,6 +52,9 @@ func (p *Pruner) delete(ctx context.Context, o Order, shown *Item, say func(stri
 		return err
 	}
 	defer lock.Release()
+	if shown.Only {
+		return p.rest(ctx, name, say)
+	}
 	chosen := map[string]bool{}
 	for _, i := range o.Images {
 		if i.Named {
@@ -193,21 +196,101 @@ func (p *Pruner) finish(ctx context.Context, w *world, last *Item, before, d *im
 	if err := disk.Settle(filepath.Dir(last.Folder), filepath.Dir(xcat.Copies(w.site, name))); err != nil {
 		return err
 	}
-	d.Gone = p.Now().UTC()
+	d.Gone, d.Far = p.Now().UTC(), w.copies()
+	if others != nil { // The copies belong to that one, too.
+		d.Far = nil
+	}
 	if err := p.Store.SaveDeletion(d); err != nil {
 		return err
 	}
-	stays := "" // Or what is still in the folder.
-	if len(left) > 0 {
-		stays = last.Folder + ": " + strings.Join(left, ", ")
+	if len(d.Far) > 0 {
+		if err := say(strings.Join(d.Far, ", ")); err != nil {
+			return err
+		}
 	}
-	if err := say(stays); err != nil { // In the place of the last command.
+	stay, copied := p.unload(ctx, w, d)
+	if len(left) > 0 {
+		stay = append([]string{last.Folder + ": " + strings.Join(left, ", ")}, stay...)
+	}
+	if err := say(strings.Join(stay, ", ")); err != nil { // In the place of the last command.
 		return err
 	}
 	if others != nil {
 		return others
 	}
-	return p.late(ctx, w, last)
+	if err := p.late(ctx, w, last); err != nil {
+		return err
+	}
+	return copied
+}
+
+// rest deletes what is left on service nodes of an image that is gone here.
+func (p *Pruner) rest(ctx context.Context, name string, say func(string) error) error {
+	w, err := p.read(ctx)
+	if err != nil {
+		return err
+	}
+	d := w.deletions[name]
+	if d == nil || !w.far(d) { // Somebody has made it again since.
+		return &kept{reason.New(reason.Replaced, name)}
+	}
+	use, err := w.uses.Of(spare.Image{Image: cluster.Image{Name: name, RootImgDir: d.Folder}, Folder: d.Folder, ID: d.ID}, spare.Ignore{Ways: true}, w.places.In)
+	if err != nil {
+		return err
+	}
+	if use != nil {
+		return &kept{use}
+	}
+	if err := say(strings.Join(d.Far, ", ")); err != nil {
+		return err
+	}
+	left, why := p.unload(ctx, w, d)
+	if err := say(strings.Join(left, ", ")); err != nil {
+		return err
+	}
+	return why
+}
+
+// unload deletes the copies that service nodes have of an image that is gone here, and
+// returns what else is in their folders. Those that do not do it stay on record for the next
+// time.
+func (p *Pruner) unload(ctx context.Context, w *world, d *image.Deletion) (stay []string, why error) {
+	var servers []string
+	for _, s := range d.Far {
+		if slices.Contains(w.copies(), s) { // Others are none any more.
+			servers = append(servers, s)
+		}
+	}
+	folder, tftp := filepath.Clean(d.Folder), w.tftp
+	if xcat.SharedInstall(w.site) {
+		folder = ""
+	}
+	if xcat.SharedTFTP(w.site) {
+		tftp = nil
+	}
+	left, errs := make([][]string, len(servers)), make([]error, len(servers))
+	each(servers, func(i int, s string) { left[i], errs[i] = p.Machine.Unload(ctx, s, d.Name, folder, tftp) })
+	had := d.Far
+	d.Far = nil
+	var bad []string
+	for i, s := range servers {
+		if errs[i] != nil {
+			d.Far = append(d.Far, s)
+			bad = append(bad, s+": "+say(errs[i]))
+		}
+		for _, l := range left[i] {
+			stay = append(stay, s+":"+l)
+		}
+	}
+	if len(had) > 0 {
+		if err := p.Store.SaveDeletion(d); err != nil {
+			return stay, err
+		}
+	}
+	if len(bad) > 0 {
+		return stay, work.Pass(reason.New(reason.CopiesStay, strings.Join(bad, ", ")))
+	}
+	return stay, nil
 }
 
 // still judges an image again. It returns a kept when it cannot go any more, or is not

@@ -264,6 +264,11 @@ func Checked(c doctor.Check) string {
 		dir, free, _ := strings.Cut(c.About, " ")
 		n, _ := strconv.ParseInt(free, 10, 64)
 		return words.T("doctor.space.free", dir, Size(n))
+	case doctor.Servers:
+		if fact.Is(c.OK, false) {
+			return words.T("doctor.service-nodes.bad", strings.Join(nodes.Fold(strings.Split(c.About, ",")), ","))
+		}
+		return words.T("doctor.service-nodes.all", c.About)
 	case doctor.Nodes:
 		n := append(strings.Split(c.About, "/"), "", "")
 		if !c.OK.Known() {

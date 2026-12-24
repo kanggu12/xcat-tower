@@ -418,11 +418,11 @@ func TestWhatIsNotKnownKeepsEverything(t *testing.T) {
 		"a pattern of an empty group": func(f *fake, _ *Pruner) { f.given = append(f.given, spare.Given{To: "gpu", Pattern: true}) },
 		"boot files are elsewhere": func(f *fake, _ *Pruner) {
 			f.site["sharedtftp"] = "0"
-			f.nodes[0].ServiceNode = "sn1"
+			f.nodes[0].ServiceNode, f.silent = "sn1", map[string]error{"sn1": errors.New("timed out")}
 		},
 		"boot files are on another server": func(f *fake, _ *Pruner) {
 			f.site["sharedtftp"] = "0"
-			f.nodes[0].ServiceNode, f.nodes[0].TFTPServer = "10.0.0.1", "sn1"
+			f.nodes[0].ServiceNode, f.nodes[0].TFTPServer, f.silent = "sn2", "sn1", map[string]error{"sn1": errors.New("timed out")}
 		},
 		"a record of an image": func(f *fake, _ *Pruner) { f.write(f.dir+"/state/images/r.2.json", "{") },
 		"a record of a deletion": func(f *fake, _ *Pruner) {
@@ -1123,21 +1123,105 @@ func TestALateAssignment(t *testing.T) {
 	}
 }
 
-// Nodes of a service node that has the same boot files are no reason to stop.
+// Service nodes can start nodes with images, too, and have copies of them.
 func TestServiceNodes(t *testing.T) {
-	f, p := site(t)
-	f.nodes = append(f.nodes, cluster.Node{Name: "cn3", ServiceNode: "sn1"})
-	f.power["cn3"], f.running["cn3"] = fact.Some(false), fact.Unknown[state.Running](nil)
+	setup := func(t *testing.T, tftp, install string) (*fake, *Pruner) {
+		f, p := site(t)
+		f.nodes = append(f.nodes, cluster.Node{Name: "cn3", ServiceNode: "sn1,sn2"}, cluster.Node{Name: "cn4", ServiceNode: "10.0.0.1"}) // The last one is this machine.
+		for _, n := range []string{"cn3", "cn4"} {
+			f.power[n], f.running[n] = fact.Some(false), fact.Unknown[state.Running](nil)
+		}
+		f.site["sharedtftp"], f.site["installloc"] = tftp, install
+		f.serves = map[string][]spare.Boot{"sn1": {{Path: "sn1:/tftpboot/xcat/xnba/nodes/cn3", Text: "xcat/osimage/r.2/kernel"}}}
+		f.silent = map[string]error{}
+		return f, p
+	}
+	unloads := func(f *fake) []string {
+		all := slices.DeleteFunc(slices.Clone(f.did), func(l string) bool { return !strings.HasPrefix(l, "unload") })
+		slices.Sort(all)
+		return all
+	}
+
+	// Each has all files of its own.
+	f, p := setup(t, "0", "")
 	found, err := p.Plan(t.Context(), nil, Order{})
-	if err != nil || !found.Served {
+	if err != nil || !slices.Equal(found.Servers, []string{"sn1", "sn2"}) {
+		t.Fatalf("got %+v, %v", found, err)
+	}
+	o, stay := p.plan(t, Order{})
+	if o.names() != "r.1" || stay["r.2"] != reason.InBootFile {
+		t.Errorf("%s would go, %v stay", o.names(), stay)
+	}
+	f.left = []string{"/install/netboot/os/x86_64/r.1/rootimg"}
+	k := p.run(t, t.Context(), o)
+	if k.Err != nil || !strings.Contains(k.Steps[0].Says, "sn2:/install/netboot/os/x86_64/r.1/rootimg") {
+		t.Errorf("got %v, says %q", k.Err, k.Steps[0].Says)
+	}
+	if got := unloads(f); !slices.Equal(got, []string{"unload sn1 r.1 true 1", "unload sn2 r.1 true 1"}) {
+		t.Errorf("did %v", got)
+	}
+
+	// One that does not say what it starts nodes with keeps everything.
+	f.silent["sn2"] = reason.New(reason.SSH, "No route to host")
+	if _, err := p.Plan(t.Context(), nil, Order{}); err == nil || err.Error() != "servers-unseen: sn2: No route to host" {
+		t.Errorf("got %v", err)
+	}
+
+	// The boot files are here, and one that is off keeps nothing. Its copies go the next time.
+	f, p = setup(t, "", "")
+	f.silent["sn2"] = reason.New(reason.SSH, "No route to host")
+	o, _ = p.plan(t, Order{})
+	if o.names() != "r.1 r.2" {
+		t.Errorf("%s would go", o.names())
+	}
+	k = p.run(t, t.Context(), o)
+	if code(k.Err) != reason.CopiesStay || len(k.Steps) != 2 || k.Steps[0].Err == nil || k.Steps[0].Err.Error() != "copies-stay: sn2: No route to host" {
+		t.Errorf("got %v, %+v", k.Err, k.Steps)
+	}
+	if got := unloads(f); !slices.Equal(got, []string{"unload sn1 r.1 true 0", "unload sn1 r.2 true 0"}) {
+		t.Errorf("did %v", got)
+	}
+	f.silent, f.did = map[string]error{}, nil
+	f.put("r.2") // Somebody has made that one again, and copied it.
+	o, _ = p.plan(t, Order{})
+	if o.names() != "r.1" || !o.Images[0].Only || !slices.Equal(o.Images[0].Far, []string{"sn2"}) {
+		t.Fatalf("%s would go: %+v", o.names(), o.Images)
+	}
+	if k = p.run(t, t.Context(), o); k.Err != nil {
+		t.Error(k.Err)
+	}
+	if !slices.Equal(f.did, []string{"unload sn2 r.1 true 0"}) {
+		t.Errorf("did %v", f.did)
+	}
+	if o, _ = p.plan(t, Order{}); len(o.Images) > 0 {
+		t.Errorf("%s would go again", o.names())
+	}
+
+	// Somebody gives it to a node between the question and the deletion: it is as good as made again.
+	f, p = setup(t, "", "")
+	f.silent["sn2"] = errors.New("timed out")
+	o, _ = p.plan(t, Order{})
+	p.run(t, t.Context(), o)
+	f.silent, f.did = map[string]error{}, nil
+	o, _ = p.plan(t, Order{})
+	f.boots = append(f.boots, spare.Boot{Path: "/tftpboot/xcat/xnba/nodes/cn3", Text: "xcat/osimage/r.1/kernel"})
+	if k = p.run(t, t.Context(), o); code(k.Err) != reason.InBootFile || !slices.Equal(f.did, []string{"unload sn2 r.2 true 0"}) {
+		t.Errorf("got %v, did %v", k.Err, f.did)
+	}
+
+	// Only the kernels are their own, and then nothing is.
+	f, p = setup(t, "0", "/install")
+	o, _ = p.plan(t, Order{})
+	p.run(t, t.Context(), o)
+	if got := unloads(f); !slices.Equal(got, []string{"unload sn1 r.1 false 1", "unload sn2 r.1 false 1"}) {
+		t.Errorf("did %v", got)
+	}
+	f, p = setup(t, "1", "/install")
+	if found, err = p.Plan(t.Context(), nil, Order{}); err != nil || len(found.Servers) > 0 {
 		t.Errorf("got %+v, %v", found, err)
 	}
-	f.site["sharedtftp"] = "no"
-	if _, err := p.Plan(t.Context(), nil, Order{}); code(err) != reason.OnServiceN {
-		t.Errorf("got %v", err)
-	}
-	f.nodes[3].ServiceNode = "10.0.0.1" // It is this machine.
-	if _, err := p.Plan(t.Context(), nil, Order{}); err != nil {
-		t.Errorf("got %v", err)
+	o, _ = p.plan(t, Order{})
+	if p.run(t, t.Context(), o); len(unloads(f)) > 0 {
+		t.Errorf("did %v", f.did)
 	}
 }

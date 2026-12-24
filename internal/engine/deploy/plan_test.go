@@ -178,7 +178,7 @@ func TestAPlanWithServiceNodes(t *testing.T) {
 	}
 	is(t, got, "n1 to=new", "n2 to=new", "n3 to=new", "n5 to=new", "n6 to=new", "n7 to=new", "n4: server-silent: sn4")
 	is(t, cargo(p), "new to sn2 for n2,n3", "new to sn3 for n7")
-	if !p.Copies || p.ServerFanout != 7 || !slices.Equal(p.Nodes[2].Servers, []string{"sn2", "sn4"}) || p.Nodes[3].Servers != nil && len(p.Nodes[3].Servers) > 0 {
+	if !p.Copies || p.ServerFanout != 7 || !slices.Equal(p.Nodes[2].Servers, []string{"sn2", "sn4"}) || len(p.Nodes[3].Servers) > 0 {
 		t.Errorf("got %+v", p.Plan)
 	}
 	if len(s.g.asked) != 3 || s.g.asked[0].Images[0].TFTP != "/tftpboot" {

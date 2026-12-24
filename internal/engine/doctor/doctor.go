@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
+	"github.com/kanggu12/xcat-tower/internal/core/nodes"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
@@ -24,6 +25,7 @@ const (
 	Commands  = "commands"
 	Site      = "site"
 	Space     = "space"
+	Servers   = "service-nodes"
 	Nodes     = "nodes"
 	Images    = "images"
 	Boot      = "boot"
@@ -91,6 +93,20 @@ func Run(ctx context.Context, src Source) []Check {
 	if err != nil {
 		add(Nodes, false, "", err)
 		return all
+	}
+	if len(v.Servers) > 0 { // Most clusters have none, and then there is nothing to say.
+		var silent []string
+		for s, why := range v.Servers {
+			if why != nil {
+				silent = append(silent, s)
+			}
+		}
+		slices.SortFunc(silent, nodes.Compare)
+		about := strconv.Itoa(len(v.Servers))
+		if len(silent) > 0 {
+			about = strings.Join(silent, ",")
+		}
+		add(Servers, len(silent) == 0, about, nil)
 	}
 	compute, should, answer := 0, 0, 0
 	var asking error // Why nodes were not even asked.

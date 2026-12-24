@@ -21,6 +21,8 @@ type odd struct {
 	off, silent bool  // Every node is.
 	asking      error // Why none of them could be asked.
 	device      bool  // There is a switch, which nobody asks.
+	behind      bool  // They have service nodes.
+	gone        error // Why the second one of these says nothing.
 	boot        fact.Of[string]
 	packed      *xcat.Packed
 	loads       error
@@ -37,6 +39,10 @@ func (o odd) Nodes(ctx context.Context) ([]cluster.Node, error) {
 		if n.Name == "c001" || n.Name == "c002" {
 			some = append(some, n)
 		}
+	}
+	if o.behind {
+		some[0].ServiceNode, some[1].ServiceNode = "s001", "s002"
+		some = append(some, cluster.Node{Name: "s001", Mgt: "ipmi", Arch: "x86_64"}, cluster.Node{Name: "s002", Mgt: "ipmi", Arch: "x86_64"})
 	}
 	if o.device {
 		some = append(some, cluster.Node{Name: "sw1", NodeType: "switch"})
@@ -74,6 +80,13 @@ func (o odd) BootFile(tftp string, n cluster.Node) xcat.Boot {
 	return b
 }
 
+func (o odd) Served(ctx context.Context, e xcat.Errand) xcat.Served {
+	if e.Server == "s002" && o.gone != nil {
+		return xcat.Served{Why: o.gone}
+	}
+	return o.Cluster.Served(ctx, e)
+}
+
 func (o odd) Packed(i cluster.Image) xcat.Packed {
 	if o.packed != nil {
 		return *o.packed
@@ -104,6 +117,8 @@ func TestEachCheck(t *testing.T) {
 		{"no daemon", odd{free: plenty, version: refused}, doctor.XCAT, "?", "permission denied"},
 		{"a profile that is wrong", odd{free: plenty, profiles: reason.New(reason.CutShort, "")}, doctor.Profiles, "no", "cut-short"},
 		{"xCAT did not say which nodes it has", odd{free: plenty, profiles: refused}, doctor.Profiles, "?", "permission denied"},
+		{"all service nodes answer", odd{free: plenty, behind: true}, doctor.Servers, "yes", "2"},
+		{"one does not", odd{free: plenty, behind: true, gone: errors.New("timed out")}, doctor.Servers, "no", "s002"},
 		{"nobody answers", odd{free: plenty, silent: true}, doctor.Nodes, "no", "0/2/2"},
 		{"every node is off", odd{free: plenty, off: true, device: true}, doctor.Nodes, "?", "0/0/2"},
 		{"the nodes were not asked", odd{free: plenty, asking: reason.New(reason.AskFailed, "no key")}, doctor.Nodes, "?", "ask-failed: no key"},

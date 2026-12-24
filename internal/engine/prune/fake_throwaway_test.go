@@ -5,6 +5,7 @@ package prune
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,6 +58,10 @@ type fake struct {
 	dies    bool              // The daemon goes when it has deleted one file, deep in the rootimg.
 	users   []string
 	did     []string // What has changed anything.
+	mu      sync.Mutex
+	serves  map[string][]spare.Boot // The boot files of service nodes.
+	silent  map[string]error        // Service nodes that do not answer.
+	left    []string                // What they do not delete.
 }
 
 func (f *fake) at(step string) error {
@@ -107,6 +113,26 @@ func (f *fake) BootFiles(tftp string, _ map[string]bool) ([]spare.Boot, error) {
 		return f.other[tftp], err
 	}
 	return f.boots, err
+}
+
+func (f *fake) BootsOf(_ context.Context, server string, tftp []string, _ map[string]bool) ([]spare.Boot, error) {
+	if !slices.Contains(tftp, f.site["tftpdir"]) {
+		f.t.Errorf("asked for the boot files in %v", tftp)
+	}
+	return f.serves[server], f.silent[server]
+}
+
+func (f *fake) Unload(_ context.Context, server, name, folder string, tftp []string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.silent[server] != nil {
+		return nil, f.silent[server]
+	}
+	if f.images[name] != nil {
+		f.t.Errorf("copies of %s would go, and it is there", name)
+	}
+	f.did = append(f.did, fmt.Sprintf("unload %s %s %v %d", server, name, folder != "", len(tftp)))
+	return f.left, nil
 }
 
 func (f *fake) Running(context.Context, []string, func(map[string]fact.Of[state.Running])) map[string]fact.Of[state.Running] {

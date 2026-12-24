@@ -13,7 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kanggu12/xcat-tower/internal/core/cluster"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/spare"
 	"github.com/kanggu12/xcat-tower/internal/machine/run"
@@ -308,27 +307,6 @@ func TestBootFiles(t *testing.T) {
 	}
 	if got, err := x.BootFiles(dir, nil); err == nil {
 		t.Errorf("got %v", got)
-	}
-}
-
-func TestElsewhere(t *testing.T) {
-	here := func(s string) bool { return s == "mn1" }
-	for _, c := range []struct {
-		shared string
-		n      cluster.Node
-		want   string
-	}{
-		{"0", cluster.Node{}, ""},
-		{"0", cluster.Node{ServiceNode: "sn1"}, "sn1"},
-		{"0", cluster.Node{ServiceNode: "mn1", TFTPServer: "sn1"}, "sn1"},
-		{"0", cluster.Node{TFTPServer: "sn1"}, "sn1"},
-		{"0", cluster.Node{ServiceNode: "mn1", TFTPServer: "10.0.0.1"}, ""},
-		{"0", cluster.Node{ServiceNode: "sn1", TFTPServer: "<xcatmaster>"}, "sn1"},
-		{"1", cluster.Node{ServiceNode: "sn1", TFTPServer: "sn1"}, ""}, // They have the same files.
-	} {
-		if got := Elsewhere(c.n, map[string]string{"sharedtftp": c.shared, "master": "10.0.0.1"}, here); got != c.want {
-			t.Errorf("%+v: got %q", c.n, got)
-		}
 	}
 }
 

@@ -86,6 +86,7 @@ type Deletion struct {
 	Began     time.Time `json:"began,omitzero"`     // From here on, files of it can be missing.
 	Undefined time.Time `json:"undefined,omitzero"` // From here on, a definition can be a new one.
 	Gone      time.Time `json:"gone,omitzero"`
+	Far       []string  `json:"far,omitempty"` // The service nodes that can still have copies of its files.
 }
 
 // Half reports whether an image can be neither used nor taken for deleted.

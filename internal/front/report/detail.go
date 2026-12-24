@@ -108,6 +108,19 @@ func NodeRows(v *look.View, n look.Node) []Row {
 	case n.Queue.Why() != fact.ErrNotAsked:
 		rows = append(rows, Row{words.T("node.scheduler"), words.State(state.Unknown), words.Why(n.Queue.Why())})
 	}
+	if len(n.Servers) > 0 { // Most clusters have none, and then there is nothing to say.
+		var silent []string
+		for _, s := range n.Servers {
+			if v.Servers[s] != nil {
+				silent = append(silent, s)
+			}
+		}
+		note := ""
+		if len(silent) > 0 { // The node cannot start while its only one is away.
+			note = words.T("doctor.service-nodes.bad", strings.Join(silent, ", "))
+		}
+		rows = append(rows, Row{words.T("node.servers"), strings.Join(n.Servers, ", "), note})
+	}
 	return append(rows, Row{words.T("node.groups"), strings.Join(n.Groups, ", "), ""})
 }
 

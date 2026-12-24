@@ -294,6 +294,7 @@ var texts = map[string]string{
 	"node.ago":        "%s ago",
 	"node.scheduler":  "Scheduler",
 	"node.outside":    "not in it",
+	"node.servers":    "Service node",
 	"node.groups":     "Groups",
 
 	"image.kind":     "Kind",
@@ -319,7 +320,7 @@ var texts = map[string]string{
 	"doctor.space.free":        "%s has %s free",
 	"doctor.service-nodes":     "Service nodes",
 	"doctor.service-nodes.all": "all %s answer",
-	"doctor.service-nodes.bad": "these do not answer: %s",
+	"doctor.service-nodes.bad": "no answer from %s",
 	"doctor.nodes":             "Nodes",
 	"doctor.nodes.answer":      "%s of the %s that are not off answer",
 	"doctor.nodes.off":         "none of %s is on, so none was asked",

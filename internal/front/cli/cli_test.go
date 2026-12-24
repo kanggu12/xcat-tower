@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -148,6 +149,34 @@ func TestWithoutTheSchedulerTheJobsAreNotKnown(t *testing.T) {
 		t.Errorf("exit %d\n%s", exit, out)
 	}
 	if _, out, _ = call(t, queueless{demo.New(time.Now(), 200)}, "status"); !strings.Contains(out, "The scheduler is not known: scontrol ended with 1") {
+		t.Errorf("got\n%s", out)
+	}
+}
+
+// behind has every node behind a service node that xCAT does not have as a node.
+type behind struct{ *demo.Cluster }
+
+func (b behind) Nodes(ctx context.Context) ([]cluster.Node, error) {
+	all, err := b.Cluster.Nodes(ctx)
+	all = slices.Clone(all)
+	for i := range all {
+		all[i].ServiceNode = "sn1,sn2"
+	}
+	return all, err
+}
+
+func (behind) Here(context.Context, string) bool { return false }
+
+// Who looks at one node that does not start wants to know who starts it.
+func TestTheServiceNodeOfANode(t *testing.T) {
+	src := behind{demo.New(time.Now(), 20)}
+	if _, out, _ := call(t, src, "node", "c001"); !strings.Contains(out, "Service node  sn1, sn2") {
+		t.Errorf("got\n%s", out)
+	}
+	if _, out, _ := call(t, src, "node", "c001", "--json"); !strings.Contains(out, `"service_nodes":["sn1","sn2"]`) {
+		t.Errorf("got\n%s", out)
+	}
+	if _, out, _ := call(t, src.Cluster, "node", "c001", "--json"); !strings.Contains(out, `"service_nodes":[]`) {
 		t.Errorf("got\n%s", out)
 	}
 }

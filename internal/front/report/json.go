@@ -73,6 +73,7 @@ type node struct {
 	StatusAt *time.Time `json:"xcat_status_at"`
 	Queue    *queued    `json:"scheduler"` // null when it is not known, or not there.
 	QueueNo  *why       `json:"scheduler_why"`
+	Servers  []string   `json:"service_nodes"` // Those that start it. [] is this machine.
 }
 
 // boots is what a node starts next. Without an image and a reason it starts none.
@@ -91,7 +92,7 @@ type queued struct {
 // Nodes writes a line for each node.
 func (l Lines) Nodes(v *look.View) {
 	for _, n := range v.Nodes {
-		o := node{Type: "node", Name: n.Name, State: n.State.String(), Why: whyOf(n.Why), Late: n.Late, Assigned: n.Assigned, On: pointer(n.Power), Status: n.Status}
+		o := node{Type: "node", Name: n.Name, State: n.State.String(), Why: whyOf(n.Why), Late: n.Late, Assigned: n.Assigned, On: pointer(n.Power), Status: n.Status, Servers: append([]string{}, n.Servers...)}
 		if r, ok := n.Running.Get(); ok {
 			o.Running = &running{n.Runs, r.ID, r.BootID, r.Since.UTC().Truncate(time.Second), r.Disk}
 		}

@@ -94,19 +94,46 @@ func (m *Maker) Import(ctx context.Context, from io.Reader, write bool) ([]Broug
 		case !ok:
 			b.Err = reason.New(reason.Undefined, k.Image)
 		case write:
-			err := m.Store.Reserve(m.record(k, by, i, site))
+			r := m.record(k, by, i, site)
+			err := m.Store.Reserve(r)
 			if b.New = err == nil; err != nil && !errors.Is(err, fs.ErrExist) {
 				return out, err
+			}
+			if !b.New {
+				if b.New, err = m.over(k.Image); err != nil {
+					return out, err
+				}
+				if b.New {
+					if err := errors.Join(m.Store.SaveImage(r), m.Store.DropDeletion(k.Image)); err != nil {
+						return out, err
+					}
+				}
 			}
 		default:
 			_, err := m.Store.Image(k.Image)
 			if b.New = errors.Is(err, fs.ErrNotExist); err != nil && !b.New {
 				return out, err
 			}
+			if !b.New {
+				if b.New, err = m.over(k.Image); err != nil {
+					return out, err
+				}
+			}
 		}
 		out = append(out, b)
 	}
 	return out, nil
+}
+
+// over reports whether the record of a name is of an earlier image that was brought, too,
+// and has been deleted since. The name can be given to another one then.
+func (m *Maker) over(name string) (bool, error) {
+	before, err := m.Store.Image(name)
+	if err != nil {
+		return false, err
+	}
+	d, err := m.Store.Deletion(name)
+	return err == nil && before.Kind == Import && d != nil && !d.Gone.IsZero(), err
 }
 
 // record is what is kept about one of them.

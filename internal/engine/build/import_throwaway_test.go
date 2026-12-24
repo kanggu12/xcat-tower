@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 )
 
@@ -63,6 +64,28 @@ func TestImport(t *testing.T) {
 	if r.Recipe != "r" || r.From != "older" || r.Note != "new driver" || r.Script != "dnf -y update\n" || r.By != "me" || !r.Fit() || r.Packed() != 6 ||
 		!r.At.Equal(time.Date(2026, 11, 2, 0, 0, 0, 0, time.Local)) {
 		t.Errorf("got %+v", r)
+	}
+	// Its name can be given to another one once it is gone.
+	if err := m.Store.SaveDeletion(&image.Deletion{Name: "old", Began: m.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if fresh, _ := bring(false); fresh != 0 {
+		t.Errorf("half gone: %d", fresh)
+	}
+	if err := m.Store.SaveDeletion(&image.Deletion{Name: "old", Began: m.Now(), Gone: m.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if fresh, _ := bring(false); fresh != 1 {
+		t.Errorf("gone: %d", fresh)
+	}
+	if fresh, _ := bring(true); fresh != 1 {
+		t.Errorf("gone: %d", fresh)
+	}
+	if d, err := m.Store.Deletion("old"); d != nil || err != nil {
+		t.Errorf("got %+v, %v", d, err)
+	}
+	if fresh, _ := bring(true); fresh != 0 {
+		t.Errorf("again: %d", fresh)
 	}
 	// What was made elsewhere has no proof that it was made here.
 	if r.Kind != Import || r.Ino != 0 {

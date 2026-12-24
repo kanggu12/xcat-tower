@@ -23,6 +23,7 @@ const (
 	OnServiceN   = "on-service-node" // About: the service node that has the boot file.
 	Netboot      = "netboot"         // About: a netboot method whose files are not known.
 	PackedAgain  = "packed-again"    // The image it runs was packed again under the same name.
+	Runs         = "runs"            // About: the osimage it runs instead.
 	WithoutArgs  = "without-args"    // About: kernel arguments it was started without.
 	PowerWord    = "power-word"      // About: what rpower said instead of on or off.
 )

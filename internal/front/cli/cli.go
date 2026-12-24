@@ -134,7 +134,8 @@ func (a *app) show(use, short string, text func(report.Text, *look.View), lines 
 	return &cobra.Command{Use: use, Short: short, Args: cobra.MaximumNArgs(1), RunE: func(c *cobra.Command, args []string) error {
 		src, err := a.source()
 		if a.demo {
-			src, err = demo.New(time.Now(), 200), nil
+			// A picture of the demo must not show the name of the machine it was made on.
+			src, err, a.host = demo.New(time.Now(), 200), nil, "mn01"
 		}
 		if err != nil {
 			return err

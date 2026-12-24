@@ -129,7 +129,7 @@ func (t Text) assigned(v *look.View) {
 		for s := state.Unread; s <= state.Unassigned; s++ {
 			all += c[s]
 			if c[s] > 0 && s != state.Same && s != state.Unassigned {
-				rest = append(rest, i18n.Count(c[s])+" "+i18n.State(s))
+				rest = append(rest, i18n.T("images.count", i18n.Count(c[s]), i18n.State(s)))
 			}
 		}
 		if name == "" {
@@ -170,8 +170,10 @@ func (t Text) Nodes(v *look.View) {
 				running = i18n.State(state.Disk)
 			}
 		}
-		if running == n.Assigned && n.State == state.Same {
-			running = i18n.T("nodes.same") // The name twice in a line hides the lines where they differ.
+		// The name twice in a line hides the lines where they differ. After a new
+		// packimage the name is the same and what it runs is not.
+		if running == n.Assigned && running != "" && n.State != state.Reboot && n.State != state.Different {
+			running = i18n.T("nodes.same")
 		}
 		rows = append(rows, []string{mark.Of(n.State, t.ASCII) + " " + n.Name, i18n.State(n.State), n.Assigned, running, up, i18n.Why(n.Why)})
 	}

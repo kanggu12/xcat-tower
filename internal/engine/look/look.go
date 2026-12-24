@@ -164,8 +164,12 @@ func (v *View) judge(src Source, site map[string]string, n cluster.Node, running
 	case state.Unknown:
 		node.Why = unread(id, running, node.Boot.Image)
 	case state.Reboot, state.Different:
-		if r, _ := running.Get(); r.Image == n.Assigned {
+		r, _ := running.Get()
+		switch {
+		case r.Image == n.Assigned:
 			node.Why = reason.New(reason.PackedAgain, "")
+		case node.State == state.Different:
+			node.Why = reason.New(reason.Runs, r.Image)
 		}
 	case state.Settings:
 		r, _ := running.Get()

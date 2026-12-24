@@ -34,7 +34,7 @@ func TestStatus(t *testing.T) {
 	for _, want := range []string{
 		"mn1  xCAT 2.20.1  222 nodes",
 		"▲ c017       no answer",
-		"▲ c030-c033  came up different",
+		"▲ c030-c033  came up different  it runs rocky9.6-x86_64-netboot-compute.20261120-2",
 		"▲ c041       assignment broken  its boot file starts rocky9.6-x86_64-netboot-compute.20261120-2",
 		"rocky9.6-x86_64-netboot-gpu.20261222-1          4      0  4 reboot pending",
 	} {
@@ -130,7 +130,7 @@ func (empty) Nodes(context.Context) ([]cluster.Node, error) { return nil, nil }
 
 // The demo needs no xCAT.
 func TestTheDemoRunsWithoutXCAT(t *testing.T) {
-	if exit, out, _ := call(t, nil, "status", "--demo"); exit != exitSome || !strings.Contains(out, "222 nodes") {
+	if exit, out, _ := call(t, nil, "status", "--demo"); exit != exitSome || !strings.HasPrefix(out, "mn01  xCAT 2.20.1  222 nodes\n") {
 		t.Errorf("exit %d\n%s", exit, out)
 	}
 }

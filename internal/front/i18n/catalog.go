@@ -33,6 +33,7 @@ var en = map[string]string{
 	"why.on-service-node": "its boot file is on the service node %s",
 	"why.netboot":         "netboot=%s is not a method that is known here",
 	"why.packed-again":    "packed again under the same name",
+	"why.runs":            "it runs %s",
 	"why.without-args":    "started without %s",
 	"why.power-word":      "rpower says %s",
 
@@ -43,6 +44,7 @@ var en = map[string]string{
 	"images.title":   "Assigned images",
 	"images.none":    "No node is assigned an image.",
 	"images.nobody":  "(no osimage)",
+	"images.count":   "%[1]s %[2]s",
 	"nodes.none":     "No nodes are defined.",
 	"nodes.same":     "the same",
 	"col.nodes":      "NODES",
@@ -94,6 +96,7 @@ var ko = map[string]string{
 	"why.on-service-node": "부팅 파일이 서비스 노드 %s에 있음",
 	"why.netboot":         "netboot=%s의 부팅 파일 자리를 모름",
 	"why.packed-again":    "같은 이름으로 다시 압축됨",
+	"why.runs":            "%s로 떠 있음",
 	"why.without-args":    "빠진 커널 인자: %s",
 	"why.power-word":      "rpower의 답: %s",
 
@@ -103,6 +106,7 @@ var ko = map[string]string{
 	"images.title":  "배정된 이미지",
 	"images.none":   "이미지가 배정된 노드가 없음",
 	"images.nobody": "(배정 없음)",
+	"images.count":  "%[2]s %[1]s",
 	"nodes.none":    "정의된 노드가 없음",
 	"nodes.same":    "같음",
 	"col.nodes":     "노드",

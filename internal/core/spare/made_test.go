@@ -47,6 +47,48 @@ func TestOurs(t *testing.T) {
 	}
 }
 
+// Only what can be left of the image that was being deleted is gone on with.
+func TestRest(t *testing.T) {
+	for _, c := range []struct {
+		what   string
+		change func(*image.Deletion, *Found)
+		want   bool
+	}{
+		{"all of it", func(*image.Deletion, *Found) {}, true},
+		{"nothing has begun", func(d *image.Deletion, _ *Found) { d.Began = time.Time{} }, false},
+		{"it is gone", func(d *image.Deletion, _ *Found) { d.Gone = noon }, false},
+		{"less in its rootimg", func(_ *image.Deletion, f *Found) { f.In = 1 }, true},
+		{"no rootimg", func(_ *image.Deletion, f *Found) { f.Rootimg, f.In = image.Ident{}, 0 }, true},
+		{"no files", func(_ *image.Deletion, f *Found) { f.Files, f.ID, f.Packed = nil, "", false }, true},
+		{"only the folder", func(_ *image.Deletion, f *Found) {
+			f.Files, f.ID, f.Rootimg, f.In, f.Defined = nil, "", image.Ident{}, 0, false
+		}, true},
+		{"nothing at all", func(_ *image.Deletion, f *Found) { *f = Found{Folder: f.Folder} }, true},
+		{"only a definition", func(_ *image.Deletion, f *Found) { *f = Found{Folder: f.Folder, Defined: true} }, false},
+		{"only a definition, and there was no more", func(d *image.Deletion, f *Found) {
+			d.Ident, *f = image.Ident{}, Found{Folder: f.Folder, Defined: true}
+		}, true},
+		{"another folder is defined", func(_ *image.Deletion, f *Found) { f.Folder = "/install/x" }, false},
+		{"another folder has its name", func(_ *image.Deletion, f *Found) { f.Ident.Ino = 9 }, false},
+		{"another rootimg", func(_ *image.Deletion, f *Found) { f.Rootimg.Ino = 9 }, false},
+		{"a rootimg where there was none", func(d *image.Deletion, _ *Found) { d.Rootimg = image.Ident{} }, false},
+		{"more in its rootimg", func(_ *image.Deletion, f *Found) { f.In = 21 }, false},
+		{"it was packed again", func(_ *image.Deletion, f *Found) { f.ID = "u-2" }, false},
+		{"a file that was not there", func(_ *image.Deletion, f *Found) { f.Files = append(f.Files, "rootimg.cpio.xz") }, false},
+		{"a file was written since", func(_ *image.Deletion, f *Found) { f.Changed = noon.Add(time.Second) }, false},
+	} {
+		d := &image.Deletion{Name: "i", Folder: "/install/i", Ident: image.Ident{Dev: 1, Ino: 2, Born: noon}, Rootimg: image.Ident{Dev: 1, Ino: 3, Born: noon}, In: 20, ID: "u-1", Files: []string{"kernel", "rootimg.cpio.gz"}, Began: noon}
+		f := Found{Folder: d.Folder, Ident: d.Ident, Rootimg: d.Rootimg, In: d.In, ID: d.ID, Packed: true, Files: slices.Clone(d.Files), Defined: true, Changed: noon.Add(-time.Hour)}
+		c.change(d, &f)
+		if Rest(d, f) != c.want {
+			t.Errorf("%s: not %v", c.what, c.want)
+		}
+	}
+	if Rest(nil, Found{}) {
+		t.Error("nothing was being deleted")
+	}
+}
+
 func TestWhatSomebodyCanGoOnWith(t *testing.T) {
 	for r, want := range map[*image.Record]bool{
 		nil: false, {}: false, {Copied: noon}: true, {Copied: noon, Whole: noon}: false,

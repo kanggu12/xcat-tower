@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
@@ -270,7 +271,7 @@ func TestAnImageThatIsDeletedIsNotCopied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	half := &image.Deletion{Name: from.Name, Began: m.Now()}
+	half := &image.Deletion{Name: from.Name, Began: time.Now().Add(time.Minute)} // After it was packed.
 	if err := m.Store.SaveDeletion(half); err != nil {
 		t.Fatal(err)
 	}
@@ -287,8 +288,18 @@ func TestAnImageThatIsDeletedIsNotCopied(t *testing.T) {
 	if !errors.As(k.Err, &why) || why.Code != reason.BeingDeleted || !m.kept(t, r.Name).Copied.IsZero() || len(rooms.seen) > 0 {
 		t.Errorf("got %v", k.Err)
 	}
+	// Somebody has packed it again since, and it is whole.
+	if err := os.Chtimes(filepath.Join(from.Folder, "rootimg.cpio.gz"), time.Time{}, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Stays(t.Context(), from.Name); err != nil {
+		t.Errorf("got %v", err)
+	}
+	if _, err := m.PlanCopy(t.Context(), from.Name, false); err != nil {
+		t.Errorf("got %v", err)
+	}
 	// Nor is another one built from an osimage that goes.
-	if err := m.Store.SaveDeletion(&image.Deletion{Name: "r", Began: m.Now()}); err != nil {
+	if err := m.Store.SaveDeletion(&image.Deletion{Name: "r", Began: time.Now().Add(time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.Plan(t.Context(), "r"); !errors.As(err, &why) || why.Code != reason.BeingDeleted {

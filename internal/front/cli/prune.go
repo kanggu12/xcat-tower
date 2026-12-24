@@ -100,9 +100,9 @@ runs. --without leaves out nodes that do not answer.`,
 				report.NewLines(a.out).Spare(found)
 			}
 			switch {
-			case refused && (dry || len(o.Images) == 0):
+			case refused && len(args) > 0 && (dry || len(o.Images) == 0):
 				a.exit = exitRefused
-			case refused:
+			case refused: // Without names it is about one that is half gone, and cannot go on.
 				a.exit = exitSome
 			}
 			if dry || len(o.Images) == 0 {
@@ -163,8 +163,22 @@ func (a *app) spare(q *request, o prune.Order, detach bool) error {
 	for _, i := range o.Images {
 		q.plan.Images = append(q.plan.Images, i.Name)
 	}
-	at := filepath.Dir(o.Images[0].Folder)
-	before, unknown := q.s.Free(at)
+	// The room on each disk that they are on.
+	type room struct {
+		disk   uint64
+		at     string
+		before int64
+	}
+	var rooms []room
+	for _, i := range o.Images {
+		at := filepath.Dir(i.Folder)
+		if i.Ino == 0 || slices.ContainsFunc(rooms, func(r room) bool { return r.disk == i.Dev }) {
+			continue
+		}
+		if n, err := q.s.Free(at); err == nil {
+			rooms = append(rooms, room{i.Dev, at, n})
+		}
+	}
 	exit := a.exit
 	if err := a.launch(q, files); err != nil {
 		return err
@@ -172,8 +186,14 @@ func (a *app) spare(q *request, o prune.Order, detach bool) error {
 	if a.exit == exitDone {
 		a.exit = exit // One that was named has stayed.
 	}
-	if after, err := q.s.Free(at); err == nil && unknown == nil && !a.json && !detach && a.exit != exitGoing {
-		fmt.Fprintln(a.out, "  "+words.T("prune.room", words.Size(after), words.Size(before)))
+	for _, r := range rooms {
+		if after, err := q.s.Free(r.at); err == nil && !a.json && !detach && a.exit != exitGoing {
+			line := words.T("prune.room", words.Size(after), words.Size(r.before))
+			if len(rooms) > 1 {
+				line = r.at + ": " + line
+			}
+			fmt.Fprintln(a.out, "  "+line)
+		}
 	}
 	return nil
 }

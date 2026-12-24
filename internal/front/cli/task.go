@@ -140,11 +140,10 @@ func (q *request) known(name string) (*image.Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	goes, err := q.records.Deleting(name)
-	if goes {
-		return nil, reason.New(reason.BeingDeleted, name)
+	if err := q.m.Stays(q.c.Context(), name); err != nil {
+		return nil, err
 	}
-	return r, err
+	return r, nil
 }
 
 func (a *app) build() *cobra.Command {
@@ -564,10 +563,17 @@ func (a *app) follow(c *cobra.Command, records *store.Store, id string, output b
 	if k.Result != task.OK {
 		a.exit = exitSome
 	}
+	var why *reason.Reason
+	if errors.As(went, &why) && why.Code == reason.Pruning { // Another one has begun since it was asked.
+		a.exit = exitHeld
+	}
 	if k.Result == task.Stopped && name(c) == "abort" { // It was asked to end, and that is what it did.
 		a.exit, went = exitDone, nil
 		if left := using(records, k); len(left) > 0 {
 			a.exit, went = exitSome, reason.New(reason.StillUsed, strings.Join(left, ", "))
+		}
+		if half := halves(records, k); len(half) > 0 {
+			a.exit, went = exitSome, reason.New(reason.BeingDeleted, strings.Join(half, ", "))
 		}
 	}
 	if a.json {
@@ -599,6 +605,18 @@ func using(records *store.Store, k *store.Task) []string {
 		}
 	}
 	return left
+}
+
+// halves are the images that a task was deleting when its process was killed. xCAT goes on
+// with that by itself.
+func halves(records *store.Store, k *store.Task) []string {
+	var all []string
+	for _, name := range k.Images {
+		if d, err := records.Deletion(name); k.Kind == task.Prune && err == nil && d.Half() {
+			all = append(all, name)
+		}
+	}
+	return all
 }
 
 // screenLine is the last line of a terminal, which is written again and again.

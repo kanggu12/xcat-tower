@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
@@ -16,12 +19,15 @@ import (
 
 // Files is what is in the folder of an image, as far as deleting it goes.
 type Files struct {
-	Real   string // The folder, without links.
-	Ident  image.Ident
-	Root   bool     // Its rootimg is there.
-	In     int      // How many things there are right in that.
-	Loads  []string // The files that rmimage would delete, by their names.
-	Others []string // What else is there. Newer versions delete what packimage has left there, too.
+	Real    string // The folder, without links.
+	Ident   image.Ident
+	Root    bool        // Its rootimg is there.
+	Rootimg image.Ident // Of that.
+	In      int         // How many things there are right in that.
+	Loads   []string    // The files that rmimage would delete, by their names.
+	Changed time.Time   // When one of those was last written, or given another name.
+	Temps   []string    // What a packimage has left there. Newer versions of rmimage delete it, too.
+	Others  []string    // What else is there.
 }
 
 // always are files that every rmimage deletes, beside those that begin with "rootimg.".
@@ -56,12 +62,17 @@ func Look(folder, stage string) (*Files, error) {
 				return nil, err
 			}
 			f.Root, f.In = true, len(in)
+			if f.Rootimg, err = ident(at); err != nil {
+				return nil, err
+			}
 		case strings.HasPrefix(name, ".packimage-"):
 			// Its lock is on the machine that packs, and says nothing here.
 			if !strings.HasPrefix(name, stage) {
 				return nil, reason.New(reason.PackedElsewhere, at)
 			}
-			f.Others = append(f.Others, name)
+			f.Temps = append(f.Temps, name)
+		case strings.HasPrefix(name, ".rootimg-previous-"):
+			f.Temps = append(f.Temps, name)
 		case slices.Contains(always, name) || strings.HasPrefix(name, "rootimg.") || strings.HasPrefix(name, image.Statelite) || name == "initrd-stateless.gz.rootimgcheck":
 			if st, err := os.Stat(at); errors.Is(err, fs.ErrNotExist) || err == nil && !st.Mode().IsRegular() {
 				return nil, reason.New(reason.OddFile, at) // It would stay, and the image be neither there nor gone.
@@ -76,6 +87,13 @@ func Look(folder, stage string) (*Files, error) {
 				if filepath.Dir(to) == f.Real { // When that one is gone it leads to nothing, and stays.
 					return nil, reason.New(reason.OddFile, at)
 				}
+			}
+			var st unix.Stat_t
+			if err := unix.Lstat(at, &st); err != nil {
+				return nil, &fs.PathError{Op: "lstat", Path: at, Err: err}
+			}
+			if t := time.Unix(st.Ctim.Unix()).UTC(); t.After(f.Changed) {
+				f.Changed = t
 			}
 			f.Loads = append(f.Loads, name)
 		default:
@@ -138,6 +156,27 @@ func Drop(folder string, id image.Ident) (left []string, err error) {
 	}
 	// The system refuses it for one that is not empty, whatever happened since.
 	return nil, os.Remove(folder)
+}
+
+// Settle has the system write to the disk what was done in the file systems of some
+// folders, those that are there. Otherwise a deletion could be on record, and the files be
+// back after the power was off.
+func Settle(folders ...string) error {
+	for _, dir := range folders {
+		f, err := os.Open(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		err = unix.Syncfs(int(f.Fd()))
+		_ = f.Close()
+		if err != nil {
+			return &fs.PathError{Op: "syncfs", Path: dir, Err: err}
+		}
+	}
+	return nil
 }
 
 // Places finds out whether a path is in a folder, by what the folders are and not by

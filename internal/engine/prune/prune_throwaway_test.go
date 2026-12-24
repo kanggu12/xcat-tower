@@ -20,7 +20,9 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/spare"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
+	"github.com/kanggu12/xcat-tower/internal/engine/work"
 	"github.com/kanggu12/xcat-tower/internal/machine/disk"
+	"github.com/kanggu12/xcat-tower/internal/machine/store"
 )
 
 func know(t *testing.T, folder string) image.Ident {
@@ -112,6 +114,10 @@ var changes = map[string]struct {
 	"a boot file has its name": {func(f *fake, _ *Pruner) { f.boots = append(f.boots, spare.Boot{Text: "xcat/osimage/r.1/kernel"}) }, reason.InBootFile},
 	"a boot file has its folder": {func(f *fake, _ *Pruner) {
 		f.boots = append(f.boots, spare.Boot{Text: "imgurl=http://x/" + f.folder("r.1") + "/rootimg.cpio.gz"})
+	}, reason.InBootFile},
+	"a boot file of a node with a folder of its own": {func(f *fake, _ *Pruner) {
+		f.nodes = append(f.nodes, cluster.Node{Name: "sw2", Mgt: "switch", TFTPDir: "/srv/tftp"})
+		f.other = map[string][]spare.Boot{"/srv/tftp": {{Text: "xcat/osimage/r.1/kernel"}}}
 	}, reason.InBootFile},
 	"a task works with it": {func(_ *fake, p *Pruner) {
 		_, err := p.Store.New(task.Plan{Kind: "deploy", Images: []string{"r.1"}}, nil)
@@ -221,6 +227,45 @@ func TestWhatKeepsAnImage(t *testing.T) {
 	}
 }
 
+// An image that rmimage would go wrong with stays, and the others go all the same.
+func TestAnOddOneStaysAlone(t *testing.T) {
+	f, p := site(t)
+	f.move("r.1", "elsewhere") // Its disk was full.
+	if err := os.Symlink(f.folder("elsewhere"), f.folder("r.1")); err != nil {
+		t.Fatal(err)
+	}
+	if o, stay := p.plan(t, Order{}); o.names() != "r.2" || stay["r.1"] != reason.NoRealFolder {
+		t.Errorf("%s would go, and %v stay", o.names(), stay)
+	}
+}
+
+// Nobody would have the same meaning by these names as xCAT.
+func TestNamesThatAreNotPlain(t *testing.T) {
+	for _, name := range []string{"a/b", "a+b", "a@b", "a%b", "a:b", ".a", "a b", "-a"} {
+		f, p := site(t)
+		f.images[name] = maps.Clone(f.images["mine"])
+		if _, stay := p.plan(t, Order{}, name); stay[name] != reason.NotPlain {
+			t.Errorf("%q: got %v", name, stay)
+		}
+	}
+}
+
+// What nodes load is asked about, too, and not only the folder.
+func TestWhoIsAskedAbout(t *testing.T) {
+	f, p := site(t)
+	var asked []string
+	p.Users = func(_ context.Context, folders ...string) ([]string, error) {
+		asked = append(asked, folders...)
+		return nil, nil
+	}
+	if o, _ := p.plan(t, Order{}, "r.1"); o.Images[0].Copies != f.dir+"/tftpboot/xcat/osimage/r.1" {
+		t.Errorf("got %+v", o.Images[0])
+	}
+	if want := []string{f.folder("r.1"), f.dir + "/tftpboot/xcat/osimage/r.1"}; !slices.Equal(asked, want) {
+		t.Errorf("asked about %v", asked)
+	}
+}
+
 // kept makes sure that an order comes to nothing.
 func (f *fake) kept(t *testing.T, p *Pruner, o Order, when, want string) {
 	t.Helper()
@@ -318,6 +363,10 @@ func TestWhatIsNotKnownKeepsEverything(t *testing.T) {
 		"boot files are elsewhere": func(f *fake, _ *Pruner) {
 			f.site["sharedtftp"] = "0"
 			f.nodes[0].ServiceNode = "sn1"
+		},
+		"boot files are on another server": func(f *fake, _ *Pruner) {
+			f.site["sharedtftp"] = "0"
+			f.nodes[0].ServiceNode, f.nodes[0].TFTPServer = "10.0.0.1", "sn1"
 		},
 		"a record of an image": func(f *fake, _ *Pruner) { f.write(f.dir+"/state/images/r.2.json", "{") },
 		"a record of a deletion": func(f *fake, _ *Pruner) {
@@ -566,21 +615,28 @@ func TestGoingOn(t *testing.T) {
 		{"its number is gone", func(f *fake, _ *image.Deletion) { f.move("r.1/rootimg.cpio.gz", "x") }, []string{"rmimage r.1", "rmdef r.1"}, ""},
 		{"only its rootimg is gone", func(f *fake, _ *image.Deletion) { f.move("r.1/rootimg", "x") }, nil, reason.NoRootimg},
 		{"all but the definition and the folder", func(f *fake, _ *image.Deletion) { f.empty("r.1") }, []string{"rmdef r.1"}, ""},
-		{"all but the definition", func(f *fake, _ *image.Deletion) { f.empty("r.1"); f.drop("r.1") }, []string{"rmdef r.1"}, ""},
+		// The folder goes after the definition, so somebody has defined it again.
+		{"all but the definition", func(f *fake, _ *image.Deletion) { f.empty("r.1"); f.drop("r.1") }, nil, reason.Touched},
+		{"there never was a folder", func(f *fake, d *image.Deletion) { f.empty("r.1"); f.drop("r.1"); d.Ident = image.Ident{} }, []string{"rmdef r.1"}, ""},
+		{"files that older versions leave", func(f *fake, d *image.Deletion) {
+			f.empty("r.1")
+			f.write(f.folder("r.1")+"/rootimg-statelite.gz", "x")
+			d.Files, d.Began = append(d.Files, "rootimg-statelite.gz"), time.Now()
+		}, []string{"rmdef r.1"}, ""},
 		{"all but the folder", func(f *fake, _ *image.Deletion) { f.empty("r.1"); delete(f.images, "r.1") }, nil, ""},
 		{"all, and nobody wrote it down", func(f *fake, _ *image.Deletion) { f.empty("r.1"); f.drop("r.1"); delete(f.images, "r.1") }, nil, ""},
 		{"the definition, and the files are there", func(f *fake, _ *image.Deletion) { delete(f.images, "r.1") }, nil, reason.Orphan},
-		{"another folder has the name", func(f *fake, _ *image.Deletion) { f.move("r.1", "x"); f.put("r.1") }, nil, reason.Replaced},
+		{"another folder has the name", func(f *fake, _ *image.Deletion) { f.move("r.1", "x"); f.put("r.1") }, nil, reason.Touched},
 		{"the definition has another folder", func(f *fake, _ *image.Deletion) {
 			f.move("r.1", "x")
 			f.images["r.1"]["rootimgdir"] = f.folder("x")
-		}, nil, reason.Replaced},
+		}, nil, reason.Touched},
 		{"it was assigned to a node", func(f *fake, _ *image.Deletion) {
 			f.given = append(f.given, spare.Given{To: "cn1", Image: "r.1"})
 		}, nil, reason.GivenTo},
 	} {
 		f, p := site(t)
-		d := &image.Deletion{Name: "r.1", Folder: f.folder("r.1"), Ident: know(t, f.folder("r.1")), ID: "id-r.1", Files: []string{"kernel", "rootimg.cpio.gz"}, Began: noon}
+		d := f.begun("r.1")
 		c.do(f, d)
 		if err := p.Store.SaveDeletion(d); err != nil {
 			t.Fatal(err)
@@ -597,12 +653,87 @@ func TestGoingOn(t *testing.T) {
 		if k := p.run(t, t.Context(), o); k.Result != task.OK || !slices.Equal(f.did, c.did) {
 			t.Errorf("%s: got %s, %v, did %v", c.what, k.Result, k.Err, f.did)
 		}
-		if _, err := os.Lstat(f.folder("r.1")); err == nil || f.images["r.1"] != nil {
+		if left, err := os.ReadDir(f.folder("r.1")); err == nil && len(left) != 1 || f.images["r.1"] != nil {
 			t.Errorf("%s: something is still there", c.what)
 		}
 		if d, err := p.Store.Deletion("r.1"); err != nil || d.Gone.IsZero() || d.ID != "id-r.1" {
 			t.Errorf("%s: kept is %+v, %v", c.what, d, err)
 		}
+	}
+}
+
+// begun is what is written down about an image before anything of it is gone.
+func (f *fake) begun(name string) *image.Deletion {
+	return &image.Deletion{Name: name, Folder: f.folder(name), Ident: know(f.t, f.folder(name)), Rootimg: know(f.t, f.folder(name)+"/rootimg"), In: 2, ID: "id-" + name,
+		Files: []string{"initrd-stateless.gz", "kernel", "rootimg.cpio.gz", "rootimg.cpio.gz.sha256"}, Began: time.Now()}
+}
+
+// Somebody has made an image again, where a part of the one before was gone. It is not what
+// is left of that one.
+func TestMadeAgain(t *testing.T) {
+	for _, c := range []struct {
+		what string
+		do   func(f *fake)
+		name string // What it would take to delete it.
+	}{
+		{"packed again", func(f *fake) { f.write(f.folder("mine")+"/rootimg.cpio.gz", "id-new") }, "mine"},
+		{"packed again, and nobody can read its number", func(f *fake) { f.write(f.folder("mine")+"/rootimg.cpio.gz", "") }, "mine"},
+		{"another kernel, and not packed yet", func(f *fake) { f.drops("mine/rootimg.cpio.gz"); f.write(f.folder("mine")+"/kernel", "new") }, "mine"},
+		{"another rootimg", func(f *fake) { f.move("mine/rootimg", "x"); f.write(f.folder("mine")+"/rootimg/etc/os-release", "new") }, "mine"},
+		{"more in its rootimg", func(f *fake) { f.write(f.folder("mine")+"/rootimg/opt/new", "new") }, "mine"},
+		{"only defined again", func(f *fake) { f.empty("mine"); f.drop("mine") }, "mine"},
+		{"defined with another folder", func(f *fake) { f.move("mine", "x"); f.images["mine"]["rootimgdir"] = f.folder("x") }, "mine"},
+	} {
+		f, p := site(t)
+		if err := p.Store.SaveDeletion(f.begun("mine")); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond) // The clock of the files is not that fine.
+		c.do(f)
+		if o, stay := p.plan(t, Order{}); o.names() != "r.1 r.2" || stay["mine"] != "" {
+			t.Errorf("%s: %s would go, and %v stay", c.what, o.names(), stay)
+		}
+		o, stay := p.plan(t, Order{}, "mine")
+		if o.names() != c.name || len(o.Images) > 0 && o.Images[0].Rest {
+			t.Errorf("%s: with its name %s would go, and %v stay", c.what, o.names(), stay)
+			continue
+		}
+		if k := p.run(t, t.Context(), o); k.Result != task.OK || f.images["mine"] != nil {
+			t.Errorf("%s: got %s, %v", c.what, k.Result, k.Err)
+		}
+	}
+}
+
+// What is on record about an image that was made again is forgotten, and so is what a
+// process has written down that ended before it did anything.
+func TestOldMarksAreForgotten(t *testing.T) {
+	f, p := site(t)
+	again, half, never := f.begun("mine"), f.begun("r.4"), f.begun("r.3")
+	never.Began = time.Time{}
+	for _, d := range []*image.Deletion{again, half, never} {
+		if err := p.Store.SaveDeletion(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	f.write(f.folder("mine")+"/rootimg.cpio.gz", "id-new")
+	// r.3 is still one of the last two, and r.4 no more.
+	o, stay := p.plan(t, Order{})
+	if o.names() != "r.1" || stay["r.3"] != reason.IsNewest || stay["r.2"] != reason.IsNewest || stay["r.4"] != reason.GivenTo {
+		t.Errorf("%s would go, and %v stay", o.names(), stay)
+	}
+	if k := p.run(t, t.Context(), o); k.Result != task.OK {
+		t.Errorf("got %v", k.Err)
+	}
+	all, err := p.Store.Deletions()
+	if err != nil || all["mine"] != nil || all["r.3"] != nil || !all["r.4"].Half() || all["r.1"].Gone.IsZero() {
+		t.Errorf("kept is %v, %v", all, err)
+	}
+}
+
+func (f *fake) drops(file string) {
+	if err := os.Remove(f.folder(file)); err != nil {
+		f.t.Fatal(err)
 	}
 }
 
@@ -654,6 +785,90 @@ func TestStoppedInTheMiddle(t *testing.T) {
 	}
 	if k := p.run(t, ctx, o); k.Result == task.OK || len(f.did) > 0 || len(k.Steps) != 1 {
 		t.Errorf("got %s, did %v", k.Result, f.did)
+	}
+}
+
+// Somebody asks to stop it while rmimage runs. What came of that is worth more than who
+// asked: half an image, or nodes that will not start.
+func TestAskedToStopWhileItFails(t *testing.T) {
+	for _, c := range []struct {
+		do   func(f *fake)
+		want string
+	}{
+		{func(f *fake) { f.leaves = []string{"rootimg"} }, reason.HalfGone},
+		{func(f *fake) { f.given = append(f.given, spare.Given{To: "cn1", Image: "r.1"}) }, reason.GivenLate},
+		{func(f *fake) {
+			f.given = append(f.given, spare.Given{To: "cn1 (chain)", Table: true, Words: "osimage=r.1"})
+		}, reason.GivenLate},
+		{func(f *fake) { f.fail["given"] = errors.New("no answer") }, reason.GoneUnseen},
+		{func(*fake) {}, reason.Aborted},
+	} {
+		f, p := site(t)
+		o, _ := p.plan(t, Order{})
+		f.during = func(at string) {
+			if at != "rmimage" {
+				return
+			}
+			f.during = nil
+			c.do(f)
+			if err := p.Store.Ask(p.Task, store.Request{What: work.Abort, By: "me", At: time.Now()}); err != nil {
+				t.Error(err)
+			}
+			for { // Until it is read.
+				events, err := p.Store.Events(p.Task)
+				if err != nil {
+					t.Error(err)
+				}
+				if err != nil || task.Fold(events).Asked != "" {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+		k := p.run(t, t.Context(), o)
+		if code(k.Err) != c.want || len(k.Steps) != 1 || (k.Result == task.Stopped) != (c.want == reason.Aborted) {
+			t.Errorf("%s: got %s, %v after %d steps", c.want, k.Result, k.Err, len(k.Steps))
+		}
+	}
+}
+
+// rmimage said no because somebody packs the image, and that changes its files.
+func TestPackedWhileItIsRefused(t *testing.T) {
+	f, p := site(t)
+	o, _ := p.plan(t, Order{})
+	f.refuses = true
+	f.during = func(at string) {
+		if at == "refused" {
+			f.during = nil
+			time.Sleep(20 * time.Millisecond)
+			f.write(f.folder("r.1")+"/rootimg.cpio.gz", "id-new")
+		}
+	}
+	k := p.run(t, t.Context(), o)
+	if len(k.Steps) != 2 || code(k.Steps[0].Err) != reason.Replaced {
+		t.Errorf("got %v after %d steps", k.Err, len(k.Steps))
+	}
+	if d, err := p.Store.Deletion("r.1"); d != nil || err != nil {
+		t.Errorf("it is still written down: %+v, %v", d, err)
+	}
+}
+
+// While rmimage works, somebody gives the name to another folder.
+func TestADefinitionOfSomebodyElse(t *testing.T) {
+	f, p := site(t)
+	o, _ := p.plan(t, Order{})
+	f.during = func(at string) {
+		if at == "rmimage" {
+			f.during = func(at string) {
+				if at == "definition" {
+					f.images["r.1"]["rootimgdir"] = f.folder("mine")
+				}
+			}
+		}
+	}
+	k := p.run(t, t.Context(), o)
+	if code(k.Err) != reason.Replaced || f.images["r.1"] == nil || !slices.Equal(f.did, []string{"rmimage r.1"}) {
+		t.Errorf("got %v, did %v", k.Err, f.did)
 	}
 }
 

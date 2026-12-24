@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 )
@@ -18,7 +19,7 @@ const stage = ".packimage-mn1+"
 func TestLook(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "i.1")
 	for _, name := range []string{"kernel", "initrd-stateless.gz", "initrd-stateless.gz.rootimgcheck", "rootimg.cpio.gz", "rootimg.cpio.gz.sha256", "rootimg.cpio.gz.bak", "rootimg-statelite.gz.metainfo",
-		"rootimg/bin/sh", "rootimg/etc/passwd", "rootimg-old/x", "notes", stage + "abcdefgh/x"} {
+		"rootimg/bin/sh", "rootimg/etc/passwd", "rootimg-old/x", "notes", stage + "abcdefgh/x", ".rootimg-previous-abcdefgh/x"} {
 		write(t, filepath.Join(dir, name), "x")
 	}
 	write(t, dir+".other/initrd", "x")
@@ -32,8 +33,29 @@ func TestLook(t *testing.T) {
 	if want := []string{"initrd-stateless.gz", "initrd-stateless.gz.rootimgcheck", "initrd-statelite.gz", "kernel", "rootimg-statelite.gz.metainfo", "rootimg.cpio.gz", "rootimg.cpio.gz.bak", "rootimg.cpio.gz.sha256"}; !slices.Equal(f.Loads, want) {
 		t.Errorf("rmimage would delete %v", f.Loads)
 	}
-	if want := []string{stage + "abcdefgh", "notes", "rootimg-old"}; !slices.Equal(f.Others, want) || !f.Root || f.In != 2 || f.Ident.Ino == 0 {
+	if want := []string{"notes", "rootimg-old"}; !slices.Equal(f.Others, want) || !f.Root || f.In != 2 || f.Ident.Ino == 0 || f.Rootimg.Ino == 0 || f.Rootimg.Same(f.Ident) {
 		t.Errorf("got %+v", f)
+	}
+	if want := []string{stage + "abcdefgh", ".rootimg-previous-abcdefgh"}; !slices.Equal(f.Temps, want) {
+		t.Errorf("a packimage has left %v", f.Temps)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if err := os.Rename(filepath.Join(dir, "kernel"), filepath.Join(dir, "rootimg.gz")); err != nil { // A new name counts, too.
+		t.Fatal(err)
+	}
+	if g, err := Look(dir, stage); err != nil || !g.Changed.After(f.Changed) || g.Changed.After(time.Now()) {
+		t.Errorf("changed at %v, after %v, %v", g.Changed, f.Changed, err)
+	}
+	link := dir + ".link"
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	var why *reason.Reason
+	if _, err := Look(link, stage); !errors.As(err, &why) || why.Code != reason.NoRealFolder {
+		t.Errorf("of a link to it: %v", err)
+	}
+	if err := Settle(dir, filepath.Join(dir, "none")); err != nil {
+		t.Error(err)
 	}
 	if _, err := Look(filepath.Join(dir, "none"), stage); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("got %v", err)

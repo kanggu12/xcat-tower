@@ -73,18 +73,25 @@ type Deletion struct {
 	Name   string `json:"name"`
 	Folder string `json:"folder"` // Its rootimgdir.
 	Ident
-	ID    string    `json:"id,omitempty"` // IMAGEUUID. It is in one of the first files that go.
-	Files []string  `json:"files,omitempty"`
-	In    int       `json:"in,omitempty"` // How many things there were right in its rootimg.
-	Task  string    `json:"task,omitempty"`
-	By    string    `json:"by,omitempty"`
-	At    time.Time `json:"at,omitzero"`
-	Began time.Time `json:"began,omitzero"` // From here on, files of it can be missing.
-	Gone  time.Time `json:"gone,omitzero"`
+	ID      string    `json:"id,omitempty"` // IMAGEUUID. It is in one of the first files that go.
+	Files   []string  `json:"files,omitempty"`
+	Rootimg Ident     `json:"rootimg,omitzero"` // The folder in it that is packed, when it is there.
+	In      int       `json:"in,omitempty"`     // How many things there were right in that.
+	Task    string    `json:"task,omitempty"`
+	By      string    `json:"by,omitempty"`
+	At      time.Time `json:"at,omitzero"`
+	Began   time.Time `json:"began,omitzero"` // From here on, files of it can be missing.
+	Gone    time.Time `json:"gone,omitzero"`
 }
 
 // Half reports whether an image can be neither used nor taken for deleted.
 func (d *Deletion) Half() bool { return d != nil && !d.Began.IsZero() && d.Gone.IsZero() }
+
+// Again reports whether somebody has made an image again after a part of it was gone. id is
+// the number that it has now, and at when it was packed.
+func (d *Deletion) Again(id string, at time.Time) bool {
+	return d.Half() && id != "" && (d.ID != "" && id != d.ID || at.After(d.Began))
+}
 
 // PackedAs are the files that packimage makes, in the order that xCAT looks for them. It
 // takes the first that is there, also when one of the others is newer.

@@ -24,6 +24,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/kanggu12/xcat-tower/internal/core/image"
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/machine/run"
 )
 
@@ -50,7 +51,7 @@ func Know(folder string) (image.Ident, error) {
 		return image.Ident{}, err
 	}
 	if !info.IsDir() {
-		return image.Ident{}, fmt.Errorf("%s is no folder", folder)
+		return image.Ident{}, reason.New(reason.NoRealFolder, folder)
 	}
 	return ident(folder)
 }

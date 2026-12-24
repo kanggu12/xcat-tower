@@ -160,15 +160,38 @@ func (m *Maker) around(ctx context.Context, from string) (*all, error) {
 	case xcat.ImageDir(a.from, a.site) == "":
 		return nil, reason.New(reason.NoFolder, from)
 	}
-	return a, m.stays(from)
+	return a, m.stays(a.from, a.site)
 }
 
-// stays makes sure that nobody deletes an image.
-func (m *Maker) stays(name string) error {
-	if goes, err := m.Store.Deleting(name); err != nil || goes {
-		return cmp.Or(err, reason.New(reason.BeingDeleted, name))
+// Stays makes sure of the same for an image that somebody has named.
+func (m *Maker) Stays(ctx context.Context, name string) error {
+	goes, err := m.Store.Deleting(name)
+	if err != nil || !goes {
+		return err
 	}
-	return nil
+	i, site, err := m.find(ctx, name)
+	if err != nil { // It is only half gone when its definition is still to go.
+		return errors.Join(reason.New(reason.BeingDeleted, name), err)
+	}
+	return m.stays(*i, site)
+}
+
+// stays makes sure that nobody deletes an image, and that no part of it is gone.
+func (m *Maker) stays(i cluster.Image, site map[string]string) error {
+	goes, err := m.Store.Deleting(i.Name)
+	if err != nil || !goes {
+		return err
+	}
+	d, err := m.Store.Deletion(i.Name)
+	if err != nil {
+		return err
+	}
+	i.RootImgDir = xcat.ImageDir(i, site)
+	now := m.Machine.Packed(i)
+	if id, _ := now.ID.Get(); d.Again(id, now.At) {
+		return nil // Somebody has made it again since, by xCAT's own means.
+	}
+	return reason.New(reason.BeingDeleted, i.Name)
 }
 
 // plan finds a name and a folder for a new image, and the room.

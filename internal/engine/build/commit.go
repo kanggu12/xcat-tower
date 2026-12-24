@@ -94,12 +94,12 @@ func (m *Maker) copy(ctx context.Context, r *image.Record) error {
 	if _, err := m.ours(ctx, r); err != nil {
 		return err
 	}
-	// It was asked before, but this task was not written down then.
-	if err := m.stays(r.From); err != nil {
-		return err
-	}
 	from, site, err := m.find(ctx, r.From)
 	if err != nil {
+		return err
+	}
+	// It was asked before, but this task was not written down then.
+	if err := m.stays(*from, site); err != nil {
 		return err
 	}
 	folder := xcat.ImageDir(*from, site)

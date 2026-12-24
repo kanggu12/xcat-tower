@@ -75,11 +75,14 @@ func (t Text) Spare(p *prune.Plan, all bool, now time.Time) {
 		if !i.Named || !i.Root && len(i.Files) == 0 {
 			continue
 		}
-		files := slices.Clone(i.Files)
+		files := slices.Concat(i.Files, i.Temps)
 		if i.Root {
 			files = append([]string{"rootimg/"}, files...)
 		}
 		fmt.Fprintln(t.W, "  "+i.Folder+": "+strings.Join(files, ", "))
+		if i.Copies != "" {
+			fmt.Fprintln(t.W, "  "+i.Copies+": "+words.T("prune.all"))
+		}
 	}
 	if len(stay) > 0 {
 		fmt.Fprintln(t.W, words.T("prune.stay"))
@@ -112,10 +115,13 @@ func (l Lines) Spare(p *prune.Plan) {
 			Image  string     `json:"image"`
 			Folder string     `json:"folder"`
 			Goes   bool       `json:"goes"`
-			Why    *why       `json:"why"` // Why it stays.
+			Why    *why       `json:"why"`       // Why it stays.
+			Rest   bool       `json:"half_gone"` // It goes on with what was begun.
 			Size   int64      `json:"size"`
 			Made   *time.Time `json:"made"`
 			Files  []string   `json:"files"`
-		}{"prune", i.Name, i.Folder, i.Why == nil, whyOf(i.Why), i.Size, moment(i.Made), i.Files})
+			Copies string     `json:"copies"`      // The folder that nodes load its kernel from.
+			Served bool       `json:"copies_stay"` // Service nodes can have copies, and those stay.
+		}{"prune", i.Name, i.Folder, i.Why == nil, whyOf(i.Why), i.Rest, i.Size, moment(i.Made), slices.Concat(i.Files, i.Temps), i.Copies, p.Served})
 	}
 }

@@ -74,6 +74,8 @@ const (
 	Pattern         = "pattern"          // About: a group whose osimage is a pattern, and that has no node.
 	OtherRmimage    = "other-rmimage"    // About: the SHA-256 of an rmimage that nobody has read.
 	OtherDaemon     = "other-daemon"     // About: the machine whose xCAT is asked, which is not this one.
+	GoneUnseen      = "gone-unseen"      // About: why it is not known what a deleted image is assigned to.
+	NoRealFolder    = "no-real-folder"   // About: what should be the folder of an image.
 	OddFile         = "odd-file"         // About: a file of an image that is none, or a link that leads out of it.
 	PackedElsewhere = "packed-elsewhere" // About: the file by which another machine shows that it packs an image.
 	WideFolder      = "wide-folder"      // About: a folder that has more in it than one image.

@@ -82,6 +82,10 @@ type Item struct {
 	Root  bool      `json:"root,omitempty"`  // Its rootimg is there.
 	Size  int64     `json:"size,omitempty"`
 	Made  time.Time `json:"made,omitzero"`
+	// When something was last done to one of its files.
+	Changed time.Time `json:"changed,omitzero"`
+	Temps   []string  `json:"temps,omitempty"`  // What newer versions of rmimage delete there, too.
+	Copies  string    `json:"copies,omitempty"` // The folder that nodes load from, when it is there.
 
 	Record *image.Record `json:"-"` // What is kept about it, when it was made here.
 	Why    error         `json:"-"` // Why it stays, or nil.
@@ -112,14 +116,13 @@ func (p *Pruner) Plan(ctx context.Context, names []string, o Order) (*Plan, erro
 	}
 	of := names
 	if len(names) == 0 {
-		for name, r := range w.made {
-			_, there := w.images[name]
-			if half := w.deletions[name].Half(); half || there && (r.Kind == task.Build || r.Kind == task.Commit) {
+		for name := range w.made {
+			if w.here(name) {
 				of = append(of, name)
 			}
 		}
 		for name, d := range w.deletions {
-			if d.Half() && w.made[name] == nil {
+			if d.Half() && !w.here(name) {
 				of = append(of, name)
 			}
 		}
@@ -130,6 +133,9 @@ func (p *Pruner) Plan(ctx context.Context, names []string, o Order) (*Plan, erro
 		i, err := w.judge(name, chosen, o.Stale)
 		if err != nil {
 			return nil, err
+		}
+		if len(names) == 0 && !i.Rest && !w.here(name) {
+			continue // Somebody has made it again, and it is theirs.
 		}
 		if i.Why == nil && i.Size == 0 && i.Root { // Nobody has kept how much room it takes.
 			if i.Size, err = disk.Size(ctx, i.Folder); err != nil {
@@ -284,12 +290,18 @@ func (w *world) busy(ctx context.Context, all ...*Item) error {
 	return nil
 }
 
+// here reports whether an image was made here, and is still defined.
+func (w *world) here(name string) bool {
+	r, ok := w.images[name], w.made[name]
+	return ok != nil && r.Name != "" && (ok.Kind == task.Build || ok.Kind == task.Commit)
+}
+
 // judge finds out whether an image can go, but for who works in its folder. An error
 // means that something is not known.
 func (w *world) judge(name string, chosen map[string]bool, stale bool) (*Item, error) {
 	d := w.deletions[name]
 	i, defined := w.images[name]
-	it := &Item{Deletion: image.Deletion{Name: name, Folder: i.RootImgDir}, Named: chosen[name], Rest: d.Half()}
+	it := &Item{Deletion: image.Deletion{Name: name, Folder: i.RootImgDir}, Named: chosen[name]}
 	if r := w.made[name]; r != nil {
 		it.Record, it.Made = r, r.At
 		if r.Unpacked > 0 {
@@ -297,12 +309,11 @@ func (w *world) judge(name string, chosen map[string]bool, stale bool) (*Item, e
 		}
 	}
 	stays := func(code, about string) (*Item, error) { it.Why = reason.New(code, about); return it, nil }
-	if !defined && !it.Rest {
+	if !defined && !d.Half() {
 		return stays(reason.Undefined, name)
 	}
 	if !defined { // It was the last thing to go but for the folder.
-		it.Deletion = *d
-		i.Name, i.RootImgDir = name, d.Folder
+		it.Folder, i.Name, i.RootImgDir = d.Folder, name, d.Folder
 	} else if why := removable(i); why != nil {
 		it.Why = why
 		return it, nil
@@ -334,29 +345,35 @@ func (w *world) judge(name string, chosen map[string]bool, stale bool) (*Item, e
 		}
 	}
 	it.Ident, it.Files, it.In, it.Root = files.Ident, files.Loads, files.In, files.Root
+	it.Rootimg, it.Changed, it.Temps = files.Rootimg, files.Changed, files.Temps
+	if there, err := disk.There(copies); err != nil {
+		return nil, err
+	} else if there {
+		it.Copies = copies
+	}
 	packed := w.Machine.Packed(i)
 	it.ID, _ = packed.ID.Get()
 	if it.Made.IsZero() {
 		it.Made = packed.At
 	}
-	if it.Rest {
-		// It goes on with what was begun, and with nothing else.
-		if it.Folder != d.Folder || files.Real != "" && !files.Ident.Same(d.Ident) {
-			return stays(reason.Replaced, name)
-		}
+	now := spare.Found{Folder: it.Folder, Ident: files.Ident, ID: it.ID, Packed: !packed.ID.IsNone(), Files: files.Loads,
+		Defined: defined, Rootimg: files.Rootimg, In: files.In, Changed: files.Changed}
+	left := files.Loads
+	if it.Rest = spare.Rest(d, now); it.Rest {
 		it.ID = d.ID
+		// Some versions leave files behind that are of no use without the others.
+		if left, err = disk.Left(it.Folder, files.Loads); err != nil {
+			return nil, err
+		}
 	}
-	if !defined && (files.Root || len(files.Loads) > 0) {
+	if !defined && (files.Root || len(left) > 0 || !it.Rest) {
 		return stays(reason.Orphan, it.Folder) // rmimage would make another folder from its name.
 	}
 	if !files.Root {
 		// rmimage would take away every mount of this machine. What is left has to be nothing
 		// that nodes load, and then only the definition goes.
-		left := slices.Clone(files.Loads)
-		if there, err := disk.There(copies); err != nil {
-			return nil, err
-		} else if there {
-			left = append(left, copies)
+		if it.Copies != "" {
+			left = append(slices.Clone(left), copies)
 		}
 		if len(left) > 0 {
 			return stays(reason.NoRootimg, left[0])
@@ -378,7 +395,6 @@ func (w *world) judge(name string, chosen map[string]bool, stale bool) (*Item, e
 		return it, nil
 	}
 	if !it.Named && !it.Rest {
-		now := spare.Found{Folder: it.Folder, Ident: files.Ident, ID: it.ID, Packed: !packed.ID.IsNone(), Files: files.Loads}
 		if !spare.Ours(w.made[name], now) {
 			return stays(reason.Touched, "")
 		}
@@ -436,7 +452,7 @@ func (w *world) above(real string) (bool, error) {
 // somebody falls back on.
 func (w *world) there(r *image.Record) bool {
 	i, ok := w.images[r.Name]
-	if !ok || i.RootImgDir != r.Folder || w.deletions[r.Name] != nil && w.deletions[r.Name].Gone.IsZero() {
+	if !ok || i.RootImgDir != r.Folder || w.deletions[r.Name].Half() {
 		return false
 	}
 	return fact.Is(w.Machine.Packed(i).ID, r.ID)

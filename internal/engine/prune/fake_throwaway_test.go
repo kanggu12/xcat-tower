@@ -46,6 +46,7 @@ type fake struct {
 	given   []spare.Given
 	nodes   []cluster.Node
 	boots   []spare.Boot
+	other   map[string][]spare.Boot // Those of nodes that have a folder of their own for them.
 	running map[string]fact.Of[state.Running]
 	power   map[string]fact.Of[bool]
 	fail    map[string]error  // By the command.
@@ -100,8 +101,12 @@ func (f *fake) Given(context.Context) ([]spare.Given, error) { return f.given, f
 
 func (f *fake) Nodes(context.Context) ([]cluster.Node, error) { return f.nodes, f.at("nodes") }
 
-func (f *fake) BootFiles(string, map[string]bool) ([]spare.Boot, error) {
-	return f.boots, f.at("boot files")
+func (f *fake) BootFiles(tftp string, _ map[string]bool) ([]spare.Boot, error) {
+	err := f.at("boot files")
+	if tftp != f.site["tftpdir"] {
+		return f.other[tftp], err
+	}
+	return f.boots, err
 }
 
 func (f *fake) Running(context.Context, []string, func(map[string]fact.Of[state.Running])) map[string]fact.Of[state.Running] {
@@ -117,14 +122,19 @@ func (f *fake) Power(context.Context, []cluster.Node) map[string]fact.Of[bool] {
 func (f *fake) Here(_ context.Context, host string) bool { return host == "10.0.0.1" }
 
 func (f *fake) Packed(i cluster.Image) xcat.Packed {
-	text, err := os.ReadFile(filepath.Join(i.RootImgDir, "rootimg.cpio.gz"))
+	at := filepath.Join(i.RootImgDir, "rootimg.cpio.gz")
+	text, err := os.ReadFile(at)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return xcat.Packed{ID: fact.None[string]()}
 	case err != nil || len(text) == 0:
 		return xcat.Packed{ID: fact.Unknown[string](errors.New("it cannot be read"))}
 	}
-	return xcat.Packed{ID: fact.Some(string(text)), Name: i.Name, Size: 1}
+	st, err := os.Stat(at)
+	if err != nil {
+		f.t.Error(err)
+	}
+	return xcat.Packed{ID: fact.Some(string(text)), Name: i.Name, Size: 1, At: st.ModTime()}
 }
 
 func (f *fake) Remove(ctx context.Context, name string, out io.Writer) (bool, error) {
@@ -148,6 +158,7 @@ func (f *fake) Remove(ctx context.Context, name string, out io.Writer) (bool, er
 		return false, nil
 	}
 	if f.refuses {
+		_ = f.at("refused")
 		return true, errors.New("rmimage ended with 1: Error: failed to acquire lock")
 	}
 	if f.dies {
@@ -199,7 +210,7 @@ func site(t *testing.T) (*fake, *Pruner) {
 	}
 	set := settings.Default()
 	set.Fill()
-	p := &Pruner{Machine: f, Store: s, Settings: set, Host: "mn1", Out: io.Discard, Now: func() time.Time { return noon.Add(time.Hour) },
+	p := &Pruner{Machine: f, Store: s, Settings: set, Host: "mn1", Out: io.Discard, Now: time.Now,
 		Users: func(ctx context.Context, folders ...string) ([]string, error) {
 			if err := f.at("users"); err != nil || len(f.users) > 0 {
 				return f.users, err

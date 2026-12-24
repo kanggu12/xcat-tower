@@ -129,8 +129,11 @@ var en = map[string]string{
 	"doctor.profiles":         "Profiles",
 	"doctor.profiles.all":     "no node is in two",
 
-	"config.none": "There are no settings in %s. Everything is as it comes.",
-	"config.fine": "Nothing is wrong with %s",
+	"config.none":     "There are no settings in %s. Everything is as it comes.",
+	"config.fine":     "Nothing is wrong with %s",
+	"config.nofolder": "there is no such folder",
+	"json.nocommand":  "--json goes with a command",
+	"output.failed":   "the output is not complete: %s",
 
 	"setting.unknown-key":  "there is no such setting",
 	"setting.empty":        "has to be set",
@@ -354,8 +357,11 @@ var ko = map[string]string{
 	"doctor.profiles":         "프로필",
 	"doctor.profiles.all":     "둘에 걸린 노드 없음",
 
-	"config.none": "%s에 설정 파일이 없어 모두 기본값",
-	"config.fine": "이상 없음: %s",
+	"config.none":     "%s에 설정 파일이 없어 모두 기본값",
+	"config.fine":     "이상 없음: %s",
+	"config.nofolder": "그런 폴더가 없음",
+	"json.nocommand":  "--json은 명령과 함께 쓴다",
+	"output.failed":   "출력을 다 쓰지 못함: %s",
 
 	"setting.unknown-key":  "없는 설정",
 	"setting.empty":        "값을 적어야 함",

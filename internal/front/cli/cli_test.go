@@ -284,3 +284,38 @@ func TestWhereTheSignsCannotBeShown(t *testing.T) {
 		}
 	}
 }
+
+// full is a disk without room after the first bytes.
+type full struct{ room int }
+
+func (f *full) Write(p []byte) (int, error) {
+	if f.room -= len(p); f.room < 0 {
+		return 0, errors.New("no space left on device")
+	}
+	return len(p), nil
+}
+
+// A list that is cut off must not pass for a shorter one.
+func TestAnOutputThatCannotBeWrittenIsAnError(t *testing.T) {
+	for _, args := range []string{"nodes", "nodes --json", "status", "images", "doctor", "config show", "help"} {
+		var e bytes.Buffer
+		a := &app{out: &full{100}, err: &e, settings: t.TempDir(), lookup: func(string) (string, bool) { return "", false },
+			open: func(*config.Files) (doctor.Source, error) { return demo.New(time.Now(), 200), nil }}
+		if exit := a.run(t.Context(), strings.Fields(args)); exit != exitUnknown || e.String() != "xcat-tower: the output is not complete: no space left on device\n" {
+			t.Errorf("%s: exit %d, %q", args, exit, e.String())
+		}
+	}
+}
+
+func TestMistakesOnTheCommandLine(t *testing.T) {
+	for args, say := range map[string]string{
+		"--json":                        `"about":"--json goes with a command"`,
+		"config check /no/such/folder":  "xcat-tower: /no/such/folder: there is no such folder\n",
+		"config check /etc/hosts":       "xcat-tower: /etc/hosts: there is no such folder\n",
+		"--json config check /no/thing": `"about":"/no/thing: there is no such folder"`,
+	} {
+		if exit, out, errOut := call(t, nil, strings.Fields(args)...); exit != exitUsage || !strings.Contains(out+errOut, say) {
+			t.Errorf("%s: exit %d, %q, %q", args, exit, out, errOut)
+		}
+	}
+}

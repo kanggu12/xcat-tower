@@ -92,7 +92,33 @@ func plain(lookup func(string) (string, bool)) bool {
 	return true // The C locale.
 }
 
+// kept is an output that remembers the first thing that went wrong with it. A list
+// that ends in the middle, on a full disk, must not look like a shorter one.
+type kept struct {
+	w   io.Writer
+	err error
+}
+
+func (k *kept) Write(p []byte) (int, error) {
+	n, err := k.w.Write(p)
+	if err != nil && k.err == nil {
+		k.err = err
+	}
+	return n, err
+}
+
 func (a *app) run(ctx context.Context, args []string) int {
+	out := &kept{w: a.out}
+	a.out = out
+	exit := a.command(ctx, args)
+	if out.err != nil {
+		fmt.Fprintln(a.err, "xcat-tower: "+i18n.T("output.failed", out.err.Error()))
+		return exitUnknown
+	}
+	return exit
+}
+
+func (a *app) command(ctx context.Context, args []string) int {
 	i18n.Set(i18n.Detect(a.lookup))
 	root := a.root()
 	root.SetArgs(args)
@@ -146,7 +172,11 @@ func (a *app) root() *cobra.Command {
 			return nil
 		},
 		RunE: func(c *cobra.Command, _ []string) error {
-			if a.screen == nil || a.json { // Its output goes to a file or another program.
+			if a.json {
+				a.began = false
+				return errors.New(i18n.T("json.nocommand"))
+			}
+			if a.screen == nil { // Its output goes to a file or another program.
 				return c.Help()
 			}
 			src, err := a.source()

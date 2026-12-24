@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"slices"
 
 	"github.com/spf13/cobra"
@@ -12,6 +14,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/settings"
 	"github.com/kanggu12/xcat-tower/internal/engine/doctor"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
+	"github.com/kanggu12/xcat-tower/internal/front/i18n"
 	"github.com/kanggu12/xcat-tower/internal/front/report"
 	"github.com/kanggu12/xcat-tower/internal/machine/config"
 )
@@ -153,6 +156,12 @@ func (a *app) config() *cobra.Command {
 			dir := a.settings
 			if len(args) > 0 {
 				dir = args[0]
+				// Without a folder in /etc everything is as it comes. One that was typed is
+				// meant to be there.
+				if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+					a.began = false // A mistake on the command line.
+					return fmt.Errorf("%s: %s", dir, i18n.T("config.nofolder"))
+				}
 			}
 			files, err := config.Read(dir)
 			var bad *config.Invalid

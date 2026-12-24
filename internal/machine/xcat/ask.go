@@ -1,0 +1,209 @@
+package xcat
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kanggu12/xcat-tower/internal/core/fact"
+	"github.com/kanggu12/xcat-tower/internal/core/state"
+	"github.com/kanggu12/xcat-tower/internal/machine/run"
+)
+
+// probe is the shell line that has a node say what it runs. Each part has a mark
+// before it, and only an answer with the last mark is whole.
+const probe = "echo xt-image; cat /opt/xcat/xcatinfo; echo; echo xt-boot; cat /proc/sys/kernel/random/boot_id;" +
+	" echo xt-up; cat /proc/uptime; echo xt-args; cat /proc/cmdline; echo xt-root; grep ' / ' /proc/mounts; echo xt-end"
+
+const (
+	// atOnce is how many nodes one xdsh asks at the same time, and batch how many it
+	// is given: a call that goes wrong leaves only its own nodes without an answer.
+	atOnce = 64
+	batch  = 256
+	// calls is how many of xCAT's commands run side by side.
+	calls = 4
+)
+
+// sshOptions make a node that hangs give up its place after a few seconds. xdsh's
+// own time limit does not say which node it was or why.
+const sshOptions = "-o ConnectTimeout=5 -o ServerAliveInterval=3 -o ServerAliveCountMax=2 -o BatchMode=yes"
+
+// ErrSilent is a node that xdsh says nothing about.
+var ErrSilent = errors.New("no answer")
+
+// Running asks nodes what they run. heard, when it is not nil, is given the
+// answers of each part as they come in.
+func (x *XCAT) Running(ctx context.Context, names []string, heard func(map[string]fact.Of[state.Running])) map[string]fact.Of[state.Running] {
+	all := make(map[string]fact.Of[state.Running], len(names))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, calls)
+	for part := range slices.Chunk(names, batch) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			got := x.ask(ctx, part)
+			mu.Lock()
+			defer mu.Unlock()
+			for n, r := range got {
+				all[n] = r
+			}
+			if heard != nil {
+				heard(got)
+			}
+		}()
+	}
+	wg.Wait()
+	return all
+}
+
+func (x *XCAT) ask(ctx context.Context, names []string) map[string]fact.Of[state.Running] {
+	// Every round of nodes may take as long as ssh waits for one that hangs.
+	limit := time.Duration(len(names)/atOnce+1)*12*time.Second + answer
+	r, err := x.Run.Run(ctx, run.Cmd{
+		Args: []string{x.Root + "/bin/xdsh", strings.Join(names, ","), "-f", strconv.Itoa(atOnce), "-o", sshOptions, probe},
+		Env:  x.Env, Timeout: limit,
+	})
+	at := time.Now()
+	var failed *run.Failed
+	// xdsh ends with the number of nodes that failed, so a status that is not 0 is
+	// no reason to doubt what the others said.
+	broken := err != nil && (!errors.As(err, &failed) || failed.Exit < 0)
+	said, why := byNode(r.Stdout, names), byNode(complaints(r.Stderr), names)
+	got := make(map[string]fact.Of[state.Running], len(names))
+	for _, n := range names {
+		live, readErr := running(said[n], at)
+		switch {
+		case readErr == nil:
+			got[n] = fact.Some(live)
+		case broken:
+			got[n] = fact.Unknown[state.Running](err)
+		case len(said[n]) > 0:
+			got[n] = fact.Unknown[state.Running](readErr)
+		default:
+			got[n] = fact.Unknown[state.Running](reason(why[n]))
+		}
+	}
+	return got
+}
+
+// byNode sorts lines of the form "node: text" by node. Other lines, and those
+// that name a node nobody asked, are dropped.
+func byNode(out string, names []string) map[string][]string {
+	asked := make(map[string]bool, len(names))
+	for _, n := range names {
+		asked[n] = true
+	}
+	lines := map[string][]string{}
+	for line := range strings.Lines(out) {
+		if n, text, ok := strings.Cut(strings.TrimRight(line, "\r\n"), ": "); ok && asked[n] {
+			lines[n] = append(lines[n], text)
+		}
+	}
+	return lines
+}
+
+// complaints takes away the "[mn]: " that xdsh puts before some lines of its
+// error output, so that all of them start with the node.
+func complaints(stderr string) string {
+	var b strings.Builder
+	for line := range strings.Lines(stderr) {
+		if strings.HasPrefix(line, "[") {
+			if _, rest, ok := strings.Cut(line, "]: "); ok {
+				line = rest
+			}
+		}
+		b.WriteString(line)
+	}
+	return b.String()
+}
+
+// reason picks what to say about a node that gave no answer. ssh's own words are
+// best; its warnings about names and languages come with every node.
+func reason(lines []string) error {
+	for _, l := range slices.Backward(lines) {
+		low := strings.ToLower(l)
+		switch {
+		case strings.Contains(l, "REMOTE HOST IDENTIFICATION HAS CHANGED"), strings.Contains(l, "Host key verification failed"):
+			return errors.New("its ssh host key has changed")
+		case strings.HasPrefix(l, "ssh: "):
+			// "ssh: connect to host n1 port 22: Connection timed out"
+			return errors.New("ssh: " + l[strings.LastIndex(l, ": ")+2:])
+		case strings.Contains(low, "warning"), strings.TrimSpace(l) == "":
+			continue
+		}
+		return errors.New(strings.TrimSpace(l))
+	}
+	return ErrSilent
+}
+
+// running reads one node's answer to probe, which came at the time at.
+func running(lines []string, at time.Time) (state.Running, error) {
+	parts, mark := map[string][]string{}, ""
+	for _, l := range lines {
+		if m, ok := strings.CutPrefix(l, "xt-"); ok {
+			mark = m
+			parts[mark] = []string{}
+			continue
+		}
+		if mark != "" && strings.TrimSpace(l) != "" {
+			parts[mark] = append(parts[mark], l)
+		}
+	}
+	if parts["end"] == nil {
+		return state.Running{}, errors.New("its answer was cut short")
+	}
+	one := func(mark string) string {
+		if len(parts[mark]) == 0 {
+			return ""
+		}
+		return parts[mark][0]
+	}
+	r := state.Running{BootID: one("boot"), Args: one("args")}
+	up, _, _ := strings.Cut(one("up"), " ")
+	seconds, err := strconv.ParseFloat(up, 64)
+	if err != nil || r.BootID == "" {
+		return state.Running{}, fmt.Errorf("its answer cannot be read: up %q, boot %q", one("up"), r.BootID)
+	}
+	// Counted back from here, so that a wrong clock on the node does not matter.
+	r.Since = at.Add(-time.Duration(seconds * float64(time.Second)))
+	info := variables(parts["image"])
+	r.Image, r.ID = info["IMAGENAME"], info["IMAGEUUID"]
+	// The last line is the root that is on top: the first is the kernel's own rootfs.
+	if m := parts["root"]; len(m) > 0 {
+		f := strings.Fields(m[len(m)-1])
+		r.Disk = len(f) > 2 && onDisk(f[0], f[2])
+	}
+	return r, nil
+}
+
+// onDisk reports whether a root filesystem is on a disk of the node itself.
+func onDisk(source, kind string) bool {
+	if kind == "zfs" {
+		return true // It names a pool where others name a device.
+	}
+	for _, memory := range []string{"/dev/ram", "/dev/loop", "/dev/zram"} {
+		if strings.HasPrefix(source, memory) {
+			return false
+		}
+	}
+	return strings.HasPrefix(source, "/dev/")
+}
+
+// variables reads the lines NAME='value' of an xcatinfo file.
+func variables(lines []string) map[string]string {
+	v := map[string]string{}
+	for _, l := range lines {
+		if name, value, ok := strings.Cut(strings.TrimSpace(l), "="); ok {
+			v[name] = strings.Trim(value, `'"`)
+		}
+	}
+	return v
+}

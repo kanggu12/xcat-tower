@@ -4,10 +4,10 @@ Object name: cn1
     mgt=ipmi
     netboot=xnba
     nodetype=
-    provmethod=
+    provmethod=rocky9.9-x86_64-netboot-compute
     servicenode=
-    status=
-    statustime=
+    status=booted
+    statustime=12-24-2026 12:37:28
     xcatmaster=
 Object name: cn2
     arch=x86_64
@@ -15,10 +15,10 @@ Object name: cn2
     mgt=ipmi
     netboot=xnba
     nodetype=
-    provmethod=
+    provmethod=rocky9.9-x86_64-netboot-compute
     servicenode=
-    status=
-    statustime=
+    status=booted
+    statustime=12-24-2026 12:37:28
     xcatmaster=
 Object name: cn3
     arch=x86_64
@@ -26,8 +26,8 @@ Object name: cn3
     mgt=ipmi
     netboot=xnba
     nodetype=
-    provmethod=
+    provmethod=rocky9.9-x86_64-netboot-compute
     servicenode=
-    status=
-    statustime=
+    status=booted
+    statustime=12-24-2026 12:37:28
     xcatmaster=

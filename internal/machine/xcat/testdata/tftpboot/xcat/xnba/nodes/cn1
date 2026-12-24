@@ -1,0 +1,7 @@
+#!gpxe
+#netboot rocky9.9-x86_64-compute
+imgfetch -n kernel http://${next-server}/tftpboot/xcat/osimage/rocky9.9-x86_64-netboot-compute/kernel
+imgload kernel
+imgargs kernel imgurl=http://${next-server}:80//install/netboot/rocky9.9/x86_64/compute/rootimg.cpio.gz rootimgchecksum=yes XCAT=${next-server}:3001 NODE=cn1 FC=0 XCATHTTPPORT=80  console=tty0 console=ttyS0,115200 selinux=0   quiet  BOOTIF=01-${netX/mac:hexhyp}
+imgfetch -n initrd http://${next-server}/tftpboot/xcat/osimage/rocky9.9-x86_64-netboot-compute/initrd-stateless.gz
+imgexec kernel

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 type told struct {
 	answers map[string]string // By the command's name.
 	fails   map[string]error
+	stderr  string
 	mu      sync.Mutex
 	calls   []string
 }
@@ -29,7 +31,7 @@ func (f *told) Run(_ context.Context, c run.Cmd) (run.Result, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, strings.Join(c.Args, " "))
 	f.mu.Unlock()
-	return run.Result{Stdout: f.answers[name]}, f.fails[name]
+	return run.Result{Stdout: f.answers[name], Stderr: f.stderr}, f.fails[name]
 }
 
 func with(answers map[string]string) (*XCAT, *told) {
@@ -53,9 +55,9 @@ func TestNodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := cluster.Node{Name: "cn1", Groups: []string{"compute", "all"}, Arch: "x86_64", Mgt: "ipmi", Netboot: "xnba"}
-	if len(got) != 3 || got[0].Name != want.Name || !slices.Equal(got[0].Groups, want.Groups) || got[0].Mgt != want.Mgt ||
-		got[0].Assigned != "" || !got[0].StatusAt.IsZero() {
+	want := cluster.Node{Name: "cn1", Groups: []string{"compute", "all"}, Arch: "x86_64", Mgt: "ipmi", Netboot: "xnba",
+		Assigned: "rocky9.9-x86_64-netboot-compute", Status: "booted", StatusAt: time.Date(2026, 12, 24, 12, 37, 28, 0, time.UTC)}
+	if len(got) != 3 || !reflect.DeepEqual(got[0], want) {
 		t.Errorf("got %+v", got)
 	}
 	if len(f.calls) != 2 {

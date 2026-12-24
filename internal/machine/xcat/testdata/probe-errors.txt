@@ -1,0 +1,22 @@
+[mn01]: cn2: bash: line 1: warning: setlocale: LC_CTYPE: cannot change locale (en_US.UTF-8): No such file or directory
+cn2: bash: line 1: warning: setlocale: LC_CTYPE: cannot change locale (en_US.UTF-8)
+cn2: bash: line 1: warning: setlocale: LC_NUMERIC: cannot change locale (en_US.UTF-8): No such file or directory
+cn2: bash: line 1: warning: setlocale: LC_NUMERIC: cannot change locale (en_US.UTF-8)
+cn2: bash: line 1: warning: setlocale: LC_TIME: cannot change locale (en_US.UTF-8): No such file or directory
+cn2: bash: line 1: warning: setlocale: LC_TIME: cannot change locale (en_US.UTF-8)
+cn2: bash: line 1: warning: setlocale: LC_COLLATE: cannot change locale (en_US.UTF-8): No such file or directory
+cn2: bash: line 1: warning: setlocale: LC_COLLATE: cannot change locale (en_US.UTF-8)
+cn2: bash: line 1: warning: setlocale: LC_MESSAGES: cannot change locale (en_US.UTF-8): No such file or directory
+cn2: bash: line 1: warning: setlocale: LC_MESSAGES: cannot change locale (en_US.UTF-8)
+[mn01]: cn1: bash: line 1: warning: setlocale: LC_CTYPE: cannot change locale (en_US.UTF-8): No such file or directory
+cn1: bash: line 1: warning: setlocale: LC_CTYPE: cannot change locale (en_US.UTF-8)
+cn1: bash: line 1: warning: setlocale: LC_NUMERIC: cannot change locale (en_US.UTF-8): No such file or directory
+cn1: bash: line 1: warning: setlocale: LC_NUMERIC: cannot change locale (en_US.UTF-8)
+cn1: bash: line 1: warning: setlocale: LC_TIME: cannot change locale (en_US.UTF-8): No such file or directory
+cn1: bash: line 1: warning: setlocale: LC_TIME: cannot change locale (en_US.UTF-8)
+cn1: bash: line 1: warning: setlocale: LC_COLLATE: cannot change locale (en_US.UTF-8): No such file or directory
+cn1: bash: line 1: warning: setlocale: LC_COLLATE: cannot change locale (en_US.UTF-8)
+cn1: bash: line 1: warning: setlocale: LC_MESSAGES: cannot change locale (en_US.UTF-8): No such file or directory
+cn1: bash: line 1: warning: setlocale: LC_MESSAGES: cannot change locale (en_US.UTF-8)
+[mn01]: cn3: ssh: connect to host cn3 port 22: Connection timed out
+

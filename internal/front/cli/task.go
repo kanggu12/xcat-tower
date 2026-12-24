@@ -458,6 +458,45 @@ func (a *app) history() *cobra.Command {
 	}
 }
 
+func (a *app) diff() *cobra.Command {
+	return &cobra.Command{
+		Use: "diff [OSIMAGE] OSIMAGE", Args: cobra.RangeArgs(1, 2),
+		Short: "What is not the same in two images, or in one and the one before it",
+		RunE: func(c *cobra.Command, args []string) error {
+			s, records, err := a.here(c.Context(), true)
+			if err != nil {
+				return err
+			}
+			m := a.maker(s, records, nil)
+			if len(args) == 1 {
+				before, err := m.Before(args[0])
+				if err != nil {
+					return err
+				}
+				args = []string{before, args[0]}
+			}
+			var both [2]*image.Record
+			for i, name := range args {
+				if both[i], err = m.Describe(c.Context(), name); err != nil {
+					return err
+				}
+			}
+			d := image.Diff(both[0], both[1])
+			if !d.None() { // As diff has it.
+				a.exit = exitSome
+			}
+			if a.json {
+				l := report.NewLines(a.out)
+				l.Diff(args[0], args[1], d)
+				l.Result(name(c), a.exit, nil, nil)
+				return nil
+			}
+			a.text().Diff(args[0], args[1], d)
+			return nil
+		},
+	}
+}
+
 func (a *app) audit() *cobra.Command {
 	return &cobra.Command{
 		Use: "audit", Args: cobra.NoArgs,

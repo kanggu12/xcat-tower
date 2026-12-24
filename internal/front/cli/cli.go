@@ -204,7 +204,7 @@ func (a *app) root() *cobra.Command {
 	root.PersistentFlags().BoolVar(&a.ascii, "ascii", a.ascii, "signs that every terminal can draw")
 	root.PersistentFlags().BoolVar(&a.demo, "demo", false, "a cluster that does not exist, to look around in")
 	root.AddCommand(a.status(), a.nodes(), a.node(), a.images(), a.image(), a.doctor(), a.config(),
-		a.build(), a.history(), a.tasks(), a.attach(), a.abort(), a.audit(), a.work())
+		a.build(), a.history(), a.diff(), a.tasks(), a.attach(), a.abort(), a.audit(), a.work())
 	return root
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/nodes"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
+	"github.com/kanggu12/xcat-tower/internal/core/visible"
 	"github.com/kanggu12/xcat-tower/internal/engine/build"
 	"github.com/kanggu12/xcat-tower/internal/front/mark"
 	"github.com/kanggu12/xcat-tower/internal/front/words"
@@ -174,6 +175,50 @@ func (t Text) History(all []*image.Record, now time.Time) {
 		{words.T("col.size"), true}, {words.T("col.kernel"), false}, {words.T("col.by"), false}, {words.T("col.note"), false}}, rows)
 }
 
+// Diff tells what is not the same in two images.
+func (t Text) Diff(a, b string, d *image.Changes) {
+	to := "→"
+	if t.ASCII {
+		to = "->"
+	}
+	fmt.Fprintf(t.W, "%s %s %s\n", a, to, b)
+	if d.None() {
+		fmt.Fprintln(t.W, words.T("diff.none"))
+		return
+	}
+	section := func(title string, all []image.Change) {
+		if len(all) == 0 {
+			return
+		}
+		fmt.Fprintf(t.W, "\n%s\n", title)
+		wide := 0
+		for _, c := range all {
+			wide = max(wide, len(c.Name))
+		}
+		for _, c := range all {
+			sign, value := " ", c.Old+" "+to+" "+c.New
+			switch "" {
+			case c.Old:
+				sign, value = "+", c.New
+			case c.New:
+				sign, value = "-", c.Old
+			}
+			fmt.Fprintln(t.W, strings.TrimRight(sign+" "+pad(c.Name, wide)+"  "+value, " "))
+		}
+	}
+	for _, k := range d.Kernel {
+		t.Rows([]Row{{words.T("diff.kernel"), cmp.Or(k.Old, "?") + " " + to + " " + cmp.Or(k.New, "?"), ""}})
+	}
+	section(words.N("diff.packages", len(d.Packages)), d.Packages)
+	section(words.T("diff.attrs"), d.Attrs)
+	for _, f := range d.Lists {
+		fmt.Fprintf(t.W, "\n%s\n", f.Path)
+		for _, l := range f.Lines {
+			fmt.Fprintln(t.W, l[:1]+" "+visible.Text(l[1:]))
+		}
+	}
+}
+
 // Audit lists who did what.
 func (t Text) Audit(all []store.Entry) {
 	if len(all) == 0 {
@@ -272,6 +317,16 @@ func (l Lines) Build(r *image.Record) {
 		Size     int64      `json:"size"`
 		Unpacked int64      `json:"unpacked"`
 	}{"build", r.Name, r.Recipe, Fitness(r), r.Kind, r.Task, r.At, moment(r.Whole), r.By, r.Note, r.Rejected, r.ID, r.Kernel, r.Folder, r.Packed(), r.Unpacked})
+}
+
+// Diff writes the line of a comparison.
+func (l Lines) Diff(a, b string, d *image.Changes) {
+	_ = l.enc.Encode(struct {
+		Type string `json:"type"`
+		Old  string `json:"old"`
+		New  string `json:"new"`
+		*image.Changes
+	}{"diff", a, b, d})
 }
 
 // Audit writes a line for each entry.

@@ -12,6 +12,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
+	"github.com/kanggu12/xcat-tower/internal/core/visible"
 	"github.com/kanggu12/xcat-tower/internal/front/mark"
 	"github.com/kanggu12/xcat-tower/internal/machine/store"
 )
@@ -119,5 +120,37 @@ func TestTaskLines(t *testing.T) {
 	}
 	if !strings.Contains(lines[0], `"ended":null`) || !strings.Contains(lines[4], `"error":{"code":"no-room","about":"2/1"},"task":"t7","changed":true`) {
 		t.Errorf("got\n%s", b.String())
+	}
+}
+
+func TestTheTextOfADiff(t *testing.T) {
+	var b bytes.Buffer
+	x := Text{W: &b, ASCII: true}
+	x.Diff("a", "b", &image.Changes{
+		Kernel:   []image.Change{{Old: "6.1", New: "6.2"}},
+		Packages: []image.Change{{Name: "vim", Old: "8", New: "9"}, {Name: "tmux", New: "3"}, {Name: "nano", Old: "5"}},
+		Attrs:    []image.Change{{Name: "addkcmdline", Old: "quiet", New: "quiet debug"}},
+		Lists:    []image.Text{{Path: "/p", Lines: []string{"-nano", "+tm\x1bux"}}},
+	})
+	x.Diff("a", "a", &image.Changes{})
+	want := `a -> b
+  Kernel  6.1 -> 6.2
+
+3 packages
+  vim   8 -> 9
++ tmux  3
+- nano  5
+
+The definition
+  addkcmdline  quiet -> quiet debug
+
+/p
+- nano
++ tm` + visible.Text("\x1b") + `ux
+a -> a
+Nothing that is on record differs.
+`
+	if b.String() != want {
+		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
 	}
 }

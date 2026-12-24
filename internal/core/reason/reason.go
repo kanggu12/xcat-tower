@@ -58,6 +58,7 @@ const (
 	Replaced     = "replaced"        // About: an osimage whose definition or folder is not the one that was made.
 	Refusal      = "refused-by-hook" // About: the command of a hook, and what it said.
 	Demo         = "demo"            // The cluster is made up, and nothing can be changed.
+	NoneBefore   = "none-before"     // About: an image that is the first one of its recipe.
 	NoTask       = "no-task"         // About: the task that there is no record of.
 	NotAtWork    = "not-at-work"     // About: a task that no process works at.
 	NewerRecords = "newer-records"   // The records are of a later version.

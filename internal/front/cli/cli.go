@@ -138,6 +138,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 var refusals = map[string]bool{
 	reason.IsBuild: true, reason.NotDiskless: true, reason.OtherArch: true, reason.NotPlain: true, reason.NoFolder: true, reason.NoRoom: true,
 	reason.Demo: true, reason.NotRoot: true, reason.NotOurs: true, reason.Finished: true, reason.NotCopied: true, reason.NotPacked: true, reason.NotAtWork: true, reason.NewerRecords: true,
+	reason.OtherRmimage: true, reason.BeingDeleted: true,
 }
 
 func (a *app) command(ctx context.Context, args []string) int {
@@ -159,7 +160,7 @@ func (a *app) command(ctx context.Context, args []string) int {
 		if errors.As(err, &r) && refusals[r.Code] {
 			exit = exitRefused
 		}
-		if r != nil && r.Code == reason.Busy {
+		if r != nil && (r.Code == reason.Busy || r.Code == reason.Pruning) {
 			exit = exitHeld
 		}
 	}
@@ -213,7 +214,7 @@ func (a *app) root() *cobra.Command {
 	root.PersistentFlags().BoolVar(&a.ascii, "ascii", a.ascii, "signs that every terminal can draw")
 	root.PersistentFlags().BoolVar(&a.demo, "demo", false, "a cluster that does not exist, to look around in")
 	root.AddCommand(a.status(), a.nodes(), a.node(), a.images(), a.image(), a.doctor(), a.config(),
-		a.build(), a.commit(), a.history(), a.diff(), a.imports(), a.tasks(), a.attach(), a.abort(), a.audit(), a.work())
+		a.build(), a.commit(), a.prune(), a.history(), a.diff(), a.imports(), a.tasks(), a.attach(), a.abort(), a.audit(), a.work())
 	return root
 }
 

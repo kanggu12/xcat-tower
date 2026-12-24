@@ -82,11 +82,15 @@ func TestTasksAndHistory(t *testing.T) {
 		"r.0": {Name: "r.0", Recipe: "r", Note: "brought, and nobody knows from when"},
 		"a.1": {Name: "a.1", Recipe: "a", At: noon},
 		"a.2": {Name: "a.2", Recipe: "a", At: noon.Add(time.Second), Whole: noon},
-	}, ""), noon.Add(time.Hour))
+		"a.3": {Name: "a.3", Recipe: "a", At: noon.Add(2 * time.Second), Whole: noon},
+		"a.4": {Name: "a.4", Recipe: "a", At: noon.Add(3 * time.Second), Whole: noon, Checked: noon},
+	}, ""), map[string]*image.Deletion{"a.3": {Began: noon, Gone: noon}, "a.4": {Began: noon}, "r.1": {}}, noon.Add(time.Hour))
 	want := `  TASK  DOES   OSIMAGE  STATE        BEGAN  BY  AT
 + t7    build  r.1      running  1 min ago  me  genimage
 # t7    build  r.1      done     1 min ago  me
   OSIMAGE  STATE              MADE  SIZE  KERNEL  BY  NOTE
+! a.4      half gone    59 min ago
+  a.3      deleted      59 min ago
 - a.2      not checked  59 min ago
 ! a.1      unfinished      1 h ago
 
@@ -108,7 +112,7 @@ func TestTaskLines(t *testing.T) {
 	l := NewLines(&b)
 	l.Task(doing("", true))
 	l.Event("t7", task.Event{Seq: 3, What: task.Begins, Step: "define"})
-	l.Build(&image.Record{Name: "r.1", Recipe: "r", From: "r.0"})
+	l.Build(&image.Record{Name: "r.1", Recipe: "r", From: "r.0"}, nil)
 	l.Audit([]store.Entry{{By: "me", Command: []string{"build", "r"}}})
 	l.Done("build", 1, "t7", true, reason.New(reason.NoRoom, "2/1"))
 	lines := strings.Split(strings.TrimSpace(b.String()), "\n")

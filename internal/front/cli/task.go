@@ -137,6 +137,13 @@ func (q *request) known(name string) (*image.Record, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, reason.New(reason.NotOurs, name)
 	}
+	if err != nil {
+		return nil, err
+	}
+	goes, err := q.records.Deleting(name)
+	if goes {
+		return nil, reason.New(reason.BeingDeleted, name)
+	}
 	return r, err
 }
 
@@ -469,6 +476,11 @@ func (a *app) start(q *request, r *image.Record) error {
 		files[scriptFile] = q.script
 	}
 	q.plan.From, q.plan.Images = cmp.Or(r.From, r.Recipe), []string{r.Name}
+	return a.launch(q, files)
+}
+
+// launch starts the process of a task, and follows it unless nobody waits for it.
+func (a *app) launch(q *request, files map[string][]byte) error {
 	p, err := work.Start(q.records, q.plan, files, os.Environ(), func(p task.Plan) error {
 		return q.records.Note(store.Entry{At: p.At, By: p.By, Host: p.Host, Command: p.Command, Task: p.ID, Images: p.Images})
 	})
@@ -504,7 +516,13 @@ func (a *app) follow(c *cobra.Command, records *store.Store, id string, output b
 		v.Event = func(e task.Event) { l.Event(id, e) }
 	default:
 		t := a.text()
-		t.Task(first.Plan)
+		if first.Kind == task.Prune { // Its steps have the names of images.
+			for _, i := range first.Images {
+				t.Wide = max(t.Wide, len(i))
+			}
+		} else {
+			t.Task(first.Plan)
+		}
 		var events []task.Event
 		v.Event = func(e task.Event) {
 			events = append(events, e)
@@ -563,7 +581,7 @@ func (a *app) follow(c *cobra.Command, records *store.Store, id string, output b
 	if went != nil && a.exit == exitSome && name(c) == "abort" {
 		fmt.Fprintln(a.out, "  "+words.Why(went))
 	}
-	if k.Result == task.OK && len(k.Images) == 1 {
+	if k.Result == task.OK && k.Kind != task.Prune && len(k.Images) == 1 {
 		if r, err := records.Image(k.Images[0]); err == nil {
 			a.text().Made(r)
 		}
@@ -724,16 +742,20 @@ func (a *app) history() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			gone, err := records.Deletions()
+			if err != nil {
+				return err
+			}
 			some := report.Builds(all, first(args))
 			if a.json {
 				l := report.NewLines(a.out)
 				for _, r := range some {
-					l.Build(r)
+					l.Build(r, gone[r.Name])
 				}
 				l.Result(name(c), a.exit, nil, nil)
 				return nil
 			}
-			a.text().History(some, time.Now())
+			a.text().History(some, gone, time.Now())
 			return nil
 		},
 	}
@@ -894,6 +916,9 @@ func (a *app) do(ctx context.Context, s *site.Site, records *store.Store, r *sto
 	if err != nil {
 		return err
 	}
+	if k.Kind == task.Prune {
+		return a.noted(records, id, a.spared(ctx, s, records, r, k))
+	}
 	var order build.Order
 	text, err := records.File(id, orderFile)
 	if err != nil {
@@ -928,7 +953,11 @@ func (a *app) do(ctx context.Context, s *site.Site, records *store.Store, r *sto
 		}
 		steps = m.Steps(made, order)
 	}
-	err = errors.Join(work.Run(ctx, r, steps), m.Close())
+	return a.noted(records, id, errors.Join(work.Run(ctx, r, steps), m.Close()))
+}
+
+// noted writes down how a task has ended.
+func (a *app) noted(records *store.Store, id string, err error) error {
 	if k, bad := records.Task(id); bad == nil {
 		err = errors.Join(err, records.Note(store.Entry{At: time.Now().UTC(), By: k.By, Host: a.host, Task: id, Images: k.Images, Result: k.Result}))
 	}

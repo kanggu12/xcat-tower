@@ -64,7 +64,7 @@ func (t Text) Step(s task.Step, going bool, now time.Time) string {
 	case s.Ended.IsZero():
 		went = mark.Cut
 	}
-	line := mark.OfTask(went, t.ASCII) + " " + pad(s.Name, step)
+	line := mark.OfTask(went, t.ASCII) + " " + pad(s.Name, max(step, t.Wide))
 	if !end.IsZero() {
 		line += " " + pad(took(end.Sub(s.Began)), 13)
 	}
@@ -135,8 +135,12 @@ func Builds(all map[string]*image.Record, recipe string) []*image.Record {
 }
 
 // Fitness is what can be done with a build, for people and programs.
-func Fitness(r *image.Record) string {
+func Fitness(r *image.Record, d *image.Deletion) string {
 	switch {
+	case d != nil && !d.Gone.IsZero():
+		return "deleted"
+	case d.Half():
+		return "half-gone"
 	case r.Fit():
 		return "ready"
 	case r.Rejected != "":
@@ -148,7 +152,7 @@ func Fitness(r *image.Record) string {
 }
 
 // History lists builds.
-func (t Text) History(all []*image.Record, now time.Time) {
+func (t Text) History(all []*image.Record, gone map[string]*image.Deletion, now time.Time) {
 	if len(all) == 0 {
 		fmt.Fprintln(t.W, words.T("history.none"))
 		return
@@ -160,7 +164,11 @@ func (t Text) History(all []*image.Record, now time.Time) {
 			rows = append(rows, make([]string, 7)) // Room between two recipes.
 		}
 		last = r.Recipe
-		went := map[string]mark.Went{"ready": mark.Done, "rejected": mark.Failed, "unchecked": mark.Stopped, "unfinished": mark.Cut}[Fitness(r)]
+		fit := Fitness(r, gone[r.Name])
+		sign := " " // There is nothing any more that it could be about.
+		if fit != "deleted" {
+			sign = mark.OfTask(map[string]mark.Went{"ready": mark.Done, "rejected": mark.Failed, "unchecked": mark.Stopped, "unfinished": mark.Cut, "half-gone": mark.Cut}[fit], t.ASCII)
+		}
 		size := ""
 		if n := r.Packed(); n > 0 {
 			size = Size(n)
@@ -173,7 +181,7 @@ func (t Text) History(all []*image.Record, now time.Time) {
 		if !r.At.IsZero() {
 			made = Ago(now.Sub(r.At))
 		}
-		rows = append(rows, []string{mark.OfTask(went, t.ASCII) + " " + r.Name, words.T("build." + Fitness(r)), made, size, r.Kernel, r.By, say})
+		rows = append(rows, []string{sign + " " + r.Name, words.T("build." + fit), made, size, r.Kernel, r.By, say})
 	}
 	table(t.W, "", []column{{"  " + words.T("col.image"), false}, {words.T("col.state"), false}, {words.T("col.made"), true},
 		{words.T("col.size"), true}, {words.T("col.kernel"), false}, {words.T("col.by"), false}, {words.T("col.note"), false}}, rows)
@@ -322,7 +330,11 @@ func moment(t time.Time) *time.Time {
 }
 
 // Build writes the line of a build. What is long is left out.
-func (l Lines) Build(r *image.Record) {
+func (l Lines) Build(r *image.Record, d *image.Deletion) {
+	var gone *time.Time
+	if d != nil {
+		gone = moment(d.Gone)
+	}
 	_ = l.enc.Encode(struct {
 		Type     string     `json:"type"`
 		Name     string     `json:"name"`
@@ -341,7 +353,8 @@ func (l Lines) Build(r *image.Record) {
 		Folder   string     `json:"folder"`
 		Size     int64      `json:"size"`
 		Unpacked int64      `json:"unpacked"`
-	}{"build", r.Name, r.Recipe, r.From, Fitness(r), r.Kind, r.Task, moment(r.At), moment(r.Whole), r.By, r.Note, r.Rejected, r.ID, r.Kernel, r.Folder, r.Packed(), r.Unpacked})
+		Deleted  *time.Time `json:"deleted_at"`
+	}{"build", r.Name, r.Recipe, r.From, Fitness(r, d), r.Kind, r.Task, moment(r.At), moment(r.Whole), r.By, r.Note, r.Rejected, r.ID, r.Kernel, r.Folder, r.Packed(), r.Unpacked, gone})
 }
 
 // Diff writes the line of a comparison.

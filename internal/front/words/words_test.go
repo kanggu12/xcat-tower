@@ -22,7 +22,7 @@ func TestEveryTextIsUsed(t *testing.T) {
 	for w := mark.Going; w <= mark.Cut; w++ {
 		used["task."+w.String()] = true
 	}
-	for _, fit := range []string{"ready", "rejected", "unchecked", "unfinished"} { // As report.Fitness has them.
+	for _, fit := range []string{"ready", "rejected", "unchecked", "unfinished", "deleted", "half-gone"} { // As report.Fitness has them.
 		used["build."+fit] = true
 	}
 	for file, prefix := range map[string]string{ // The texts for the codes that these have.

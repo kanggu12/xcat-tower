@@ -26,6 +26,7 @@ type Text struct {
 	Host  string
 	ASCII bool   // For a terminal that cannot draw the signs.
 	Range string // The noderange that was asked for, or "".
+	Wide  int    // How long the longest name of a step is.
 }
 
 // Group is nodes that are in one state for one reason.

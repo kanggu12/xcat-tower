@@ -277,6 +277,7 @@ var texts = map[string]string{
 	"task.goes-on":       "%[1]s goes on. xcat-tower attach %[1]s follows it",
 	"tasks.none":         "Nothing was done yet.",
 	"tasks.of":           "after %s",
+	"tasks.more":         "%s and %s more",
 	"history.none":       "No image was made yet.",
 	"audit.none":         "Nothing was done yet.",
 	"build.ready":        "ready",

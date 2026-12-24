@@ -129,11 +129,15 @@ func (t Text) Tasks(all []*store.Task, now time.Time) {
 		if k.Of != "" {
 			what = strings.TrimPrefix(what+"  "+words.T("tasks.of", k.Of), "  ")
 		}
+		images := strings.Join(k.Images, " ")
+		if n := len(k.Images); n > 2 { // All of them would make the table wider than any terminal.
+			images = words.T("tasks.more", k.Images[0], words.Count(n-1))
+		}
 		count := ""
 		if k.Nodes > 0 {
 			count = words.Count(k.Nodes)
 		}
-		rows = append(rows, []string{mark.OfTask(Went(k), t.ASCII) + " " + k.ID, k.Kind, strings.Join(k.Images, " "), count,
+		rows = append(rows, []string{mark.OfTask(Went(k), t.ASCII) + " " + k.ID, k.Kind, images, count,
 			words.T("task." + Went(k).String()), Ago(now.Sub(k.At)), k.By, what})
 	}
 	table(t.W, "", []column{{"  " + words.T("col.task"), false}, {words.T("col.does"), false}, {words.T("col.image"), false}, {words.T("col.nodes"), true},

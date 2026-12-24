@@ -353,7 +353,7 @@ func (r *Rolling) Rolled(k *store.Task) {
 	case went == mark.Held:
 		next = "roll.next.held"
 	case k.Result == task.Broke && counts[string(rollout.Failed)]+counts[string(rollout.Skipped)] > 0:
-		if next = "roll.next.failed"; !r.plan.Assign {
+		if next = "roll.next.failed"; !r.plan.Assign || counts[string(rollout.Ready)] == 0 { // There is nothing to take back.
 			next = "roll.next.again"
 		}
 	}

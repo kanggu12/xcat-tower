@@ -408,13 +408,13 @@ func (a *app) pause() *cobra.Command {
 			case !k.Running: // It does nothing, and does not have to be started for that.
 				return a.follow(c, records, k.ID, false)
 			}
-			return a.tell(c, records, k, rollout.Pause, nil)
+			return a.tell(c, records, k, rollout.Pause, nil, false)
 		},
 	}
 }
 
 func (a *app) resume() *cobra.Command {
-	var skip bool
+	var skip, detach bool
 	now := -1
 	c := &cobra.Command{
 		Use: "resume TASK", Args: cobra.ExactArgs(1),
@@ -450,9 +450,10 @@ the beginning.`,
 			if skip {
 				what = rollout.Skip
 			}
-			return a.tell(c, records, k, what, cut)
+			return a.tell(c, records, k, what, cut, detach)
 		},
 	}
+	c.Flags().BoolVar(&detach, "detach", false, "return as soon as it goes on")
 	c.Flags().BoolVar(&skip, "skip-canary", false, "have all the others follow, though the first ones are not ready")
 	c.Flags().IntVar(&now, "now", -1, "end the jobs on this many nodes in place of waiting for them. It has to be how many have some")
 	return c
@@ -480,7 +481,7 @@ func busy(ctx context.Context, s *site.Site, p *rollout.Plan, r *rollout.Run) ([
 
 // tell asks a task for something and follows it from there on. Where no process is at it,
 // there is one from then on.
-func (a *app) tell(c *cobra.Command, records *store.Store, k *store.Task, what string, some []string) error {
+func (a *app) tell(c *cobra.Command, records *store.Store, k *store.Task, what string, some []string, detach bool) error {
 	now := time.Now().UTC()
 	p, err := records.Nodes(k.ID)
 	if err != nil {
@@ -503,6 +504,9 @@ func (a *app) tell(c *cobra.Command, records *store.Store, k *store.Task, what s
 	}
 	if err != nil {
 		return err
+	}
+	if detach {
+		return a.begun(c, k.Plan)
 	}
 	return a.trail(c, records, k, p, false, from)
 }
@@ -630,7 +634,7 @@ func (a *app) abandon(q *request, k *store.Task, o *rolling) (bool, error) {
 	}
 	a.more = true
 	defer func() { a.more = false }()
-	if err := a.tell(q.c, q.records, k, rollout.Abort, nil); err != nil {
+	if err := a.tell(q.c, q.records, k, rollout.Abort, nil, false); err != nil {
 		return false, err
 	}
 	now, err := q.records.Task(k.ID)

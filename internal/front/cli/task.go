@@ -489,14 +489,19 @@ func (a *app) launch(q *request, files map[string][]byte) error {
 		return err
 	}
 	if q.detach {
-		if a.json {
-			report.NewLines(a.out).Done(name(q.c), a.exit, p.ID, true, nil)
-			return nil
-		}
-		a.text().Task(p)
-		return nil
+		return a.begun(q.c, p)
 	}
 	return a.follow(q.c, q.records, p.ID, false)
+}
+
+// begun says which task it is that goes on by itself.
+func (a *app) begun(c *cobra.Command, p task.Plan) error {
+	if a.json {
+		report.NewLines(a.out).Done(name(c), a.exit, p.ID, true, nil)
+	} else {
+		a.text().Task(p)
+	}
+	return nil
 }
 
 // follow shows a task until it has ended. The exit status is that of the task.
@@ -715,7 +720,8 @@ func (a *app) attach() *cobra.Command {
 }
 
 func (a *app) abort() *cobra.Command {
-	return &cobra.Command{
+	var detach bool
+	c := &cobra.Command{
 		Use: "abort TASK", Args: cobra.ExactArgs(1),
 		Short: "Stop a task",
 		RunE: func(c *cobra.Command, args []string) error {
@@ -736,7 +742,7 @@ func (a *app) abort() *cobra.Command {
 			if p, err := records.Nodes(id); err != nil {
 				return err
 			} else if p != nil { // There can be nodes that have to go back.
-				return a.tell(c, records, k, rollout.Abort, nil)
+				return a.tell(c, records, k, rollout.Abort, nil, detach)
 			}
 			if err := records.Note(store.Entry{At: time.Now().UTC(), By: by, Host: a.host, Command: a.args, Task: id, Images: k.Images}); err != nil {
 				return err
@@ -754,9 +760,14 @@ func (a *app) abort() *cobra.Command {
 			} else if _, err := records.Ask(id, store.Request{What: work.Abort, By: by, At: time.Now().UTC()}); err != nil {
 				return err
 			}
+			if detach {
+				return a.begun(c, k.Plan)
+			}
 			return a.follow(c, records, id, false)
 		},
 	}
+	c.Flags().BoolVar(&detach, "detach", false, "return as soon as it was told")
+	return c
 }
 
 func (a *app) history() *cobra.Command {

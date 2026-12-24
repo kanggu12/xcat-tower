@@ -13,6 +13,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/kanggu12/xcat-tower/internal/core/fact"
 	"github.com/kanggu12/xcat-tower/internal/core/nodes"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/rollout"
@@ -75,20 +76,30 @@ func (t Text) Rollout(p *deploy.Plan) {
 // rollRows are the facts about a plan that somebody looks at before it begins.
 func rollRows(p *deploy.Plan) []Row {
 	runs := map[string]int{}
+	down := map[string]bool{} // By their BMCs.
+	for _, n := range p.View.Nodes {
+		down[n.Name] = fact.Is(n.Power, false)
+	}
+	var off int
 	var hand, stay, outside, silent, cut int
 	var stuck []string // Those that nothing is known for to go back to.
 	var size int64
 	loads := map[int64]bool{}
 	for i := range p.Nodes {
 		n := &p.Nodes[i]
-		runs[n.Ran]++
+		switch {
+		case n.Well || !down[n.Name]:
+			runs[n.Ran]++
+		default: // What it ran is of no matter now.
+			off++
+		}
 		if n.Outside && p.Drain && !n.Stay {
 			outside++
 		}
 		if n.Cut {
 			cut++
 		}
-		if !n.Well {
+		if !n.Well && !down[n.Name] {
 			silent++
 		}
 		goes := false
@@ -133,6 +144,9 @@ func rollRows(p *deploy.Plan) []Row {
 	}) {
 		rows = append(rows, Row{title, words.Count(runs[image]), cmp.Or(image, words.T("roll.nothing"))})
 		title = ""
+	}
+	if off > 0 {
+		rows = append(rows, Row{title, words.Count(off), words.T("roll.down")})
 	}
 	add := func(name string, n int, note string) {
 		if n > 0 {
@@ -281,6 +295,9 @@ func (r *Rolling) Event(e task.Event) []string {
 	case task.Goes:
 		switch rollout.State(e.To) {
 		case rollout.Ready:
+			if r.plan.Off {
+				return line(mark.Done, e.Nodes, say("at.off"))
+			}
 			return line(mark.Done, e.Nodes, say("at.ready"))
 		case rollout.Failed:
 			r.bad += len(e.Nodes)

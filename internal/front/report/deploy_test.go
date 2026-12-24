@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
+	"github.com/kanggu12/xcat-tower/internal/core/fact"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/rollout"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
@@ -24,9 +25,9 @@ func same(t *testing.T, got, want string) {
 }
 
 func TestAPlan(t *testing.T) {
-	p := &deploy.Plan{Kind: task.Deploy, Size: map[string]int64{"new": 1 << 30}, View: &look.View{Images: map[string]look.Image{"old": {Image: cluster.Image{Name: "old"}}}},
+	p := &deploy.Plan{Kind: task.Deploy, Size: map[string]int64{"new": 1 << 30}, View: &look.View{Nodes: []look.Node{{Node: cluster.Node{Name: "n0"}, Power: fact.Some(false)}}, Images: map[string]look.Image{"old": {Image: cluster.Image{Name: "old"}}}},
 		Plan: &rollout.Plan{Assign: true, Drain: true, Boot: true, Canary: 1, Fanout: 25, StopAfter: 2, DrainWait: 24 * time.Hour, Nodes: []rollout.Node{
-			{Name: "n1", To: "new", Ran: "old", Had: "old", Well: true, Busy: true}, {Name: "n2", To: "new", Ran: "old", Had: "old", Well: true},
+			{Name: "n0", To: "new", Ran: "old", Had: "old"}, {Name: "n1", To: "new", Ran: "old", Had: "old", Well: true, Busy: true}, {Name: "n2", To: "new", Ran: "old", Had: "old", Well: true},
 			{Name: "n3", To: "new", Had: "gone"}, {Name: "n4", To: "new", Ran: "new", Had: "old", Well: true, Stay: true},
 			{Name: "n5", To: "new", Ran: "old", Well: true, ByHand: true, Outside: true},
 		}},
@@ -37,17 +38,18 @@ func TestAPlan(t *testing.T) {
 	x.Commands([]deploy.Command{{Line: "nodeset n1-n5 osimage=new"}, {Nodes: []string{"n1", "n2"}, Line: "umount /data", Within: true}})
 	same(t, o.String(), `
 deploy  new
-  Nodes          5 of 8  n1-n5
+  Nodes          6 of 9  n0-n5
   Running        3       old
                  1       new
                  1       nothing that is known
+                 1       off
   With jobs      1       those are waited for, up to 24 h
   Silent         1       they go last
   Not in Slurm   1       nobody knows whether they have jobs
   By hand        1       only assigned. They start it when somebody switches them on
   On it already  1       only assigned, and not restarted
   No way back    2       n3,n4
-  To load        3.0G    1.0G each
+  To load        4.0G    1.0G each
   First          1       then up to 25 at a time. Stops at 2 failures
 Left as they are
   ! n6     it does not answer, and has never been seen to run an image. --include-unseen takes it all the same
@@ -78,6 +80,9 @@ func TestARollout(t *testing.T) {
 		for _, l := range r.Event(e) {
 			o.WriteString(l + "\n")
 		}
+	}
+	if got := NewRolling(Text{ASCII: true}, &rollout.Plan{Off: true}).Event(goes(rollout.Ready, "", "", "n1")); len(got) != 1 || got[0] != "  # n1  off" {
+		t.Errorf("got %q", got)
 	}
 	k := &store.Task{Plan: task.Plan{ID: "t7", Kind: task.Deploy}}
 	k.Phase, k.Err = string(rollout.Paused), reason.New(reason.TooMany, "1")

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -30,6 +31,15 @@ const (
 // It returns why it did not work, for those nodes. That is only what nodeset says: one that
 // it refuses can be assigned the osimage in the database all the same.
 func (x *XCAT) Assign(ctx context.Context, nodes []string, image string, fresh bool) map[string]error {
+	// One that was asked for before, and that nobody waits for any more, would write over
+	// what this one does.
+	if !x.Rest(ctx, nodes, assigning) {
+		failed := map[string]error{}
+		for _, n := range nodes {
+			failed[n] = reason.New(reason.TooSlow, "nodeset")
+		}
+		return failed
+	}
 	args := []string{"osimage=" + image}
 	if !fresh {
 		args = append(args, "--noupdateinitrd")
@@ -149,7 +159,17 @@ var wrongNames = regexp.MustCompile(`(?m)Invalid nodes and/or groups in noderang
 // change runs one of xCAT's commands that change nodes. It returns what was said about each
 // node, and for those that it did not work for why.
 func (x *XCAT) change(ctx context.Context, limit time.Duration, nodes []string, name string, args ...string) (said map[string][]string, failed map[string]error) {
-	r, err := x.Run.Run(ctx, run.Cmd{Args: append([]string{x.path(name), strings.Join(nodes, ",")}, args...), Env: x.Env, Timeout: limit, Keep: x.Keep, Also: x.Also})
+	return x.changed(ctx, limit, nodes, append([]string{x.path(name), "{nodes}"}, args...))
+}
+
+// changed does the same with any command.
+func (x *XCAT) changed(ctx context.Context, limit time.Duration, nodes, command []string) (said map[string][]string, failed map[string]error) {
+	args := make([]string, len(command))
+	for i, a := range command {
+		args[i] = strings.ReplaceAll(a, "{nodes}", strings.Join(nodes, ","))
+	}
+	name := filepath.Base(command[0])
+	r, err := x.Run.Run(ctx, run.Cmd{Args: args, Env: x.Env, Timeout: limit, Keep: x.Keep, Also: x.Also})
 	failed = map[string]error{}
 	if m := wrongNames.FindStringSubmatch(r.Stderr); m != nil && err != nil {
 		gone := strings.Split(m[1], ",")
@@ -162,7 +182,7 @@ func (x *XCAT) change(ctx context.Context, limit time.Duration, nodes []string, 
 			}
 		}
 		if len(rest) > 0 && len(rest) < len(nodes) { // Once more, without those.
-			more, bad := x.change(ctx, limit, rest, name, args...)
+			more, bad := x.changed(ctx, limit, rest, command)
 			maps.Copy(failed, bad)
 			return more, failed
 		}

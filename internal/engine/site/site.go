@@ -74,11 +74,11 @@ func (s *Site) Queue(ctx context.Context) (look.Queue, error) {
 		return look.Queue{Sure: s.Files.Scheduler.Kind == "none"}, nil
 	}
 	nodes, err := s.Slurm.Nodes(ctx)
-	return look.Queue{Kind: "slurm", Nodes: nodes, Name: s.queueName}, err
+	return look.Queue{Kind: "slurm", Nodes: nodes, Name: s.QueueName}, err
 }
 
-// queueName is what the scheduler calls a node.
-func (s *Site) queueName(node string) string {
+// QueueName is what the scheduler calls a node.
+func (s *Site) QueueName(node string) string {
 	short, _, _ := strings.Cut(node, ".") // xCAT may have it with its domain.
 	return strings.ReplaceAll(s.Files.Scheduler.NodeName, "{node}", short)
 }
@@ -89,7 +89,7 @@ func (s *Site) Power(ctx context.Context, nodes []cluster.Node) map[string]fact.
 	if len(nodes) == 0 {
 		return all
 	}
-	of := map[string]string{}
+	var of map[string]string
 	if slices.ContainsFunc(slices.Collect(maps.Values(s.Files.Profile)), func(p settings.Profile) bool { return len(p.Power.Status) > 0 }) {
 		var err error
 		if of, err = s.profiles(ctx); err != nil {
@@ -101,6 +101,12 @@ func (s *Site) Power(ctx context.Context, nodes []cluster.Node) map[string]fact.
 			return all
 		}
 	}
+	return s.PowerOf(ctx, nodes, of)
+}
+
+// PowerOf is Power for nodes whose profiles are known.
+func (s *Site) PowerOf(ctx context.Context, nodes []cluster.Node, of map[string]string) map[string]fact.Of[bool] {
+	all := make(map[string]fact.Of[bool], len(nodes))
 	groups := map[string][]string{} // By the profile whose command it is, or "".
 	for _, n := range nodes {
 		switch name := of[n.Name]; {
@@ -149,6 +155,9 @@ func (s *Site) Profiles(ctx context.Context) error {
 	}
 	return nil
 }
+
+// Members returns the profile of each node that is in one.
+func (s *Site) Members(ctx context.Context) (map[string]string, error) { return s.profiles(ctx) }
 
 // profiles returns the profile of each node that is in one.
 func (s *Site) profiles(ctx context.Context) (map[string]string, error) {

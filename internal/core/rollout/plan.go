@@ -79,11 +79,13 @@ type Node struct {
 	Profile string `json:"profile,omitempty"`
 
 	// How it can be handled.
-	ByHand    bool `json:"by_hand,omitempty"`    // Somebody switches it on.
-	Outside   bool `json:"outside,omitempty"`    // The scheduler does not have it.
-	Leave     bool `json:"leave,omitempty"`      // There is something to do before it goes down.
-	LeaveMust bool `json:"leave_must,omitempty"` // It stays up when that fails.
-	InNode    bool `json:"in_node,omitempty"`    // It can be restarted from within when its BMC is silent.
+	Mgt       string `json:"mgt,omitempty"`        // What xCAT turns it on and off with.
+	UEFI      bool   `json:"uefi,omitempty"`       // It was started by UEFI, and has to be again.
+	ByHand    bool   `json:"by_hand,omitempty"`    // Somebody switches it on.
+	Outside   bool   `json:"outside,omitempty"`    // The scheduler does not have it.
+	Leave     bool   `json:"leave,omitempty"`      // There is something to do before it goes down.
+	LeaveMust bool   `json:"leave_must,omitempty"` // It stays up when that fails.
+	InNode    bool   `json:"in_node,omitempty"`    // It can be restarted from within when its BMC is silent.
 
 	// What it was like.
 	Well     bool   `json:"well"`                // It answered. Failures of others say nothing about the image.

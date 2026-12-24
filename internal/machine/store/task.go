@@ -314,14 +314,23 @@ func (s *Store) take(id string, lock *Lock) (r *Record, err error) {
 // Add writes an event down. When that fails, what the event announces must not be
 // done.
 func (r *Record) Add(e task.Event) error {
+	_, err := r.Put(e)
+	return err
+}
+
+// Put is Add, and returns the event as it is written down: with its number and its time.
+func (r *Record) Put(e task.Event) (task.Event, error) {
 	r.seq++
 	e.Seq, e.At = r.seq, r.Now().UTC()
 	if err := r.out.add(e); err != nil {
 		r.seq--
-		return err
+		return e, err
 	}
-	return nil
+	return e, nil
 }
+
+// Events returns all that is written down about the task.
+func (r *Record) Events() ([]task.Event, error) { return r.s.Events(r.id) }
 
 // Close ends the work of this process at the task.
 func (r *Record) Close() {

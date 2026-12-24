@@ -104,6 +104,7 @@ const (
 	NotRestarted    = "not-restarted"    // It was told to, and still is in the boot from before.
 	NotReady        = "not-ready"        // About: the step that did not come to what it checks, and its last words.
 	NotBack         = "not-back"         // About: what xCAT heard last from a node that did not come back.
+	NoNode          = "no-node"          // xCAT does not have the node any more.
 	NotRead         = "not-read"         // Nobody can tell how a node is. About: why.
 	XCATSilent      = "xcat-silent"      // xCAT has not told anything for a while.
 	KeepsRestarting = "keeps-restarting" // It has restarted by itself again and again.

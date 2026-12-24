@@ -119,11 +119,11 @@ func TestTheZoneIsThatOfTheMachine(t *testing.T) {
 
 func TestQueueName(t *testing.T) {
 	s, _ := with(nil, nil)
-	if got := s.queueName("n1.cluster.example"); got != "n1" {
+	if got := s.QueueName("n1.cluster.example"); got != "n1" {
 		t.Errorf("got %s", got)
 	}
 	s.Files.Scheduler.NodeName = "{node}-ib"
-	if got := s.queueName("n1"); got != "n1-ib" {
+	if got := s.QueueName("n1"); got != "n1-ib" {
 		t.Errorf("got %s", got)
 	}
 }

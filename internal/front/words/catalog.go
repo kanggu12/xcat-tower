@@ -122,6 +122,7 @@ var texts = map[string]string{
 	"why.not-ready":          "it cannot work yet: %s",
 	"why.not-back":           "it has not come back. xCAT last heard %s from it",
 	"why.not-back.none":      "it has not come back",
+	"why.no-node":            "xCAT does not have it any more",
 	"why.not-read":           "it cannot be told how it is: %s",
 	"why.xcat-silent":        "xCAT has not answered for a while",
 	"why.keeps-restarting":   "it restarts again and again by itself",

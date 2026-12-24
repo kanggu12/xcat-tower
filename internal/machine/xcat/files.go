@@ -379,3 +379,33 @@ func (x *XCAT) Free(dir string) (int64, error) {
 	}
 	return int64(st.Bavail) * st.Bsize, nil //nolint:unconvert // Bsize has another type on other machines.
 }
+
+// Stamps tells the files of an image apart from those that somebody puts in their place:
+// what nodes load, by the name of each file. One that is not there is an error.
+func (x *XCAT) Stamps(i cluster.Image) (map[string]string, error) {
+	names := []string{"kernel", "initrd-stateless.gz"}
+	if i.Mounted() {
+		names[1] = "initrd-statelite.gz"
+	} else {
+		p := x.Packed(i)
+		if id, ok := p.ID.Get(); !ok || id == "" {
+			if p.ID.IsNone() {
+				return nil, reason.New(reason.NotPacked, i.Name)
+			}
+			return nil, p.ID.Why()
+		}
+		names = append(names, filepath.Base(p.File))
+	}
+	all := map[string]string{}
+	for _, name := range names {
+		st, err := os.Stat(filepath.Join(i.RootImgDir, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, reason.New(reason.Incomplete, filepath.Join(i.RootImgDir, name))
+		}
+		if err != nil {
+			return nil, err
+		}
+		all[name] = fmt.Sprintf("%d %d %d", st.Size(), st.ModTime().UnixNano(), st.Sys().(*syscall.Stat_t).Ino)
+	}
+	return all, nil
+}

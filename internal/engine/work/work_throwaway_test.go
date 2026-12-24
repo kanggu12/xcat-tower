@@ -131,6 +131,19 @@ func TestAStepThatFailsEndsTheTask(t *testing.T) {
 	}
 }
 
+// The steps after one that they can do without are done, and the task has failed for the
+// first reason.
+func TestAStepThatOthersCanDoWithout(t *testing.T) {
+	s, _ := records(t)
+	got := do(t, s, nil, fails("a", Pass(reason.New(reason.Busy, "i"))), sleep("b", 0), fails("c", Pass(errors.New("later"))), sleep("d", 0))
+	if got.Result != task.Broke || names(got) != "a b c d" || got.Err == nil || got.Err.Error() != "busy: i" || got.Steps[0].Err == nil || got.Steps[1].Err != nil {
+		t.Errorf("got %+v, %v", got, got.Err)
+	}
+	if got := do(t, s, nil, fails("a", Pass(errors.New("one"))), fails("b", errors.New("two")), sleep("c", 0)); names(got) != "a b" || got.Err.Error() != "error: two" {
+		t.Errorf("got %+v, %v", got, got.Err)
+	}
+}
+
 func TestAbort(t *testing.T) {
 	s, _ := records(t)
 	got := do(t, s, func(id string) {

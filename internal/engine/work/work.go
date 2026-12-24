@@ -6,6 +6,7 @@
 package work
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -41,6 +42,15 @@ type Step struct {
 	// Do does it. say keeps a short text about it in the record.
 	Do func(ctx context.Context, say func(string) error) error
 }
+
+// Pass is an error of a step that those after it can do without, such as another image.
+// They are done, and the task has failed in the end.
+func Pass(why error) error { return &passed{why} }
+
+type passed struct{ why error }
+
+func (p *passed) Error() string { return p.why.Error() }
+func (p *passed) Unwrap() error { return p.why }
 
 // Start writes a task down and starts the process that works at it. It returns when
 // that process has it: a task that nobody works at must not look as if it had begun.
@@ -108,6 +118,7 @@ func Run(ctx context.Context, r *store.Record, steps []Step) error {
 	}
 	go func() {
 		result <- func() error {
+			var first error // Of those that the others can do without.
 			for _, step := range steps {
 				if err := ctx.Err(); err != nil {
 					return stopped(ctx, err)
@@ -116,9 +127,12 @@ func Run(ctx context.Context, r *store.Record, steps []Step) error {
 				if err := write(task.Event{What: task.Begins, Step: step.Name}); err != nil {
 					return err
 				}
-				err := stopped(ctx, step.Do(ctx, func(text string) error {
+				did := step.Do(ctx, func(text string) error {
 					return write(task.Event{What: task.Says, Step: step.Name, About: text})
-				}))
+				})
+				var pass *passed
+				goes := errors.As(did, &pass)
+				err := stopped(ctx, did)
 				e := task.Event{What: task.Done, Step: step.Name}
 				if err != nil {
 					e.What = task.Failed
@@ -127,11 +141,15 @@ func Run(ctx context.Context, r *store.Record, steps []Step) error {
 				if bad := write(e); bad != nil {
 					return bad
 				}
-				if err != nil {
+				switch {
+				case err == nil:
+				case goes && ctx.Err() == nil:
+					first = cmp.Or(first, err)
+				default:
 					return err
 				}
 			}
-			return nil
+			return first
 		}()
 	}()
 

@@ -61,12 +61,17 @@ type app struct {
 
 // Execute runs the command line and returns the exit status.
 func Execute(args []string, in io.Reader, out, errOut io.Writer) int {
+	return execute(args, in, out, errOut, config.Dir)
+}
+
+// execute is Execute with the folder of the settings. Nobody but a test has them elsewhere.
+func execute(args []string, in io.Reader, out, errOut io.Writer, settings string) int {
 	if len(args) == 2 && args[0] == inside.Command { // This program has started itself, in an image.
 		return inside.Main(args[1])
 	}
 	host, _ := os.Hostname()
 	host, _, _ = strings.Cut(host, ".")
-	a := &app{out: out, err: errOut, lookup: os.LookupEnv, host: host, settings: config.Dir}
+	a := &app{out: out, err: errOut, lookup: os.LookupEnv, host: host, settings: settings}
 	if terminal(in) && terminal(out) {
 		a.screen, a.asks = tui.Run, true
 	}
@@ -216,7 +221,7 @@ func (a *app) root() *cobra.Command {
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "one JSON object to a line, the last one with the result")
 	root.PersistentFlags().BoolVar(&a.ascii, "ascii", a.ascii, "signs that every terminal can draw")
 	root.PersistentFlags().BoolVar(&a.demo, "demo", false, "a cluster that does not exist, to look around in")
-	root.AddCommand(a.status(), a.nodes(), a.node(), a.images(), a.image(), a.doctor(), a.config(),
+	root.AddCommand(a.status(), a.nodes(), a.node(), a.images(), a.image(), a.watch(), a.doctor(), a.config(),
 		a.build(), a.commit(), a.prune(), a.history(), a.diff(), a.imports(),
 		a.assign(), a.deploy(), a.pause(), a.resume(), a.retry(), a.rollback(), a.power(), a.ready(), a.recover(), a.locks(), a.profile(), a.tasks(), a.attach(), a.abort(), a.audit(), a.work())
 	return root

@@ -5,6 +5,7 @@
 #   nodes/NAME     the same
 #   tables/NAME    as tabdump writes it
 #   run/NODE       what a node runs: image, boot and since. Without it, the node is off
+#   hung/NODE      it is on, and does not answer
 #   slurm/NODE     its state in Slurm, and the reason in a second line
 #   jobs           as squeue writes it
 #   say/COMMAND    is run first, when it is there: a test can have a command fail or wait
@@ -60,7 +61,7 @@ lsxcatd) echo "Version 2.20.1 (git commit x, built y)" ;;
 xdsh)
   silent=0
   for n in $(each "$1"); do
-    if ! [ -e "$at/run/$n" ]; then
+    if ! [ -e "$at/run/$n" ] || [ -e "$at/hung/$n" ]; then
       echo "$n: ssh: connect to host $n port 22: No route to host" >&2
       silent=$((silent + 1))
       continue

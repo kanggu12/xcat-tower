@@ -18,6 +18,7 @@ import (
 
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
+	"github.com/kanggu12/xcat-tower/internal/machine/config"
 	"github.com/kanggu12/xcat-tower/internal/machine/disk"
 	"github.com/kanggu12/xcat-tower/internal/machine/store"
 	"github.com/kanggu12/xcat-tower/internal/machine/xcat"
@@ -28,7 +29,11 @@ import (
 // again for each task.
 func TestMain(m *testing.M) {
 	if os.Getenv("XCAT_TOWER_WHOLE") != "" {
-		os.Exit(Execute(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+		dir := config.Dir
+		if root, ok := strings.CutSuffix(os.Getenv("XCATROOT"), "/xcat"); ok { // That of the lab.
+			dir = root + "/settings"
+		}
+		os.Exit(execute(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, dir))
 	}
 	throwaway.Main(m)
 }

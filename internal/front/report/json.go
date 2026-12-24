@@ -233,6 +233,10 @@ type Result struct {
 
 // Result writes the last line. v and err may be nil.
 func (l Lines) Result(command string, exit int, v *look.View, err error) {
+	_ = l.enc.Encode(result(command, exit, v, err))
+}
+
+func result(command string, exit int, v *look.View, err error) Result {
 	r := Result{Type: "result", Format: Format, Command: command, Exit: exit, Error: whyOf(err)}
 	if v != nil {
 		at, n := v.At.UTC().Truncate(time.Second), len(v.Nodes)
@@ -242,5 +246,12 @@ func (l Lines) Result(command string, exit int, v *look.View, err error) {
 			r.States[n.State.String()]++
 		}
 	}
+	return r
+}
+
+// Watched is the last line of a look at the whole cluster. err is why xCAT did not answer.
+func (l Lines) Watched(command string, exit int, v *look.View, counts map[string]int, err error) {
+	r := result(command, exit, v, err)
+	r.Counts = counts
 	_ = l.enc.Encode(r)
 }

@@ -110,6 +110,8 @@ func TestEachCheck(t *testing.T) {
 		{"nothing is packed", odd{free: plenty, packed: &xcat.Packed{ID: fact.None[string]()}}, doctor.Images, "no", "rocky9.6-x86_64-netboot-compute.20261218-1"},
 		{"an image cannot be read", odd{free: plenty, packed: &xcat.Packed{ID: fact.Unknown[string](refused)}}, doctor.Images, "?", "permission denied"},
 		{"a boot file starts another image", odd{free: plenty, boot: fact.Some("other")}, doctor.Boot, "no", "c001, c002"},
+		{"the same, and every node is off", odd{free: plenty, off: true, boot: fact.Some("other")}, doctor.Boot, "no", "c001, c002"},
+		{"the same, and none answers", odd{free: plenty, silent: true, boot: fact.Some("other")}, doctor.Boot, "no", "c001, c002"},
 		{"a boot file cannot be read", odd{free: plenty, boot: fact.Unknown[string](refused)}, doctor.Boot, "?", "permission denied"},
 		{"a kernel is an old one", odd{free: plenty, loads: reason.New(reason.OldKernel, "i")}, doctor.Boot, "no", "c001, c002"},
 		{"a kernel cannot be read", odd{free: plenty, loads: refused}, doctor.Boot, "?", "permission denied"},

@@ -3,9 +3,12 @@ package site
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
@@ -89,6 +92,28 @@ func TestProfile(t *testing.T) {
 	var r *reason.Reason
 	if _, err := s.Profile(t.Context(), "n1"); !errors.As(err, &r) || r.Code != reason.TwoProfiles || r.About != "n2: a, b" {
 		t.Errorf("got %v", err)
+	}
+}
+
+// The times in xCAT's database are those of its daemon. The zone of the shell that
+// this runs in says nothing about them.
+func TestTheZoneIsThatOfTheMachine(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "bin", "lsdef"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(&config.Files{Settings: settings.Default()}, []string{"XCATROOT=" + root, "TZ=America/New_York"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := zone("/etc/localtime"); s.Zone == nil || s.Zone.String() != want.String() {
+		t.Errorf("got %v, want %v", s.Zone, want)
+	}
+	if got := zone(filepath.Join(root, "none")); got != time.UTC {
+		t.Errorf("a machine without a zone: %v", got)
 	}
 }
 

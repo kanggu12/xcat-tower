@@ -59,6 +59,7 @@ type Node struct {
 	Runs    string              // The osimage that it runs, or "" where there is none, or it is not known.
 	Placed  time.Time           // When it was given what it is assigned, or zero.
 	Late    bool                // It has waited for its next boot for long.
+	Starts  fact.Of[bool]       // Its next boot gives it what it is assigned.
 	Blind   bool                // Its boot file is here and could not be read, so its next boot is not known.
 }
 
@@ -325,11 +326,12 @@ func (r *reading) scheduler() {
 	if r.queueErr != nil {
 		return
 	}
-	answered, silent, slurmd := false, false, false
+	answered, silent, slurmd, unheard := false, false, false, false
 	for _, n := range r.nodes {
 		live, ok := r.running[n.Name].Get()
 		answered, slurmd = answered || ok, slurmd || live.Slurmd
 		silent = silent || !ok && !n.Device() && !fact.Is(r.power[n.Name], false)
+		unheard = unheard || !ok && !n.Device()
 	}
 	if r.queue.Kind == "" {
 		// Not finding Slurm's commands is no proof that there is no Slurm. Taken for
@@ -344,14 +346,14 @@ func (r *reading) scheduler() {
 		return
 	}
 	// Not one node in common: it has other names for them, or it is another cluster.
-	for _, n := range r.nodes {
-		if _, ok := r.queue.Nodes[r.queue.Name(n.Name)]; ok {
+	for _, name := range r.known {
+		if _, ok := r.queue.Nodes[r.queue.Name(name)]; ok {
 			return
 		}
 	}
-	// Only nodes that run its daemon should be there. Without any, these are nodes
-	// that it has nothing to do with.
-	if slurmd {
+	// Only nodes that run its daemon should be there. When all have said that they do
+	// not, it has nothing to do with them.
+	if slurmd || unheard {
 		other := ""
 		if len(r.queue.Nodes) > 0 {
 			other = slices.Min(slices.Collect(maps.Keys(r.queue.Nodes)))
@@ -377,6 +379,9 @@ func (r *reading) view() *View {
 			node.Queue = fact.Unknown[queue.Node](r.queueErr)
 		case r.queue.Kind != "":
 			node.Queue = r.queued(n.Name, shared)
+		case r.all && !r.queue.Sure && !node.Running.Known() && !n.Device() && !fact.Is(node.Power, false):
+			// The nodes that answered run no slurmd. This one has not said so.
+			node.Queue = fact.Unknown[queue.Node](reason.New(reason.NoSlurmSeen, ""))
 		}
 		v.judge(&node, r.same(node, r.images[n.Assigned]))
 		if node.State == state.NoAnswer && !r.all {
@@ -446,12 +451,13 @@ func (v *View) judge(node *Node, same fact.Of[bool]) {
 	if !node.Placed.IsZero() {
 		placed = fact.Some(node.Placed)
 	}
-	node.State = state.Judge(state.Facts{
+	facts := state.Facts{
 		Assigned: n.Assigned, Installs: defined && image.Provmethod == "install", Statelite: image.Statelite(), Mounted: image.Mounted(),
 		AssignedID: id, SameFolder: same, BootFile: node.Boot.Image, BootArgs: node.Boot.Args, Loads: loaded(node.Loads),
 		Placed: placed, KernelArgs: image.KernelArgs, Running: running, Power: node.Power,
 		Status: n.Status, StatusAt: n.StatusAt, Now: v.At,
-	})
+	}
+	node.State, node.Starts = state.Judge(facts), state.Starts(facts)
 	r, _ := running.Get()
 	if node.Runs = v.runs(r); node.State == state.Same || node.State == state.Settings {
 		node.Runs = n.Assigned
@@ -501,12 +507,12 @@ func (v *View) judge(node *Node, same fact.Of[bool]) {
 // runs is the osimage that a node was started from, or "" when that is not known.
 func (v *View) runs(r state.Running) string {
 	i, ok := v.Images[r.Image]
-	if !ok || r.Args == "" || i.Statelite() == r.Root.Statelite {
+	if r.Image != "" && (!ok || r.Args == "" || i.Statelite() == r.Root.Statelite) || r.Root.Folder == "" {
 		return r.Image
 	}
 	// Two osimages can have one folder, as those that copycds makes do. The name in
 	// the files is that of the one that was packed last. How the node was started tells
-	// them apart.
+	// them apart. Files without a name are known by their folder as well.
 	found := ""
 	for name, i := range v.Images {
 		if i.Statelite() == r.Root.Statelite && path.Clean(i.RootImgDir) == r.Root.Folder {

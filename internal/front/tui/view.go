@@ -130,6 +130,10 @@ func (m model) header() string {
 		if m.reading {
 			r = append(r, fg(m.th.Move, words.T("reading.again")))
 		}
+		// Every node can be well for now, and what they start next is not known.
+		if n := len(m.view.Unread()); n > 0 && m.w >= 80 {
+			r = append(r, fg(m.th.Wait, words.N("boot.short", n)))
+		}
 		// While it is read again, what is on the screen is as old as before.
 		if age := report.Ago(m.now().Sub(m.view.At)); m.err != nil {
 			r = append(r, fg(m.th.Bad, words.T("reading.old", age)))
@@ -464,11 +468,7 @@ func (m model) totals() string {
 		}
 	}
 	line := " " + strings.Join(parts, "   ")
-	s := report.Scheduler(m.view)
-	if files := report.BootFiles(m.view); s == "" || m.view.QueueErr == nil && files != "" {
-		s = files
-	}
-	if s != "" && m.page == home && ansi.StringWidth(line)+ansi.StringWidth(s)+6 <= m.w {
+	if s := report.Scheduler(m.view); s != "" && m.page == home && ansi.StringWidth(line)+ansi.StringWidth(s)+6 <= m.w {
 		c := m.th.Muted
 		if m.view.QueueErr != nil {
 			c = m.th.Wait

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +116,41 @@ func press(m model, keys ...string) model {
 		m = settle(next.(model), cmd)
 	}
 	return m
+}
+
+// far has the boot files of its nodes on service nodes.
+type far struct{ *demo.Cluster }
+
+func (f far) Site(ctx context.Context) (map[string]string, error) {
+	site, err := f.Cluster.Site(ctx)
+	site = maps.Clone(site)
+	site["sharedtftp"] = "0"
+	return site, err
+}
+
+func (f far) Nodes(ctx context.Context) ([]cluster.Node, error) {
+	all, err := f.Cluster.Nodes(ctx)
+	all = slices.Clone(all)
+	for i := range all {
+		all[i].ServiceNode = "sn" + strconv.Itoa(1+i%2)
+	}
+	return all, err
+}
+
+func (far) Here(context.Context, string) bool { return false }
+
+// That the next boots are not known is said on every width, and takes no room from
+// the scheduler.
+func TestBootFilesThatWereNotRead(t *testing.T) {
+	for _, w := range []int{80, 120, 160, 200} {
+		text := ansi.Strip(open(t, far{demo.New(time.Now(), 50)}, w, 24).draw())
+		if !strings.Contains(text, "oot files not read") {
+			t.Errorf("%d wide:\n%s", w, text)
+		}
+		if w >= 160 && !strings.Contains(text, "Slurm: jobs on") {
+			t.Errorf("%d wide, and nothing about the scheduler:\n%s", w, text)
+		}
+	}
 }
 
 func TestTheCursorGoesThroughEverythingAndBack(t *testing.T) {

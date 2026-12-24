@@ -80,6 +80,8 @@ func TestJudge(t *testing.T) {
 		{"no osimage", func(f *Facts) { f.Assigned = "" }, Unassigned},
 		{"from a disk, whatever it is assigned", func(f *Facts) { f.Running = fact.Some(Running{Disk: true}) }, Disk},
 		{"in memory and told to install", func(f *Facts) { f.Installs = true }, Reboot},
+		{"the same, and nodeset was not run", func(f *Facts) { f.Installs, f.BootFile = true, fact.Some("compute.20261120-2") }, Misplaced},
+		{"the same, and the boot file was not read", func(f *Facts) { f.Installs, f.BootFile = true, fact.Unknown[string](refused) }, Unknown},
 
 		// What could not be read never counts as fine.
 		{"the image's number was not read", func(f *Facts) { f.AssignedID = fact.Unknown[string](refused) }, Unknown},
@@ -123,6 +125,9 @@ func TestJudge(t *testing.T) {
 		{"the question never reached it, and its BMC says that it is off", func(f *Facts) {
 			f.Running, f.Power = fact.Unknown[Running](reason.New(reason.AskFailed, "x")), fact.Some(false)
 		}, Off},
+		{"the question never reached it, and it is assigned nothing", func(f *Facts) {
+			f.Assigned, f.Running = "", fact.Unknown[Running](reason.New(reason.AskFailed, "x"))
+		}, Unknown},
 		{"a switch does not answer", func(f *Facts) { f.Assigned, f.Running = "", fact.Unknown[Running](refused) }, Unassigned},
 		{"not asked yet", func(f *Facts) { f.Running, f.Power = fact.Of[Running]{}, fact.Of[bool]{} }, Unread},
 		{"only its BMC was asked", func(f *Facts) { f.Running = fact.Of[Running]{} }, Unread},
@@ -130,6 +135,44 @@ func TestJudge(t *testing.T) {
 		f := matching()
 		c.set(&f)
 		if got := Judge(f); got != c.want {
+			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+// What a node starts next can be told of one that is off, and matters most then.
+func TestStarts(t *testing.T) {
+	refused := errors.New("permission denied")
+	other, silent := fact.Some("compute.20261120-2"), fact.Unknown[Running](refused)
+	for _, c := range []struct {
+		name string
+		set  func(*Facts)
+		want string
+	}{
+		{"as it should be", func(*Facts) {}, "yes"},
+		{"it still runs another image", func(f *Facts) { f.Running = fact.Some(Running{Image: "old", ID: "id-old"}) }, "yes"},
+		{"its boot file starts another", func(f *Facts) { f.BootFile = other }, "no"},
+		{"the same, and it is off", func(f *Facts) { f.BootFile, f.Running, f.Power = other, silent, fact.Some(false) }, "no"},
+		{"the same, and it does not answer", func(f *Facts) { f.BootFile, f.Running = other, silent }, "no"},
+		{"it has no boot file, and is off", func(f *Facts) { f.BootFile, f.Running = fact.None[string](), silent }, "no"},
+		{"it loads another kernel", func(f *Facts) { f.Loads, f.Running = fact.Some(false), silent }, "no"},
+		{"nothing is packed", func(f *Facts) { f.AssignedID = fact.None[string]() }, "no"},
+		{"its boot file was not read", func(f *Facts) { f.BootFile = fact.Unknown[string](refused) }, "?"},
+		{"it is assigned nothing", func(f *Facts) { f.Assigned, f.BootFile = "", fact.None[string]() }, "yes"},
+		{"it runs from its disk", func(f *Facts) { f.Running, f.BootFile = fact.Some(Running{Disk: true}), fact.None[string]() }, "yes"},
+		{"it was installed, and is off", func(f *Facts) { f.Installs, f.BootFile, f.Running = true, fact.None[string](), silent }, "yes"},
+		{"it is to be installed, and its boot file starts another", func(f *Facts) { f.Installs, f.BootFile, f.Running = true, other, silent }, "no"},
+		{"it runs from memory, is to be installed, and has no boot file", func(f *Facts) { f.Installs, f.BootFile = true, fact.None[string]() }, "no"},
+	} {
+		f := matching()
+		c.set(&f)
+		got := "?"
+		if starts, ok := Starts(f).Get(); ok && starts {
+			got = "yes"
+		} else if ok {
+			got = "no"
+		}
+		if got != c.want {
 			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
 		}
 	}
@@ -221,6 +264,7 @@ func TestMissingArgs(t *testing.T) {
 		`dyndbg="file b.c +p"`:      `dyndbg="file b.c +p"`,
 		"R::crashkernel=512M quiet": "", // For installed systems only.
 		"ip=#hosts.ip# quiet":       "", // Filled in for each node.
+		"LOG=!myipfn!:514 quiet":    "", // The same, with the address of its server.
 		"hugepages=4 console=t0":    "hugepages=4 console=t0",
 	} {
 		if got := strings.Join(MissingArgs(line, added), " "); got != want {

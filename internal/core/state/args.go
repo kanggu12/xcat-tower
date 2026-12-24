@@ -12,9 +12,9 @@ func MissingArgs(cmdline, added string) []string {
 		have[a]++
 	}
 	for _, a := range words(added) {
-		// R:: marks what xCAT gives only to an installed system, and #table.column#
-		// is a value that it fills in for each node.
-		if strings.HasPrefix(a, "R::") || strings.Contains(a, "#") {
+		// R:: marks what xCAT gives only to an installed system. #table.column# and
+		// !myipfn! are values that it fills in for each node.
+		if strings.HasPrefix(a, "R::") || strings.Contains(a, "#") || strings.Contains(a, "!myipfn!") {
 			continue
 		}
 		if have[a] == 0 {

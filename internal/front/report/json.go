@@ -225,6 +225,7 @@ type Result struct {
 	States  map[string]int `json:"states,omitempty"`
 	Queue   string         `json:"scheduler,omitempty"`
 	QueueNo *why           `json:"scheduler_why,omitempty"`
+	BootNo  int            `json:"boot_unread,omitempty"` // How many nodes have a boot file that was not read.
 }
 
 // Result writes the last line. v and err may be nil.
@@ -233,7 +234,7 @@ func (l Lines) Result(command string, exit int, v *look.View, err error) {
 	if v != nil {
 		at, n := v.At.UTC().Truncate(time.Second), len(v.Nodes)
 		r.XCAT, r.At, r.Nodes, r.States = v.Version, &at, &n, map[string]int{}
-		r.Queue, r.QueueNo = v.Scheduler, whyOf(v.QueueErr)
+		r.Queue, r.QueueNo, r.BootNo = v.Scheduler, whyOf(v.QueueErr), len(v.Unread())
 		for _, n := range v.Nodes {
 			r.States[n.State.String()]++
 		}

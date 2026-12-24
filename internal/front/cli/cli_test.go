@@ -163,7 +163,7 @@ func TestOneNodeAndOneImage(t *testing.T) {
 
 func TestDoctor(t *testing.T) {
 	_, out, _ := call(t, demo.New(time.Now(), 200), "doctor")
-	for _, want := range []string{"■ xCAT        2.20.1\n", "▲ Boot files  these start something else than they are assigned: c041\n", "■ Scheduler   Slurm\n", "/install has 412G free"} {
+	for _, want := range []string{"■ xCAT        2.20.1\n", "▲ Boot files  the next boot of these does not give them what they are assigned: c041\n", "■ Scheduler   Slurm\n", "/install has 412G free"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("%q is not in\n%s", want, out)
 		}
@@ -340,10 +340,11 @@ func TestWhatIsNotKnownIsSaid(t *testing.T) {
 		{"its boot file cannot be read", changed{boot: func(b *xcat.Boot) { b.Image = fact.Unknown[string](refused) }},
 			exitUnknown, "permission denied", `"boot":{"image":null,"why":{"code":"error","about":"permission denied"}}`, "permission denied"},
 		{"its boot file is on a server", changed{boot: func(b *xcat.Boot) { b.Image = fact.Unknown[string](reason.New(reason.OnServiceN, "sn1")) }},
-			exitDone, "the same", `"why":{"code":"on-service-node","about":"sn1"}`, "Boot files not read, of gpu01: "},
+			exitUnknown, "Boot files not read: those of gpu01 are on the service node sn1", `"why":{"code":"on-service-node","about":"sn1"}`,
+			"Boot files not read: those of gpu01 are on the service node sn1"},
 		{"its jobs are hidden", changed{queue: func(n *queue.Node) { n.State, n.Jobs = "MIXED", fact.Unknown[int](reason.New(reason.JobsHidden, "")) }},
 			exitUnknown, " ? ", `"jobs":null,"out":false},"scheduler_why":{"code":"jobs-hidden"}`, ""},
-		{"its image is being packed", changed{id: reason.New(reason.Packing, "")}, exitUnknown, "newer than the packed file", `"why":{"code":"packing"}`, "newer than the packed file"},
+		{"its image is being packed", changed{id: reason.New(reason.Packing, "")}, exitUnknown, "older than its number", `"why":{"code":"packing"}`, "older than its number"},
 	} {
 		c.src.Cluster = demo.New(time.Now(), 200)
 		exit, out, _ := call(t, c.src, "nodes", "gpu01")

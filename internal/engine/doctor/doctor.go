@@ -110,7 +110,7 @@ func Run(ctx context.Context, src Source) []Check {
 		if errors.As(n.Running.Why(), &r) && r.Code == reason.AskFailed {
 			asking = r
 		}
-		if n.State == state.Misplaced {
+		if fact.Is(n.Starts, false) { // Also of one that is off, and is switched on some day.
 			misplaced = append(misplaced, n.Name)
 		}
 	}

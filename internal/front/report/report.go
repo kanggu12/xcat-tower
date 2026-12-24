@@ -2,6 +2,7 @@ package report
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kanggu12/xcat-tower/internal/core/nodes"
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
 	"github.com/kanggu12/xcat-tower/internal/front/mark"
@@ -111,17 +113,22 @@ func (t Text) Status(v *look.View) {
 // BootFiles is one line about the boot files on service nodes, or "". Their nodes
 // can be right for now, and what they start next is not known.
 func BootFiles(v *look.View) string {
-	var names []string
-	var why error
+	on := map[string][]string{} // By the service node.
 	for _, n := range v.Unread() {
 		if !n.Blind {
-			names, why = append(names, n.Name), n.Boot.Image.Why()
+			var r *reason.Reason
+			errors.As(n.Boot.Image.Why(), &r)
+			on[r.About] = append(on[r.About], n.Name)
 		}
 	}
-	if len(names) == 0 {
+	var parts []string
+	for _, server := range slices.SortedFunc(maps.Keys(on), nodes.Compare) {
+		parts = append(parts, words.T("boot.on", strings.Join(nodes.Fold(on[server]), ","), server))
+	}
+	if len(parts) == 0 {
 		return ""
 	}
-	return words.T("boot.unread", strings.Join(nodes.Fold(names), ","), words.Why(why))
+	return words.T("boot.unread", strings.Join(parts, "; "))
 }
 
 // Scheduler is one line about the scheduler, or "" where there is none.
@@ -132,9 +139,13 @@ func Scheduler(v *look.View) string {
 	if v.Scheduler == "" {
 		return ""
 	}
-	busy, out := 0, 0
+	all, busy, out := 0, 0, 0
 	for _, n := range v.Nodes {
-		q, _ := n.Queue.Get()
+		q, ok := n.Queue.Get()
+		if !ok {
+			continue
+		}
+		all++
 		if jobs, ok := q.Jobs.Get(); jobs > 0 || !ok && q.Busy() {
 			busy++
 		}
@@ -142,7 +153,7 @@ func Scheduler(v *look.View) string {
 			out++
 		}
 	}
-	return words.T("scheduler.line", SchedulerName(v.Scheduler), words.Count(busy), words.Count(out))
+	return words.T("scheduler.line", SchedulerName(v.Scheduler), words.Count(busy), words.Count(all), words.Count(out))
 }
 
 // SchedulerName is a scheduler as it writes itself.
@@ -273,6 +284,9 @@ func (t Text) Nodes(v *look.View) {
 		cols = slices.Insert(cols, 4, column{words.T("col.jobs"), true})
 	}
 	table(t.W, "", cols, rows)
+	if line := BootFiles(v); line != "" {
+		fmt.Fprintln(t.W, "\n"+line)
+	}
 }
 
 // age writes a length of time in its largest unit.

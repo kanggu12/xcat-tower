@@ -36,6 +36,7 @@ type odd struct {
 	here   string
 	asked  *[]string // The nodes that were asked.
 	power  *[]string // The nodes whose BMC was asked.
+	tftp   *[]string // Where boot files were looked for.
 }
 
 func (o odd) Site(ctx context.Context) (map[string]string, error) {
@@ -68,6 +69,9 @@ func (o odd) Images(ctx context.Context) ([]cluster.Image, error) {
 }
 
 func (o odd) BootFile(tftp string, n cluster.Node) xcat.Boot {
+	if o.tftp != nil {
+		*o.tftp = append(*o.tftp, tftp)
+	}
 	b := o.Cluster.BootFile(tftp, n)
 	if o.boot != nil {
 		o.boot(n.Name, &b)
@@ -332,6 +336,64 @@ func TestTheSchedulerAndOneNode(t *testing.T) {
 	}
 }
 
+// Boot files are where the node's own server has them, then where the site says.
+func TestWhereBootFilesAre(t *testing.T) {
+	for want, src := range map[string]odd{
+		"/tftpboot": {site: map[string]string{"tftpdir": ""}},
+		"/site":     {site: map[string]string{"tftpdir": "/site"}},
+		"/node": {site: map[string]string{"tftpdir": "/site"}, node: func(n *cluster.Node) {
+			n.TFTPDir = "/node"
+		}},
+	} {
+		var asked []string
+		src.Cluster, src.tftp = demo.New(time.Now(), 40), &asked
+		if _, err := look.Look(t.Context(), src, look.Options{Range: "c001"}); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(asked, []string{want}) {
+			t.Errorf("looked in %v, want %s", asked, want)
+		}
+	}
+}
+
+// The file of a node on another server is not on this machine. One that is here under
+// its name is an old one, and says nothing.
+func TestTheBootFileOfAServiceNodeIsNotReadHere(t *testing.T) {
+	var asked []string
+	src := odd{Cluster: demo.New(time.Now(), 40), tftp: &asked, site: map[string]string{"sharedtftp": "0"},
+		node: func(n *cluster.Node) { n.ServiceNode = "sn1" }}
+	v, err := look.Look(t.Context(), src, look.Options{Range: "c001"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if why := v.BootErr(); len(asked) > 0 || why == nil || why.Error() != "on-service-node: sn1" || len(v.Unread()) != 1 {
+		t.Errorf("looked in %v, %v", asked, why)
+	}
+}
+
+// With no name in common, a node that says nothing could be one with jobs.
+func TestNoNameInCommonIsNotKnown(t *testing.T) {
+	other := func() (look.Queue, error) {
+		return look.Queue{Kind: "slurm", Name: func(n string) string { return n + "-ib" }, Nodes: map[string]queue.Node{"c001": {State: "IDLE"}}}, nil
+	}
+	for who, unknown := range map[string]bool{"c017": true, "c023": true, "c002": false} { // Silent, off, well and without slurmd.
+		v, err := look.Look(t.Context(), odd{Cluster: demo.New(time.Now(), 40), queue: other}, look.Options{Range: who})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (v.QueueErr != nil) != unknown || v.Nodes[0].Queue.Known() == unknown {
+			t.Errorf("%s: %v, %+v", who, v.QueueErr, v.Nodes[0].Queue)
+		}
+	}
+	// One node is there by its name: the names are right, whichever node is looked at.
+	src := odd{Cluster: demo.New(time.Now(), 40), queue: func() (look.Queue, error) {
+		return look.Queue{Kind: "slurm", Name: func(n string) string { return n }, Nodes: map[string]queue.Node{"c001": {State: "IDLE"}}}, nil
+	}}
+	if v, err := look.Look(t.Context(), src, look.Options{Range: "c017"}); err != nil || v.QueueErr != nil || !v.Nodes[0].Queue.IsNone() {
+		t.Errorf("a silent node that is not there: %+v, %v", v, err)
+	}
+}
+
 // Without Slurm's commands here, only a node can tell that there is a Slurm.
 func TestNobodyKnowsOfASlurm(t *testing.T) {
 	none := func() (look.Queue, error) { return look.Queue{}, nil }
@@ -342,6 +404,12 @@ func TestNobodyKnowsOfASlurm(t *testing.T) {
 		}
 		if (v.QueueErr != nil) != unknown {
 			t.Errorf("%s: %v", who, v.QueueErr)
+		}
+		// Whatever the others say, a node that is silent has not said that it has no jobs.
+		for _, n := range v.Nodes {
+			if n.Name == "c017" && (n.Queue.Known() || n.Queue.Why() == fact.ErrNotAsked) {
+				t.Errorf("%s: %+v", who, n.Queue)
+			}
 		}
 	}
 }
@@ -391,6 +459,7 @@ func TestTheNameOfWhatRuns(t *testing.T) {
 		{"it was started the other way", true, false, "the-statelite", ""},
 		{"nobody can tell which one", true, true, "", ""},
 		{"it was started the way that is assigned", false, false, "rocky9.6-x86_64-netboot-compute.20261218-1", "packed-again"},
+		{"its files have no name", false, false, "rocky9.6-x86_64-netboot-compute.20261218-1", "packed-again"},
 	} {
 		src := odd{Cluster: demo.New(time.Now(), 40),
 			image: func(i *cluster.Image) {
@@ -406,6 +475,9 @@ func TestTheNameOfWhatRuns(t *testing.T) {
 				}
 			},
 			live: func(_ string, r *state.Running) {
+				if c.what == "its files have no name" {
+					r.Image = ""
+				}
 				r.ID, r.Root, r.Since = "older", state.Root{Folder: dir, Statelite: c.statelite}, time.Now().Add(-90*24*time.Hour)
 			},
 		}

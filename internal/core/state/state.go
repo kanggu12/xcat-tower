@@ -104,13 +104,16 @@ func Judge(f Facts) State {
 		return Disk
 	case f.Assigned == "":
 		return Unassigned
-	case f.Installs:
-		// It runs from memory and is told to install a disk at its next boot.
-		return Reboot
-	case !f.Mounted && f.AssignedID.IsNone():
-		return Misplaced // Nothing is packed under that name, so no boot can give it.
+	case unpacked(f):
+		return Misplaced
 	}
 	next := placement(f)
+	if f.Installs { // It runs from memory and is told to install a disk.
+		if next == Same {
+			return Reboot
+		}
+		return next
+	}
 	same, known := runs(f, run).Get()
 	switch {
 	case !known:
@@ -154,6 +157,32 @@ func runs(f Facts, run Running) fact.Of[bool] {
 	return fact.Unknown[bool](nil)
 }
 
+// unpacked reports whether nothing is packed under the name that a node is assigned,
+// so that no boot can give it.
+func unpacked(f Facts) bool { return !f.Installs && !f.Mounted && f.AssignedID.IsNone() }
+
+// Starts reports whether the next boot of a node gives it what it is assigned. It
+// does not depend on an answer of the node: this is what somebody wants to know before
+// switching it on.
+func Starts(f Facts) fact.Of[bool] {
+	run, answered := f.Running.Get()
+	switch {
+	case f.Assigned == "", run.Disk:
+		return fact.Some(true) // Nothing to compare.
+	case unpacked(f):
+		return fact.Some(false)
+	case f.Installs && f.BootFile.IsNone() && !answered:
+		return fact.Some(true) // Installed, and starts from its disk.
+	}
+	switch placement(f) {
+	case Same:
+		return fact.Some(true)
+	case Misplaced:
+		return fact.Some(false)
+	}
+	return fact.Unknown[bool](f.BootFile.Why())
+}
+
 // placement compares the assignment with what a boot gives the node: its boot file,
 // and the kernel that this makes it load. Same means that they agree.
 func placement(f Facts) State {
@@ -172,6 +201,8 @@ func silent(f Facts) State {
 	switch {
 	case fact.Is(f.Power, false):
 		return Off
+	case unheard(f.Running.Why()):
+		return Unknown // Also of one that is assigned nothing: that it could not be asked must show.
 	case f.Assigned == "":
 		return Unassigned // There is nothing that it should be running.
 	case errIsNotAsked(f.Running) && !f.Power.Known():
@@ -180,8 +211,6 @@ func silent(f Facts) State {
 		return Booting
 	case errIsNotAsked(f.Running):
 		return Unread
-	case unheard(f.Running.Why()):
-		return Unknown
 	}
 	return NoAnswer
 }

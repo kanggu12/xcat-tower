@@ -8,8 +8,15 @@ import (
 // verdict is the exit status for what a view shows.
 func verdict(v *look.View) int {
 	exit := exitDone
-	if v.QueueErr != nil {
+	// What a node starts next can be on a service node, which is not read. It must not
+	// pass for a node of which all is known.
+	if v.QueueErr != nil || v.BootErr() != nil {
 		return exitUnknown
+	}
+	for _, n := range v.Nodes {
+		if i := v.Images[n.Assigned]; i.Packs() && !i.Packed.ID.Known() {
+			return exitUnknown
+		}
 	}
 	for _, n := range v.Nodes {
 		q, listed := n.Queue.Get()

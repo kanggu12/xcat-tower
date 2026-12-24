@@ -16,7 +16,7 @@ const (
 	ImageUnread  = "image-unread"    // About: why the packed image could not be read.
 	ImageFolder  = "image-folder"    // About: a rootimgdir that is no folder's path.
 	ImageNoID    = "image-no-id"     // The packed image has no IMAGEUUID.
-	Packing      = "packing"         // The image has a new IMAGEUUID, and the packed file is from before.
+	Packing      = "packing"         // The packed file is from before the IMAGEUUID, or not whole.
 	NotPacked    = "not-packed"      // About: an osimage with nothing packed.
 	Undefined    = "undefined"       // About: an osimage that is not defined.
 	BootsOther   = "boots-other"     // About: the osimage the boot file starts.
@@ -37,7 +37,7 @@ const (
 	NoXCAT       = "no-xcat"         // About: the folder it was looked for in.
 	TwoProfiles  = "two-profiles"    // About: a node, and the two profiles it is in.
 	NoSlurm      = "no-slurm"        // Nodes run slurmd, and Slurm's commands are not here.
-	NoSlurmSeen  = "no-slurm-seen"   // Slurm's commands are not here, and no node answered that would show whether there is one.
+	NoSlurmSeen  = "no-slurm-seen"   // Slurm's commands are not here, and without an answer it cannot be told whether there is one.
 	NotListed    = "not-listed"      // It runs slurmd, and the scheduler does not list it.
 	SameName     = "same-name"       // About: the name in the scheduler that this node shares with another.
 	JobsHidden   = "jobs-hidden"     // The scheduler says it is in use, and shows no job on it.

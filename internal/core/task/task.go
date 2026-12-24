@@ -22,6 +22,15 @@ const (
 	Build  = "build"  // Make an image from an osimage definition.
 	Commit = "commit" // Make one from another image, with changes.
 	Prune  = "prune"  // Delete images.
+
+	Assign   = "assign"       // Give nodes an osimage, and leave them as they run.
+	Deploy   = "deploy"       // Give nodes an osimage, and restart them into it.
+	Rollback = "rollback"     // Give nodes back what they had before another task.
+	PowerOn  = "power on"     // Start nodes that are off.
+	PowerOff = "power off"    // Switch nodes off.
+	Reboot   = "power reboot" // Restart nodes.
+	Ready    = "ready"        // Make sure that nodes can work.
+	Recover  = "recover"      // Give nodes back to the scheduler that have come up by themselves.
 )
 
 // Plan is what a task is to do. It is written once, before anything is done.
@@ -36,6 +45,8 @@ type Plan struct {
 	Program string    `json:"program"` // The version of xcat-tower.
 	Images  []string  `json:"images"`  // The osimages that it makes or deletes.
 	From    string    `json:"from,omitempty"`
+	Nodes   int       `json:"nodes,omitempty"` // How many nodes it does something to.
+	Of      string    `json:"of,omitempty"`    // The task that it does again or takes back.
 	Note    string    `json:"note,omitempty"`
 }
 

@@ -544,7 +544,7 @@ func (j *judge) down(n *Node, at *At, live state.Running) {
 		case !read:
 		case !up:
 			j.goes(n, Failed, "", task.Why{Code: reason.Silent})
-		case live.ID != n.ToID:
+		case n.ToID != "" && live.ID != n.ToID:
 			j.goes(n, Failed, "", task.Why{Code: reason.Runs, About: live.Image})
 		default:
 			j.goes(n, Ready, "", task.Why{})

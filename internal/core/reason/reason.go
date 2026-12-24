@@ -119,6 +119,28 @@ const (
 	TooMany         = "too-many"         // About: how many nodes have failed.
 	TooSlow         = "too-slow"         // About: the command that did not end in time.
 	Changed         = "image-changed"    // About: the osimage that is not what it was when the task began.
+	Already         = "already"          // It is as it should be, and nothing has to be done to it.
+	Protected       = "protected"        // About: the reason that the settings give.
+	Manages         = "management-node"  // It is the management node.
+	Serves          = "service-node"     // It is a service node.
+	NoServer        = "device"           // It is a switch or another device, and no server.
+	OnDisk          = "on-disk"          // It runs from its disk.
+	Installs        = "installs"         // About: the osimage by which xCAT installs a node.
+	Unscheduled     = "unscheduled"      // The scheduler does not have it.
+	Unseen          = "unseen"           // It does not answer, and nobody has ever seen it run an image.
+	NodeArch        = "node-arch"        // About: the architecture of a node, which is not that of the image.
+	IsOn            = "is-on"            // It is on already.
+	IsOff           = "is-off"           // It is off already.
+	Works           = "works"            // The scheduler gives it jobs.
+	KeptOut         = "kept-out"         // About: why somebody has taken a node out of the scheduler.
+	NoSteps         = "no-steps"         // Nothing is set that would make it ready.
+	NoStart         = "no-start"         // About: the mgt of a node that cannot be started from here.
+	HandStart       = "by-hand"          // Somebody has to switch it on.
+	Count           = "count"            // About: how many there are.
+	NotEnded        = "not-ended"        // About: a task that can still go on.
+	Rejected        = "rejected"         // About: what a build.done hook said about an image.
+	Unfinished      = "unfinished"       // About: an image that is not whole, or that nobody has checked.
+	NotFirst        = "not-first"        // About: a node that is to go first, and cannot take part.
 	Other           = "error"            // About: the words of whatever failed.
 )
 

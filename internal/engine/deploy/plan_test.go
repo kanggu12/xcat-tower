@@ -1,0 +1,314 @@
+//go:build linux
+
+package deploy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kanggu12/xcat-tower/internal/core/cluster"
+	"github.com/kanggu12/xcat-tower/internal/core/fact"
+	"github.com/kanggu12/xcat-tower/internal/core/image"
+	"github.com/kanggu12/xcat-tower/internal/core/queue"
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/settings"
+	"github.com/kanggu12/xcat-tower/internal/core/state"
+	"github.com/kanggu12/xcat-tower/internal/core/task"
+	"github.com/kanggu12/xcat-tower/internal/engine/look"
+	"github.com/kanggu12/xcat-tower/internal/machine/xcat"
+)
+
+// ground is a management node that does not exist.
+type ground struct {
+	site    map[string]string
+	ranges  map[string][]string
+	members map[string]string
+}
+
+func (g *ground) Site(context.Context) (map[string]string, error) { return g.site, nil }
+func (g *ground) Range(_ context.Context, r string) ([]string, error) {
+	if some, ok := g.ranges[r]; ok {
+		return some, nil
+	}
+	return nil, fmt.Errorf("no such range: %s", r)
+}
+func (g *ground) Members(context.Context) (map[string]string, error) { return g.members, nil }
+func (g *ground) Packed(i cluster.Image) xcat.Packed {
+	return xcat.Packed{ID: fact.Some("id-" + i.Name), Size: 1 << 30}
+}
+func (g *ground) Stamps(i cluster.Image) (map[string]string, error) {
+	return map[string]string{"kernel": "of " + i.Name}, nil
+}
+
+// scene is a view of a cluster, and what is known besides.
+type scene struct {
+	v    *look.View
+	p    *Planner
+	g    *ground
+	bad  map[string]error // Of images that must not be used.
+	made map[string]*image.Record
+	seen map[string]bool
+	has  map[string]string
+}
+
+func newScene() *scene {
+	s := &scene{bad: map[string]error{}, made: map[string]*image.Record{}, seen: map[string]bool{}, has: map[string]string{},
+		g: &ground{site: map[string]string{"tftpdir": "/tftpboot"}, ranges: map[string][]string{}, members: map[string]string{}}}
+	s.v = &look.View{Scheduler: "slurm", Images: map[string]look.Image{}}
+	for name, prov := range map[string]string{"old": "netboot", "new": "netboot", "disk": "install", "arm": "netboot"} {
+		i := look.Image{Image: cluster.Image{Name: name, Provmethod: prov, Arch: "x86_64"}}
+		if name == "arm" {
+			i.Arch = "aarch64"
+		}
+		s.v.Images[name] = i
+	}
+	set := settings.Default()
+	set.Fill()
+	s.p = &Planner{Machine: s.g, Settings: set, Host: "mn.cluster",
+		Stays:  func(_ context.Context, name string) error { return s.bad[name] },
+		Record: func(name string) (*image.Record, error) { return s.made[name], nil },
+		Seen:   func() (map[string]bool, error) { return s.seen, nil },
+		Taken:  func() (map[string]string, error) { return s.has, nil },
+	}
+	return s
+}
+
+// add puts a node there that runs an image and is assigned one. It is off when it runs none.
+func (s *scene) add(name, runs, assigned string, change func(n *look.Node)) {
+	n := look.Node{Node: cluster.Node{Name: name, Arch: "x86_64", Mgt: "ipmi", Assigned: assigned}, Runs: runs, Starts: fact.Some(true), State: state.Reboot,
+		Boot: xcat.Boot{Image: fact.Some(assigned)}, Queue: fact.Some(queue.Node{State: "IDLE", Jobs: fact.Some(0)})}
+	if runs == "" {
+		n.Running, n.State = fact.Unknown[state.Running](reason.New(reason.Silent, "")), state.Off
+		n.Power = fact.Some(false)
+	} else {
+		n.Running = fact.Some(state.Running{Image: runs, ID: "id-" + runs, BootID: "b-" + name})
+		if runs == assigned {
+			n.State = state.Same
+		}
+	}
+	if change != nil {
+		change(&n)
+	}
+	s.v.Nodes = append(s.v.Nodes, n)
+}
+
+// make is the plan in a line for each node: "n1 to=new", "n2: protected: login node".
+func (s *scene) make(t *testing.T, w Want) (*Plan, []string, error) {
+	t.Helper()
+	p, err := s.p.Make(t.Context(), s.v, w)
+	if err != nil {
+		return nil, nil, err
+	}
+	var all []string
+	for _, n := range p.Nodes {
+		line := n.Name + " to=" + n.To
+		for _, x := range []struct {
+			word string
+			is   bool
+		}{{"by-hand", n.ByHand}, {"stay", n.Stay}, {"disk", n.Disk}, {"outside", n.Outside}, {"again", n.Again}, {"cut", n.Cut}, {"first", n.First}} {
+			if x.is {
+				line += " " + x.word
+			}
+		}
+		all = append(all, line)
+	}
+	for _, l := range p.Left {
+		all = append(all, l.Name+": "+l.Why.Error())
+	}
+	return p, all, nil
+}
+
+func is(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Errorf("got\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+func want(kind, image string) Want { return Want{Kind: kind, Image: image, Canary: -1, Now: -1} }
+
+func TestWhoIsDeployed(t *testing.T) {
+	s := newScene()
+	s.p.Settings.Protect = []settings.Protect{{Nodes: "login", Block: []string{"image"}, Reason: "people are on it"}}
+	s.p.Settings.Profile = map[string]settings.Profile{"hand": {Boot: "by-hand"}}
+	s.g.ranges["login"], s.g.members["n04"] = []string{"n10"}, "hand"
+	s.seen["n13"] = true
+	s.add("n01", "old", "old", nil)
+	s.add("n02", "new", "new", nil)
+	s.add("n03", "new", "old", nil)
+	s.add("n04", "old", "old", nil)
+	s.add("n05", "old", "old", func(n *look.Node) { n.Mgt = "pdu2" })
+	s.add("n06", "new", "new", func(n *look.Node) { n.State = state.Settings })
+	s.add("n07", "old", "old", func(n *look.Node) { n.Queue = fact.None[queue.Node]() })
+	s.add("n08", "old", "old", func(n *look.Node) { n.Queue = fact.Unknown[queue.Node](reason.New(reason.SameName, "n08")) })
+	s.add("n09", "x", "old", func(n *look.Node) { n.Running = fact.Some(state.Running{Disk: true}) })
+	s.add("n10", "old", "old", nil)
+	s.add("n11", "old", "disk", nil)
+	s.add("n12", "", "old", nil)
+	s.add("n13", "", "old", nil)
+	s.add("n14", "old", "old", func(n *look.Node) { n.Arch = "ppc64le" })
+	s.add("n15", "old", "old", func(n *look.Node) { n.Boot.Image = fact.Unknown[string](reason.New(reason.OnServiceN, "sn1")) })
+	s.add("mn", "old", "old", nil)
+	s.add("sn1", "old", "old", func(n *look.Node) { n.Groups = []string{"all", "service"} })
+	s.add("sw1", "", "", func(n *look.Node) { n.Mgt = "switch" })
+	p, got, err := s.make(t, want(task.Deploy, "new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	is(t, got, "n01 to=new", "n03 to=new stay", "n04 to=new by-hand", "n05 to=new by-hand", "n06 to=new again", "n13 to=new",
+		"n02: already", "n07: unscheduled", "n08: same-name: n08", "n09: on-disk", "n10: protected: people are on it", "n11: installs: disk", "n12: unseen",
+		"n14: node-arch: ppc64le", "n15: on-service-node: sn1", "mn: management-node", "sn1: service-node", "sw1: device")
+	if !p.Drain || !p.Assign || !p.Boot || !p.Back || p.Canary != 1 || p.StopAfter != 1 || p.Fanout != 25 || p.DrainAhead != 50 {
+		t.Errorf("got %+v", p.Plan)
+	}
+	if n := p.Nodes[0]; n.Had != "old" || n.Ran != "old" || n.RanID != "id-old" || n.ToID != "id-new" || n.Boot != "b-n01" || !n.Well || n.TFTP != "/tftpboot" {
+		t.Errorf("got %+v", n)
+	}
+	if p.Files["new"]["kernel"] != "of new" || p.Size["new"] != 1<<30 {
+		t.Errorf("got %v, %v", p.Files, p.Size)
+	}
+	w := want(task.Deploy, "new")
+	w.Again, w.Unscheduled, w.Unseen = true, true, true
+	_, got, _ = s.make(t, w)
+	is(t, got[:10], "n01 to=new again", "n02 to=new again", "n03 to=new again", "n04 to=new by-hand again", "n05 to=new by-hand again", "n06 to=new again",
+		"n07 to=new outside again", "n12 to=new again", "n13 to=new again", "n08: same-name: n08")
+
+	// Only the name in the database is of interest to one that assigns.
+	_, got, _ = s.make(t, want(task.Assign, "new"))
+	is(t, got[:6], "n01 to=new outside", "n03 to=new outside", "n04 to=new by-hand outside", "n05 to=new by-hand outside", "n07 to=new outside", "n08 to=new outside")
+	is(t, got[7:9], "n02: already", "n06: already")
+}
+
+func TestImagesThatCannotBeUsed(t *testing.T) {
+	s := newScene()
+	s.add("n1", "old", "old", nil)
+	s.bad["old"] = reason.New(reason.BeingDeleted, "old")
+	s.made["arm"] = &image.Record{Rejected: "no driver"}
+	s.v.Images["half"] = look.Image{Image: cluster.Image{Name: "half", Provmethod: "netboot"}}
+	s.made["half"] = &image.Record{}
+	for name, want1 := range map[string]string{"none": "undefined: none", "disk": "not-loaded: install", "old": "being-deleted: old", "arm": "rejected: no driver", "half": "unfinished: half"} {
+		if _, _, err := s.make(t, want(task.Deploy, name)); err == nil || err.Error() != want1 {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+	// Without the scheduler nobody knows whether there are jobs. To assign ends none.
+	s.v.QueueErr = reason.New(reason.NoSlurm, "")
+	if _, _, err := s.make(t, want(task.Deploy, "new")); !errors.Is(err, s.v.QueueErr) {
+		t.Errorf("got %v", err)
+	}
+	if _, got, err := s.make(t, want(task.Assign, "new")); err != nil || len(got) != 1 {
+		t.Errorf("got %q, %v", got, err)
+	}
+}
+
+func TestWhoIsSwitched(t *testing.T) {
+	s := newScene()
+	s.p.Settings.Protect = []settings.Protect{{Nodes: "login", Block: []string{"image"}, Reason: "a"}, {Nodes: "store", Block: []string{"image", "power"}, Reason: "it has the files"}}
+	s.g.ranges["login"], s.g.ranges["store"] = []string{"n1"}, []string{"n2"}
+	s.seen["n4"] = true
+	s.add("n1", "old", "old", nil)
+	s.add("n2", "old", "old", nil)
+	s.add("n3", "", "old", nil)
+	s.add("n4", "", "old", func(n *look.Node) { n.Boot.Image = fact.Some("new") })
+	s.add("n5", "", "old", func(n *look.Node) { n.Power = fact.Some(true) })
+	s.add("n6", "x", "disk", func(n *look.Node) { n.Running = fact.Some(state.Running{Disk: true, BootID: "b"}) })
+	s.add("n7", "", "old", func(n *look.Node) { n.Mgt = "" })
+	s.add("n8", "", "old", func(n *look.Node) { n.Power = fact.Unknown[bool](reason.New(reason.Refused, "timeout")) })
+	p, got, err := s.make(t, want(task.PowerOn, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	is(t, got, "n3 to= disk again", "n4 to=new again", "n8 to= disk again", "n1: is-on", "n2: protected: it has the files", "n5: is-on", "n6: is-on", "n7: no-start")
+	if p.Assign || !p.Boot || !p.Drain || !p.Back || p.Off || p.Canary != 0 {
+		t.Errorf("got %+v", p.Plan)
+	}
+	_, got, _ = s.make(t, want(task.Reboot, ""))
+	is(t, got, "n1 to=old again", "n3 to= disk again", "n4 to=new again", "n5 to= disk again", "n6 to= disk again", "n8 to= disk again", "n2: protected: it has the files", "n7: no-start")
+	p, got, _ = s.make(t, want(task.PowerOff, ""))
+	is(t, got, "n1 to=", "n5 to=", "n6 to=", "n8 to=", "n2: protected: it has the files", "n3: is-off", "n4: is-off", "n7: is-off")
+	if p.Boot || !p.Off || p.Back || !p.Drain {
+		t.Errorf("got %+v", p.Plan)
+	}
+}
+
+func TestWhoIsRecovered(t *testing.T) {
+	s := newScene()
+	in := func(state, why string) func(n *look.Node) {
+		return func(n *look.Node) {
+			n.Queue = fact.Some(queue.Node{State: state, Reason: why, Jobs: fact.Some(0)})
+		}
+	}
+	s.has["n6"] = "t9"
+	s.add("n1", "old", "old", nil)
+	s.add("n2", "old", "old", in("DOWN", "Node unexpectedly rebooted [slurm@now]"))
+	s.add("n3", "old", "old", in("IDLE+DRAIN", "xcat-tower t3: power off [root@now]"))
+	s.add("n4", "old", "old", in("IDLE+DRAIN", "bad fan [ann@now]"))
+	s.add("n5", "old", "old", in("DOWN", "bad fan [ann@now]"))
+	s.add("n6", "old", "old", in("IDLE+DRAIN", "xcat-tower t9: deploy [root@now]"))
+	s.add("n7", "", "old", in("DOWN", "Not responding"))
+	p, got, err := s.make(t, want(task.Recover, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	is(t, got, "n2 to=old", "n3 to=old", "n1: works", "n4: kept-out: bad fan", "n5: kept-out: bad fan", "n6: in-task: t9", "n7: is-off")
+	if p.Assign || p.Boot || p.Off || !p.Drain || !p.Back {
+		t.Errorf("got %+v", p.Plan)
+	}
+	s.p.Settings.Profile = map[string]settings.Profile{"c": {Steps: []string{"fs"}}}
+	s.g.members["n1"] = "c"
+	p, got, _ = s.make(t, want(task.Ready, ""))
+	is(t, got[:2], "n1 to=old outside", "n2: no-steps")
+	if p.Drain || p.Back {
+		t.Errorf("got %+v", p.Plan)
+	}
+}
+
+// What another task has done is taken back, or done again, node by node.
+func TestGoals(t *testing.T) {
+	s := newScene()
+	s.add("n1", "new", "new", nil)
+	s.add("n2", "old", "new", nil)
+	s.add("n3", "new", "new", nil)
+	w := want(task.Rollback, "")
+	w.Goals = map[string]Goal{"n1": {Image: "old", Had: "arm", Ran: "arm", RanID: "id-arm"}, "n2": {Image: "old"}, "n3": {Why: reason.New(reason.NoWayBack, "new")}}
+	p, got, err := s.make(t, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	is(t, got, "n1 to=old", "n2 to=old stay", "n3: no-way-back: new")
+	if n := p.Nodes[0]; n.Had != "arm" || n.Ran != "arm" || n.RanID != "id-arm" || p.Canary != 0 {
+		t.Errorf("got %+v", n)
+	}
+}
+
+func TestWhoGoesFirst(t *testing.T) {
+	s := newScene()
+	for i := range 80 {
+		s.add(fmt.Sprintf("n%02d", i), "old", "old", func(n *look.Node) {
+			if i < 3 {
+				n.Queue = fact.Some(queue.Node{State: "MIXED", Jobs: fact.Some(2)})
+			}
+			n.StatusAt = time.Date(2026, 12, 24, 13, 45, 16, 0, time.UTC)
+		})
+	}
+	w := want(task.Deploy, "new")
+	w.First, w.Now, w.Fanout = []string{"n05", "n07"}, 3, 40
+	p, got, err := s.make(t, w)
+	if err != nil || p.Canary != 2 || p.StopAfter != 5 || p.Fanout != 40 || p.DrainAhead != 80 || p.Busy() != 3 || p.Nodes[0].StatusAt != "12-24-2026 13:45:16" {
+		t.Fatalf("got %+v, %v", p, err)
+	}
+	is(t, got[:6], "n00 to=new cut", "n01 to=new cut", "n02 to=new cut", "n03 to=new", "n04 to=new", "n05 to=new first")
+	w.Now = 4
+	if _, _, err := s.make(t, w); err == nil || err.Error() != "count: 3" {
+		t.Errorf("got %v", err)
+	}
+	w.Now, w.First = -1, []string{"n99"}
+	if _, _, err := s.make(t, w); err == nil || err.Error() != "not-first: n99" {
+		t.Errorf("got %v", err)
+	}
+}

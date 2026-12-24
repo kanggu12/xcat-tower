@@ -59,9 +59,12 @@ func (x *XCAT) Heard(ctx context.Context, nodes ...string) (map[string]Heard, er
 // Loading reports whether a node may be loading its kernel now, by what xCAT heard last. It
 // goes on to "booting" or "postbooting" when that has been loaded.
 func (x *XCAT) Loading(h Heard, now time.Time) bool {
-	at, err := time.ParseInLocation("01-02-2006 15:04:05", h.StatusAt, x.zone())
+	at, err := time.ParseInLocation(Stamp, h.StatusAt, x.zone())
 	return (h.Status == "netbooting" || h.Status == "powering-on") && (err != nil || now.Sub(at) < loading)
 }
+
+// Stamp is how xCAT writes the time of a status.
+const Stamp = "01-02-2006 15:04:05"
 
 // loading is longer than any node takes to load a kernel and an initrd.
 const loading = 10 * time.Minute

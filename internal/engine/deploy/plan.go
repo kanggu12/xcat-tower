@@ -1,0 +1,483 @@
+//go:build linux
+
+package deploy
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/kanggu12/xcat-tower/internal/core/cluster"
+	"github.com/kanggu12/xcat-tower/internal/core/fact"
+	"github.com/kanggu12/xcat-tower/internal/core/image"
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/rollout"
+	"github.com/kanggu12/xcat-tower/internal/core/settings"
+	"github.com/kanggu12/xcat-tower/internal/core/state"
+	"github.com/kanggu12/xcat-tower/internal/core/task"
+	"github.com/kanggu12/xcat-tower/internal/engine/look"
+	"github.com/kanggu12/xcat-tower/internal/machine/xcat"
+)
+
+// Want is what somebody asks for.
+type Want struct {
+	Kind  string          // One of the kinds of tasks.
+	Image string          // The osimage, for assign and deploy.
+	Goals map[string]Goal // What each node gets, where that is not the same for all of them.
+
+	Again       bool // Also restart nodes that run their image already.
+	Unscheduled bool // Take nodes that the scheduler does not have, too.
+	Unseen      bool // And those that are silent and have never been seen to run an image.
+
+	Fanout    int      // 0: as it is set.
+	Canary    int      // -1: as it is set.
+	First     []string // The nodes that go first.
+	StopThere *bool    // nil: as it is set.
+	Now       int      // How many nodes have jobs that may be ended. -1: none.
+}
+
+// Goal is what one node gets by a task that follows another one.
+type Goal struct {
+	Image string
+	Why   error // Why there is none.
+	// What it had before the first of the tasks, where that is known.
+	Had, Ran, RanID string
+}
+
+// Left is a node that was asked for and is left as it is.
+type Left struct {
+	Name string
+	Why  error
+}
+
+// Plan is what is about to be done. Nothing has been changed yet.
+type Plan struct {
+	*rollout.Plan
+	Kind  string
+	Left  []Left
+	Files map[string]map[string]string // The files of each osimage, as xcat.Stamps has them.
+	Size  map[string]int64             // How much each node loads.
+	View  *look.View
+}
+
+// Machine is what a plan is made from besides what was looked at.
+type Machine interface {
+	Site(ctx context.Context) (map[string]string, error)
+	Range(ctx context.Context, noderange string) ([]string, error)
+	Members(ctx context.Context) (map[string]string, error)
+	Packed(i cluster.Image) xcat.Packed
+	Stamps(i cluster.Image) (map[string]string, error)
+}
+
+// Planner makes plans.
+type Planner struct {
+	Machine  Machine
+	Settings *settings.Settings
+	Host     string // The name of this machine.
+	// Stays returns why an osimage must not be used.
+	Stays func(ctx context.Context, name string) error
+	// Record returns what is written down about an image that was made here, or nil.
+	Record func(name string) (*image.Record, error)
+	// Seen are the nodes that some task has seen run an image.
+	Seen func() (map[string]bool, error)
+	// Taken are the nodes that a task has for itself, and which one that is.
+	Taken func() (map[string]string, error)
+}
+
+// kind is what a kind of task does.
+type kind struct {
+	images, power, drain bool // It changes what nodes start, or whether they are on, and has them empty for that.
+	make                 rollout.Plan
+}
+
+var kinds = map[string]kind{
+	task.Assign:   {images: true, make: rollout.Plan{Assign: true}},
+	task.Deploy:   {images: true, drain: true, make: rollout.Plan{Assign: true, Boot: true, Back: true}},
+	task.Rollback: {images: true, drain: true, make: rollout.Plan{Assign: true, Boot: true, Back: true}},
+	task.PowerOn:  {power: true, drain: true, make: rollout.Plan{Boot: true, Back: true}},
+	task.Reboot:   {power: true, drain: true, make: rollout.Plan{Boot: true, Back: true}},
+	task.PowerOff: {power: true, drain: true, make: rollout.Plan{Off: true}},
+	task.Ready:    {},
+	task.Recover:  {drain: true, make: rollout.Plan{Back: true}},
+}
+
+// Make decides what is to be done to the nodes of a view. An error is about all of them.
+// One node that cannot take part is only left out.
+func (p *Planner) Make(ctx context.Context, v *look.View, w Want) (*Plan, error) {
+	k, ok := kinds[w.Kind]
+	if !ok {
+		return nil, fmt.Errorf("no kind of task: %s", w.Kind)
+	}
+	if k.drain && v.QueueErr != nil {
+		return nil, v.QueueErr // Whether nodes have jobs is not known.
+	}
+	site, err := p.Machine.Site(ctx)
+	if err != nil {
+		return nil, err
+	}
+	of, err := p.Machine.Members(ctx)
+	if err != nil {
+		return nil, err
+	}
+	m := &making{p: p, v: v, w: w, k: k, of: of, tftp: cmp.Or(site["tftpdir"], "/tftpboot"), keeps: map[string]string{}, ids: map[string]string{},
+		plan: &Plan{Kind: w.Kind, View: v, Files: map[string]map[string]string{}, Size: map[string]int64{}}}
+	set := p.Settings
+	r := k.make
+	r.Drain, r.Back = k.drain && v.Scheduler != "", r.Back && *set.Scheduler.Resume
+	r.Fanout, r.DrainAhead = set.Rollout.Fanout, set.Scheduler.DrainFanout
+	if w.Fanout > 0 {
+		r.Fanout, r.DrainAhead = w.Fanout, 2*w.Fanout
+	}
+	r.PerCall, r.DrainWait, r.BootTimeout, r.PostTimeout = set.XCAT.NodesPerCall, set.Scheduler.DrainWait.Duration, set.Rollout.BootTimeout.Duration, set.Rollout.PostTimeout.Duration
+	r.NoStatus = strings.HasPrefix(strings.ToLower(site["nodestatus"]), "n") || site["nodestatus"] == "0"
+	m.plan.Plan = &r
+
+	for _, x := range set.Protect {
+		if !slices.Contains(x.Block, "image") && k.images || !slices.Contains(x.Block, "power") && k.power || !k.images && !k.power {
+			continue
+		}
+		names, err := p.Machine.Range(ctx, x.Nodes)
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range names {
+			m.keeps[n] = x.Reason
+		}
+	}
+	if m.seen, err = p.Seen(); err != nil {
+		return nil, err
+	}
+	if m.taken, err = p.Taken(); err != nil {
+		return nil, err
+	}
+	if w.Image != "" { // One that nobody can have is no matter of the nodes.
+		if err := m.image(ctx, w.Image); err != nil {
+			return nil, err
+		}
+	}
+	for _, n := range v.Nodes {
+		node, why := m.node(ctx, n)
+		if why != nil {
+			m.plan.Left = append(m.plan.Left, Left{n.Name, why})
+			continue
+		}
+		r.Nodes = append(r.Nodes, *node)
+	}
+	return m.plan, m.order()
+}
+
+// making is a plan on its way.
+type making struct {
+	p     *Planner
+	v     *look.View
+	w     Want
+	k     kind
+	of    map[string]string // The profile of each node.
+	keeps map[string]string // Why the settings keep a node as it is.
+	seen  map[string]bool
+	taken map[string]string
+	tftp  string
+	ids   map[string]string // The build of each osimage that was looked at.
+	plan  *Plan
+}
+
+// image makes sure that nodes can be given an osimage, and keeps what its files are like.
+func (m *making) image(ctx context.Context, name string) error {
+	if _, ok := m.ids[name]; ok {
+		return nil
+	}
+	i, ok := m.v.Images[name]
+	if !ok {
+		return reason.New(reason.Undefined, name)
+	}
+	if !i.Diskless() && !i.Statelite() {
+		return reason.New(reason.NotLoaded, i.Provmethod)
+	}
+	if err := m.p.Stays(ctx, name); err != nil {
+		return err
+	}
+	switch r, err := m.p.Record(name); {
+	case err != nil:
+		return err
+	case r == nil: // Made by other means.
+	case r.Rejected != "":
+		return reason.New(reason.Rejected, r.Rejected)
+	case !r.Fit():
+		return reason.New(reason.Unfinished, name)
+	}
+	files, err := m.p.Machine.Stamps(i.Image)
+	if err != nil {
+		return err
+	}
+	id := ""
+	if i.Packs() {
+		is := m.p.Machine.Packed(i.Image)
+		if id, ok = is.ID.Get(); !ok {
+			return cmp.Or(is.ID.Why(), reason.New(reason.NotPacked, name))
+		}
+		m.plan.Size[name] = is.Size
+	}
+	m.ids[name], m.plan.Files[name] = id, files
+	return nil
+}
+
+// node decides about one node. An error says why it is left as it is.
+func (m *making) node(ctx context.Context, n look.Node) (*rollout.Node, error) {
+	live, up := n.Running.Get()
+	profile := m.p.Settings.Profile[m.of[n.Name]]
+	r := &rollout.Node{Name: n.Name, TFTP: cmp.Or(n.TFTPDir, m.tftp), Profile: m.of[n.Name], Mgt: n.Mgt, UEFI: live.UEFI,
+		Leave: len(profile.Leave) > 0, LeaveMust: profile.LeaveMustPass, InNode: profile.WhenBMCSilent != "",
+		Well: up, Had: n.Assigned, Ran: n.Runs, RanID: live.ID, Boot: live.BootID}
+	if !n.StatusAt.IsZero() {
+		r.StatusAt = n.StatusAt.Format(xcat.Stamp)
+	}
+	if why := m.keep(n); why != nil {
+		return nil, why
+	}
+	if why := m.scheduled(n, r); why != nil {
+		return nil, why
+	}
+	var why error
+	switch {
+	case m.k.images:
+		why = m.given(ctx, n, r, profile)
+	case m.w.Kind == task.PowerOff:
+		if !up && fact.Is(n.Power, false) {
+			why = reason.New(reason.IsOff, "")
+		}
+	case m.k.power:
+		why = m.started(n, r, profile)
+	default:
+		why = m.fit(n, r, profile)
+	}
+	return r, why
+}
+
+// keep returns why a node must not be touched, whatever is asked for.
+func (m *making) keep(n look.Node) error {
+	if n.Device() {
+		return reason.New(reason.NoServer, "")
+	}
+	if !m.k.images && !m.k.power { // Nothing goes down, and nothing is taken away.
+		return nil
+	}
+	if why, ok := m.keeps[n.Name]; ok {
+		return reason.New(reason.Protected, why)
+	}
+	is := func(word string) bool {
+		return slices.Contains(strings.FieldsFunc(n.NodeType, func(r rune) bool { return r == ',' || r == ' ' }), word)
+	}
+	short, _, _ := strings.Cut(n.Name, ".")
+	host, _, _ := strings.Cut(m.p.Host, ".")
+	if is("mn") || slices.Contains(n.Groups, "__mgmtnode") || short == host {
+		return reason.New(reason.Manages, "")
+	}
+	if is("service") || slices.Contains(n.Groups, "service") || slices.Contains(n.Groups, "__Service") {
+		return reason.New(reason.Serves, "")
+	}
+	return nil
+}
+
+// scheduled finds out what the scheduler has to do with a node.
+func (m *making) scheduled(n look.Node, r *rollout.Node) error {
+	if !m.k.drain || m.v.Scheduler == "" {
+		r.Outside = true
+		return nil
+	}
+	q, ok := n.Queue.Get()
+	var why *reason.Reason
+	switch {
+	case ok:
+		jobs, _ := q.Jobs.Get()
+		r.Busy = jobs > 0
+	case n.Queue.IsNone(), errors.As(n.Queue.Why(), &why) && why.Code == reason.NotListed:
+		if r.Outside = true; !m.w.Unscheduled {
+			return reason.New(reason.Unscheduled, "")
+		}
+	default:
+		return n.Queue.Why()
+	}
+	return nil
+}
+
+// given decides about a node that is to get an osimage.
+func (m *making) given(ctx context.Context, n look.Node, r *rollout.Node, profile settings.Profile) error {
+	live, up := n.Running.Get()
+	had, defined := m.v.Images[n.Assigned]
+	switch {
+	case up && live.Disk:
+		return reason.New(reason.OnDisk, "")
+	case defined && !had.Diskless() && !had.Statelite():
+		return reason.New(reason.Installs, n.Assigned)
+	case !up && !m.w.Unseen && !m.seen[n.Name]:
+		return reason.New(reason.Unseen, "")
+	}
+	if !defined { // There is nothing that nodeset could give it back.
+		r.Had = ""
+	}
+	r.To = m.w.Image
+	if m.w.Goals != nil {
+		goal, ok := m.w.Goals[n.Name]
+		if !ok || goal.Why != nil {
+			return cmp.Or(goal.Why, reason.New(reason.NoWayBack, n.Assigned))
+		}
+		if r.To = goal.Image; goal.Ran != "" {
+			r.Ran, r.RanID = goal.Ran, goal.RanID
+		}
+		if goal.Had != "" {
+			r.Had = goal.Had
+		}
+	}
+	if err := m.image(ctx, r.To); err != nil {
+		return err
+	}
+	r.ToID = m.ids[r.To]
+	if arch := m.v.Images[r.To].Arch; arch != "" && n.Arch != "" && arch != n.Arch {
+		return reason.New(reason.NodeArch, n.Arch)
+	}
+	// Files on a service node cannot be read from here, and so nobody could tell whether
+	// nodeset has worked.
+	var on *reason.Reason
+	if errors.As(n.Boot.Image.Why(), &on) && on.Code == reason.OnServiceN {
+		return on
+	}
+	r.ByHand = profile.Boot == "by-hand" || !Startable(profile.Power, n.Mgt)
+	set := n.Assigned == r.To && fact.Is(n.Starts, true)
+	runs := up && (r.ToID != "" && live.ID == r.ToID || r.ToID == "" && n.Runs == r.To)
+	if m.w.Kind == task.Assign || !m.k.make.Boot {
+		if set {
+			return reason.New(reason.Already, "")
+		}
+		return nil
+	}
+	switch {
+	case m.w.Again, n.State == state.Settings:
+		r.Again = true // It has to restart although the build is the same.
+	case runs && set:
+		return reason.New(reason.Already, "")
+	case runs:
+		r.Stay = true
+	}
+	return nil
+}
+
+// started decides about a node that is to be started with what it has.
+func (m *making) started(n look.Node, r *rollout.Node, profile settings.Profile) error {
+	live, up := n.Running.Get()
+	switch {
+	case m.w.Kind == task.PowerOn && (up || fact.Is(n.Power, true)):
+		return reason.New(reason.IsOn, "")
+	case profile.Boot == "by-hand":
+		return reason.New(reason.HandStart, "")
+	case !Startable(profile.Power, n.Mgt):
+		return reason.New(reason.NoStart, n.Mgt)
+	}
+	// What its boot file has is what it gets, whatever it is assigned.
+	image, _ := n.Boot.Image.Get()
+	i, ok := m.v.Images[cmp.Or(image, n.Assigned)]
+	loads := ok && (i.Diskless() || i.Statelite())
+	// One that has never been seen to load its image may have it assigned and still start
+	// from its disk. It is only switched on, as somebody would do it who stands before it.
+	r.Disk = !loads || up && live.Disk || !up && !m.seen[n.Name]
+	r.Again = true
+	if !r.Disk {
+		if r.To = i.Name; i.Packs() {
+			is := m.p.Machine.Packed(i.Image)
+			r.ToID, _ = is.ID.Get()
+			m.plan.Size[i.Name] = is.Size
+		}
+	}
+	return nil
+}
+
+// fit decides about a node that is only to be made ready to work.
+func (m *making) fit(n look.Node, r *rollout.Node, profile settings.Profile) error {
+	live, up := n.Running.Get()
+	if !up {
+		if fact.Is(n.Power, false) {
+			return reason.New(reason.IsOff, "")
+		}
+		return cmp.Or(n.Running.Why(), reason.New(reason.Silent, ""))
+	}
+	r.To, r.ToID = n.Runs, live.ID
+	if m.w.Kind == task.Ready || m.v.Scheduler == "" {
+		if len(profile.Steps) == 0 {
+			return reason.New(reason.NoSteps, "")
+		}
+		return nil
+	}
+	q, ok := n.Queue.Get()
+	switch id, held := m.taken[n.Name]; {
+	case held: // That one takes care of it, or waits for somebody.
+		return reason.New(reason.InTask, id)
+	case !ok:
+		return reason.New(reason.Unscheduled, "")
+	case q.Marked() != "", q.Down() && !q.Drain() && !q.ByHand():
+		return nil
+	case q.Drain(), q.Down():
+		return reason.New(reason.KeptOut, cmp.Or(q.Words(), q.State))
+	}
+	return reason.New(reason.Works, "")
+}
+
+// order decides who goes first, and when it is too much that goes wrong.
+func (m *making) order() error {
+	r, set := m.plan.Plan, m.p.Settings.Rollout
+	all := len(r.Nodes)
+	if r.StopAfter = set.StopAfterFailures; r.StopAfter == 0 {
+		r.StopAfter = min(5, max(1, all/10))
+	}
+	if m.w.Kind == task.Deploy {
+		r.Canary, r.StopThere = set.Canary, set.AfterCanary == "stop"
+	}
+	if m.w.Canary >= 0 {
+		r.Canary = m.w.Canary
+	}
+	for _, name := range m.w.First {
+		i := slices.IndexFunc(r.Nodes, func(n rollout.Node) bool { return n.Name == name })
+		if i < 0 {
+			return reason.New(reason.NotFirst, name)
+		}
+		r.Nodes[i].First = true
+	}
+	if len(m.w.First) > 0 && m.w.Canary < 0 { // All of them, or the others would follow the first one.
+		r.Canary = len(m.w.First)
+	}
+	if m.w.StopThere != nil {
+		r.StopThere = *m.w.StopThere
+	}
+	// Nodes that somebody switches on are all assigned at once, unless it is asked for
+	// that some go first: nobody knows when that will be.
+	if m.w.Canary < 0 && len(m.w.First) == 0 && all > 0 && !slices.ContainsFunc(r.Nodes, func(n rollout.Node) bool { return !n.Stay && !n.ByHand }) {
+		r.Canary = 0
+	}
+	if m.w.Now < 0 {
+		return nil
+	}
+	busy := 0
+	for i := range r.Nodes {
+		if n := &r.Nodes[i]; n.Busy && !n.Stay && (!n.ByHand || r.Off) {
+			n.Cut = true
+			busy++
+		}
+	}
+	if busy != m.w.Now {
+		return reason.New(reason.Count, strconv.Itoa(busy))
+	}
+	return nil
+}
+
+// Busy counts the nodes that go down and have jobs now.
+func (p *Plan) Busy() int {
+	n := 0
+	for i := range p.Nodes {
+		if at := &p.Nodes[i]; at.Busy && !at.Stay && (!at.ByHand || p.Off) {
+			n++
+		}
+	}
+	return n
+}

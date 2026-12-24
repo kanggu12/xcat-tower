@@ -129,7 +129,7 @@ func (x *XCAT) node(o object) cluster.Node {
 	}
 	// Anybody can write another form into this field. The node then has no such time,
 	// and nothing about the other nodes is in doubt.
-	if t, err := time.ParseInLocation("01-02-2006 15:04:05", o.attrs["statustime"], x.zone()); err == nil {
+	if t, err := time.ParseInLocation(Stamp, o.attrs["statustime"], x.zone()); err == nil {
 		n.StatusAt = t
 	}
 	return n

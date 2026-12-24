@@ -1,0 +1,117 @@
+// Package doctor checks that everything this program needs is there and answers.
+// It only reads.
+package doctor
+
+import (
+	"context"
+	"maps"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/kanggu12/xcat-tower/internal/core/fact"
+	"github.com/kanggu12/xcat-tower/internal/core/state"
+	"github.com/kanggu12/xcat-tower/internal/engine/look"
+)
+
+// The checks, in the order they are made. The names are part of --json.
+const (
+	Settings  = "settings"
+	XCAT      = "xcat"
+	Commands  = "commands"
+	Site      = "site"
+	Space     = "space"
+	Nodes     = "nodes"
+	Images    = "images"
+	Boot      = "boot"
+	Scheduler = "scheduler"
+	Profiles  = "profiles"
+)
+
+// Check is one thing that was looked at.
+type Check struct {
+	Name  string
+	OK    fact.Of[bool] // Unknown: it could not be found out.
+	About string        // What was found: a version, a number, names.
+	Err   error
+}
+
+// Source is what the checks need besides what look reads.
+type Source interface {
+	look.Source
+	Settings() []string // The files that were read.
+	Missing() []string  // xCAT's commands that are not there.
+	Free(dir string) (int64, error)
+	Profiles(ctx context.Context) error // An error: one is wrong, or two have the same node.
+}
+
+// room is the least free space in /install to make another image in: a packed
+// one, the folder it is made from, and some to spare.
+const room = 20 << 30
+
+// Run makes every check. One that fails does not keep the others from being made.
+func Run(ctx context.Context, src Source) []Check {
+	files := src.Settings()
+	all := []Check{{Name: Settings, OK: fact.Some(true), About: strings.Join(files, ", ")}}
+	add := func(name string, ok bool, about string, err error) {
+		c := Check{Name: name, OK: fact.Some(ok), About: about, Err: err}
+		if err != nil {
+			c.OK = fact.Unknown[bool](err)
+		}
+		all = append(all, c)
+	}
+
+	missing := src.Missing()
+	add(Commands, len(missing) == 0, strings.Join(missing, ", "), nil)
+	version, err := src.Version(ctx)
+	add(XCAT, true, version, err)
+	if err != nil {
+		return all // Everything else comes from its daemon, and would fail alike.
+	}
+	site, err := src.Site(ctx)
+	install := site["installdir"]
+	if install == "" {
+		install = "/install"
+	}
+	add(Site, site["master"] != "" && site["domain"] != "", site["master"], err)
+	free, err := src.Free(install)
+	add(Space, free >= room, path.Clean(install)+" "+strconv.FormatInt(free, 10), err)
+	if err := src.Profiles(ctx); err != nil {
+		all = append(all, Check{Name: Profiles, OK: fact.Some(false), Err: err})
+	} else {
+		add(Profiles, true, "", nil)
+	}
+
+	v, err := look.Look(ctx, src, look.Options{Packed: true})
+	if err != nil {
+		add(Nodes, false, "", err)
+		return all
+	}
+	on, answer := 0, 0
+	misplaced := []string{}
+	for _, n := range v.Nodes {
+		if n.State != state.Off {
+			on++
+		}
+		if n.Running.Known() {
+			answer++
+		}
+		if n.State == state.Misplaced {
+			misplaced = append(misplaced, n.Name)
+		}
+	}
+	add(Nodes, answer == on, strconv.Itoa(answer)+"/"+strconv.Itoa(on), nil)
+	// A definition with nothing packed is what copycds leaves behind, and is no
+	// fault until a node is given it.
+	bad := map[string]bool{}
+	for _, n := range v.Nodes {
+		if i, ok := v.Images[n.Assigned]; n.Assigned != "" && (!ok || i.Diskless() && !fact.Has(i.Packed.ID)) {
+			bad[n.Assigned] = true
+		}
+	}
+	add(Images, len(bad) == 0, strings.Join(slices.Sorted(maps.Keys(bad)), ", "), nil)
+	add(Boot, len(misplaced) == 0, strings.Join(misplaced, ", "), nil)
+	add(Scheduler, true, v.Scheduler, v.QueueErr)
+	return all
+}

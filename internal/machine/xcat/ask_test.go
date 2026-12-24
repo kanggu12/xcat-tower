@@ -96,7 +96,7 @@ func TestPower(t *testing.T) {
 	x, f := with(map[string]string{"rpower": "n1: on\nn2: off\nn4: operating\n"})
 	f.stderr = "n3: [mn01]: Error: ERROR: timeout\n"
 	f.fails["rpower"] = &run.Failed{Name: "rpower", Exit: 1}
-	got := x.Power(t.Context(), []string{"n1", "n2", "n3", "n4", "n5"})
+	got := x.Power(t.Context(), []string{"n1", "n2", "n3", "n4", "n5"}, nil)
 	if !fact.Is(got["n1"], true) || !fact.Is(got["n2"], false) {
 		t.Errorf("n1 %+v, n2 %+v", got["n1"], got["n2"])
 	}

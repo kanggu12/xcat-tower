@@ -1,6 +1,7 @@
 package xcat
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,13 +20,13 @@ import (
 // probe is the shell line that has a node say what it runs. Each part has a mark
 // before it, and only an answer with the last mark is whole.
 const probe = "echo xt-image; cat /opt/xcat/xcatinfo; echo; echo xt-boot; cat /proc/sys/kernel/random/boot_id;" +
-	" echo xt-up; cat /proc/uptime; echo xt-args; cat /proc/cmdline; echo xt-root; grep ' / ' /proc/mounts; echo xt-end"
+	" echo xt-up; cat /proc/uptime; echo xt-args; cat /proc/cmdline; echo xt-root; grep ' / ' /proc/mounts;" +
+	" echo xt-slurmd; cat /proc/[0-9]*/comm 2>/dev/null | grep -x slurmd; echo xt-end"
 
 const (
-	// atOnce is how many nodes one xdsh asks at the same time, and batch how many it
-	// is given: a call that goes wrong leaves only its own nodes without an answer.
-	atOnce = 64
-	batch  = 256
+	// batch is how many nodes one xdsh is given: a call that goes wrong leaves only
+	// its own nodes without an answer.
+	batch = 256
 	// calls is how many of xCAT's commands run side by side.
 	calls = 4
 )
@@ -63,10 +64,11 @@ func (x *XCAT) Running(ctx context.Context, names []string, heard func(map[strin
 }
 
 func (x *XCAT) ask(ctx context.Context, names []string) map[string]fact.Of[state.Running] {
+	atOnce, wait := cmp.Or(x.Fanout, 64), cmp.Or(x.Wait, 15*time.Second)
 	// Every round of nodes may take as long as ssh waits for one that hangs.
-	limit := time.Duration(len(names)/atOnce+1)*12*time.Second + answer
+	limit := time.Duration(len(names)/atOnce+1)*wait + answer
 	r, err := x.Run.Run(ctx, run.Cmd{
-		Args: []string{x.path("xdsh"), strings.Join(names, ","), "-f", strconv.Itoa(atOnce), "-o", sshOptions, probe},
+		Args: []string{x.path("xdsh"), strings.Join(names, ","), "-f", strconv.Itoa(atOnce), "-o", strings.TrimSpace(x.SSHOptions + " " + sshOptions), probe},
 		Env:  x.Env, Timeout: limit,
 	})
 	at := time.Now()
@@ -92,15 +94,21 @@ func (x *XCAT) ask(ctx context.Context, names []string) map[string]fact.Of[state
 	return got
 }
 
-// Power asks the BMCs of nodes whether they are on.
-func (x *XCAT) Power(ctx context.Context, names []string) map[string]fact.Of[bool] {
+// Power asks the BMCs of nodes whether they are on, with a command that answers
+// "node: on" as rpower does. {nodes} in it is where the names go. nil is rpower.
+func (x *XCAT) Power(ctx context.Context, names, command []string) map[string]fact.Of[bool] {
 	all := make(map[string]fact.Of[bool], len(names))
 	if len(names) == 0 {
 		return all
 	}
-	r, err := x.Run.Run(ctx, run.Cmd{
-		Args: []string{x.path("rpower"), strings.Join(names, ","), "stat"}, Env: x.Env, Timeout: 2 * answer,
-	})
+	if len(command) == 0 {
+		command = []string{x.path("rpower"), "{nodes}", "stat"}
+	}
+	args := make([]string, len(command))
+	for i, a := range command {
+		args[i] = strings.ReplaceAll(a, "{nodes}", strings.Join(names, ","))
+	}
+	r, err := x.Run.Run(ctx, run.Cmd{Args: args, Env: x.Env, Timeout: 2 * answer})
 	said, why := byNode(r.Stdout, names), byNode(complaints(r.Stderr), names)
 	for _, n := range names {
 		switch {
@@ -199,6 +207,7 @@ func running(lines []string, at time.Time) (state.Running, error) {
 	}
 	// Counted back from here, so that a wrong clock on the node does not matter.
 	r.Since = at.Add(-time.Duration(seconds * float64(time.Second)))
+	r.Slurmd = len(parts["slurmd"]) > 0
 	info := variables(parts["image"])
 	r.Image, r.ID = info["IMAGENAME"], info["IMAGEUUID"]
 	// The last line is the root that is on top: the first is the kernel's own rootfs.

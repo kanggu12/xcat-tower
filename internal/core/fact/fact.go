@@ -47,6 +47,9 @@ func (o Of[T]) Get() (v T, ok bool) { return o.value, o.state == some }
 // Known reports whether the question was answered, with a value or with none.
 func (o Of[T]) Known() bool { return o.state != unknown }
 
+// Has reports whether there is a value and it is known.
+func Has[T any](o Of[T]) bool { return o.state == some }
+
 // IsNone reports whether the answer was that there is no value.
 func (o Of[T]) IsNone() bool { return o.state == none }
 

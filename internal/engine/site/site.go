@@ -1,0 +1,151 @@
+// Package site is this machine's xCAT and scheduler, called the way the settings
+// say.
+package site
+
+import (
+	"context"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/kanggu12/xcat-tower/internal/core/cluster"
+	"github.com/kanggu12/xcat-tower/internal/core/fact"
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/settings"
+	"github.com/kanggu12/xcat-tower/internal/engine/look"
+	"github.com/kanggu12/xcat-tower/internal/machine/config"
+	"github.com/kanggu12/xcat-tower/internal/machine/run"
+	"github.com/kanggu12/xcat-tower/internal/machine/slurm"
+	"github.com/kanggu12/xcat-tower/internal/machine/xcat"
+)
+
+// Site answers what look asks.
+type Site struct {
+	*xcat.XCAT
+	Files *config.Files
+	Slurm *slurm.Slurm // nil: there is none to ask.
+}
+
+// Open finds xCAT on this machine. env is this program's environment.
+func Open(files *config.Files, env []string) (*Site, error) {
+	root := "/opt/xcat"
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, "XCATROOT="); ok && v != "" {
+			root = v
+		}
+	}
+	if _, err := os.Stat(root + "/bin/lsdef"); err != nil {
+		return nil, reason.New(reason.NoXCAT, root)
+	}
+	s := &Site{Files: files, XCAT: &xcat.XCAT{
+		Root: root, Run: run.Local{}, Env: xcat.Environ(root, env),
+		SSHOptions: files.Remote.SSHOptions, Fanout: files.Remote.Fanout, Wait: files.Remote.Timeout.Duration,
+	}}
+	d := files.Scheduler
+	if d.Kind == "slurm" || d.Kind == "" && (len(d.Hosts) > 0 || slurm.Here()) {
+		s.Slurm = &slurm.Slurm{Run: run.Local{}, Env: slurm.Environ(env), Hosts: d.Hosts, SSHOptions: d.SSHOptions}
+	}
+	return s, nil
+}
+
+// Queue asks the scheduler.
+func (s *Site) Queue(ctx context.Context) (look.Queue, error) {
+	if s.Slurm == nil {
+		return look.Queue{Sure: s.Files.Scheduler.Kind == "none"}, nil
+	}
+	nodes, err := s.Slurm.Nodes(ctx)
+	return look.Queue{Kind: "slurm", Nodes: nodes, Name: s.queueName}, err
+}
+
+// queueName is what the scheduler calls a node.
+func (s *Site) queueName(node string) string {
+	short, _, _ := strings.Cut(node, ".") // xCAT may have it with its domain.
+	return strings.ReplaceAll(s.Files.Scheduler.NodeName, "{node}", short)
+}
+
+// Power asks whether nodes are on, each with the command of its profile.
+func (s *Site) Power(ctx context.Context, nodes []cluster.Node) map[string]fact.Of[bool] {
+	all := make(map[string]fact.Of[bool], len(nodes))
+	if len(nodes) == 0 {
+		return all
+	}
+	of := map[string]string{}
+	if slices.ContainsFunc(slices.Collect(maps.Values(s.Files.Profile)), func(p settings.Profile) bool { return len(p.Power.Status) > 0 }) {
+		var err error
+		if of, err = s.profiles(ctx); err != nil {
+			// Which nodes have another command is not known, so none is asked with what
+			// could be the wrong one.
+			for _, n := range nodes {
+				all[n.Name] = fact.Unknown[bool](err)
+			}
+			return all
+		}
+	}
+	groups := map[string][]string{} // By the profile whose command it is, or "".
+	for _, n := range nodes {
+		switch name := of[n.Name]; {
+		case len(s.Files.Profile[name].Power.Status) > 0:
+			groups[name] = append(groups[name], n.Name)
+		case n.Mgt != "": // Without it there is nothing that rpower could ask.
+			groups[""] = append(groups[""], n.Name)
+		}
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for name, some := range groups {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got := s.XCAT.Power(ctx, some, s.Files.Profile[name].Power.Status)
+			mu.Lock()
+			defer mu.Unlock()
+			maps.Copy(all, got)
+		}()
+	}
+	wg.Wait()
+	return all
+}
+
+// Profile is the name of the profile a node is in, or "". It is an error for a
+// node to be in two.
+func (s *Site) Profile(ctx context.Context, node string) (string, error) {
+	of, err := s.profiles(ctx)
+	return of[node], err
+}
+
+// Settings returns the settings files that were read.
+func (s *Site) Settings() []string { return s.Files.Names }
+
+// Profiles reports a node that is in two profiles, or a noderange in the settings
+// that xCAT does not take.
+func (s *Site) Profiles(ctx context.Context) error {
+	if _, err := s.profiles(ctx); err != nil {
+		return err
+	}
+	for _, p := range s.Files.Protect {
+		if _, err := s.Range(ctx, p.Nodes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// profiles returns the profile of each node that is in one.
+func (s *Site) profiles(ctx context.Context) (map[string]string, error) {
+	of := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(s.Files.Profile)) {
+		members, err := s.Range(ctx, s.Files.Profile[name].Nodes)
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range members {
+			if other, ok := of[n]; ok {
+				return nil, reason.New(reason.TwoProfiles, n+": "+other+", "+name)
+			}
+			of[n] = name
+		}
+	}
+	return of, nil
+}

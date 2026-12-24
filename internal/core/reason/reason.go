@@ -25,6 +25,11 @@ const (
 	PackedAgain  = "packed-again"    // The image it runs was packed again under the same name.
 	Runs         = "runs"            // About: the osimage it runs instead.
 	WithoutArgs  = "without-args"    // About: kernel arguments it was started without.
+	OneNode      = "one-node"        // About: a noderange that is not a single node.
+	NoXCAT       = "no-xcat"         // About: the folder it was looked for in.
+	TwoProfiles  = "two-profiles"    // About: a node, and the two profiles it is in.
+	NoSlurm      = "no-slurm"        // Nodes run slurmd, and Slurm's commands are not here.
+	QueueNames   = "queue-names"     // About: a node's name in the scheduler, where none is the same as in xCAT.
 	PowerWord    = "power-word"      // About: what rpower said instead of on or off.
 )
 

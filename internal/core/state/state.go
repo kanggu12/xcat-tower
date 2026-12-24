@@ -50,6 +50,7 @@ type Running struct {
 	Since  time.Time
 	Disk   bool   // Its root is on a disk.
 	Args   string // The kernel command line.
+	Slurmd bool   // Slurm's daemon runs on it.
 }
 
 // Facts is everything a node is judged by. What was not asked stays unknown.

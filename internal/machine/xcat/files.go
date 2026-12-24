@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
@@ -144,4 +146,25 @@ func read(open func() (*os.File, error)) ([]byte, time.Time, error) {
 		return nil, time.Time{}, err
 	}
 	return bytes.ToValidUTF8(text, nil), st.ModTime(), nil
+}
+
+// Missing returns the commands of xCAT's that this program calls and that are not
+// where they should be.
+func (x *XCAT) Missing() []string {
+	var missing []string
+	for _, name := range []string{"lsdef", "lsxcatd", "nodels", "rpower", "tabdump", "xdsh"} {
+		if st, err := os.Stat(x.path(name)); err != nil || st.Mode().Perm()&0o111 == 0 {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
+// Free is the free space of the filesystem a folder is on, in bytes.
+func (x *XCAT) Free(dir string) (int64, error) {
+	var st unix.Statfs_t
+	if err := unix.Statfs(dir, &st); err != nil {
+		return 0, &fs.PathError{Op: "statfs", Path: dir, Err: err}
+	}
+	return int64(st.Bavail) * st.Bsize, nil //nolint:unconvert // Bsize has another type on other machines.
 }

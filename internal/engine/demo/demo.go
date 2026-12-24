@@ -11,8 +11,10 @@ import (
 
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
+	"github.com/kanggu12/xcat-tower/internal/core/queue"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
+	"github.com/kanggu12/xcat-tower/internal/engine/look"
 	"github.com/kanggu12/xcat-tower/internal/machine/xcat"
 )
 
@@ -98,8 +100,10 @@ func running(image string, since time.Time) fact.Of[state.Running] {
 // Version is the xCAT that the demo stands for.
 func (c *Cluster) Version(context.Context) (string, error) { return "2.20.1", nil }
 
-// Site is an empty site table: everything as xCAT has it by default.
-func (c *Cluster) Site(context.Context) (map[string]string, error) { return map[string]string{}, nil }
+// Site is the site table. What is not in it is as xCAT has it by default.
+func (c *Cluster) Site(context.Context) (map[string]string, error) {
+	return map[string]string{"master": "10.0.0.1", "domain": "cluster.example"}, nil
+}
 
 // Nodes returns the nodes.
 func (c *Cluster) Nodes(context.Context) ([]cluster.Node, error) { return slices.Clone(c.nodes), nil }
@@ -139,12 +143,30 @@ func (c *Cluster) Running(_ context.Context, names []string, heard func(map[stri
 }
 
 // Power returns which nodes are on.
-func (c *Cluster) Power(_ context.Context, names []string) map[string]fact.Of[bool] {
-	all := make(map[string]fact.Of[bool], len(names))
-	for _, n := range names {
-		all[n] = fact.Some(!c.off[n])
+func (c *Cluster) Power(_ context.Context, nodes []cluster.Node) map[string]fact.Of[bool] {
+	all := make(map[string]fact.Of[bool], len(nodes))
+	for _, n := range nodes {
+		all[n.Name] = fact.Some(!c.off[n.Name])
 	}
 	return all
+}
+
+// Queue returns what the demo's scheduler says.
+func (c *Cluster) Queue(context.Context) (look.Queue, error) {
+	nodes := map[string]queue.Node{}
+	for i, n := range c.nodes {
+		switch {
+		case !strings.HasPrefix(n.Name, "c") && !strings.HasPrefix(n.Name, "gpu"):
+			continue
+		case !c.runs[n.Name].Known():
+			nodes[n.Name] = queue.Node{State: "DOWN+NOT_RESPONDING", Reason: "Not responding [slurm@" + c.now.Add(-2*time.Hour).Format("2006-01-02T15:04:05") + "]"}
+		case i%5 == 0:
+			nodes[n.Name] = queue.Node{State: "IDLE"}
+		default:
+			nodes[n.Name] = queue.Node{State: "ALLOCATED", Jobs: 1 + i%3}
+		}
+	}
+	return look.Queue{Kind: "slurm", Nodes: nodes, Name: func(n string) string { return n }}, nil
 }
 
 // BootFile returns what a node gets at its next boot.
@@ -156,3 +178,15 @@ func (c *Cluster) BootFile(_ string, n cluster.Node) xcat.Boot {
 func (c *Cluster) Packed(i cluster.Image) xcat.Packed {
 	return xcat.Packed{ID: fact.Some(id(i.Name)), At: c.now.Add(-48 * time.Hour), Size: 1_640_000_000}
 }
+
+// Settings are the files of the demo: none.
+func (c *Cluster) Settings() []string { return nil }
+
+// Missing are the commands that are not there: the demo needs none.
+func (c *Cluster) Missing() []string { return nil }
+
+// Free is the room for images.
+func (c *Cluster) Free(string) (int64, error) { return 412 << 30, nil }
+
+// Profiles has nothing wrong.
+func (c *Cluster) Profiles(context.Context) error { return nil }

@@ -163,7 +163,13 @@ func (s *Settings) Fill() {
 			twice := 2
 			step.Retry = &twice
 		}
+		if step.Fanout == 0 {
+			step.Fanout = s.Rollout.Fanout
+		}
 		s.Step[name] = step
+	}
+	if s.Scheduler.DrainFanout == 0 {
+		s.Scheduler.DrainFanout = 2 * s.Rollout.Fanout
 	}
 	if s.Scheduler.Resume == nil {
 		yes := true

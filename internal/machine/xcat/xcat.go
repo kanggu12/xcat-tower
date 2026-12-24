@@ -27,6 +27,10 @@ type XCAT struct {
 	// Zone is where the times in xCAT's database are read: it writes the local
 	// time of the management node without saying so.
 	Zone *time.Location
+	// SSHOptions come before the ones used here, and ssh takes the first it is given.
+	SSHOptions string
+	Fanout     int           // Nodes that one xdsh asks at the same time. 0 is 64.
+	Wait       time.Duration // For one node to answer. 0 is 15 seconds.
 }
 
 // Environ is the environment xCAT's commands are given, made from this

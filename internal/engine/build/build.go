@@ -116,7 +116,7 @@ func (m *Maker) Plan(ctx context.Context, recipe string) (*Plan, error) {
 	switch {
 	case from == nil:
 		return nil, reason.New(reason.Undefined, recipe)
-	case made[recipe] != nil: // Its definition is that of its recipe, with another folder.
+	case made[recipe] != nil && made[recipe].Recipe != recipe: // Its definition is that of its recipe, with another folder.
 		return nil, reason.New(reason.IsBuild, made[recipe].Recipe)
 	case from.Provmethod != "netboot":
 		return nil, reason.New(reason.NotDiskless, from.Provmethod)
@@ -158,7 +158,7 @@ func (m *Maker) Plan(ctx context.Context, recipe string) (*Plan, error) {
 func (m *Maker) need(ctx context.Context, from cluster.Image, folder string, made map[string]*image.Record) (int64, error) {
 	var last *image.Record
 	for _, r := range made {
-		if r.Recipe == from.Name && !r.Whole.IsZero() && (last == nil || r.At.After(last.At)) {
+		if r.Recipe == from.Name && r.Unpacked > 0 && (last == nil || r.At.After(last.At)) {
 			last = r
 		}
 	}

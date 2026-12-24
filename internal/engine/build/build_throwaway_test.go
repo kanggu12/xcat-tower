@@ -114,14 +114,15 @@ func (f *fake) Pack(_ context.Context, name string, _ io.Writer) error {
 
 func (f *fake) Packed(i cluster.Image) xcat.Packed {
 	file := filepath.Join(i.RootImgDir, "rootimg.cpio.gz")
-	if _, err := os.Stat(file); err != nil {
+	st, err := os.Stat(file)
+	if err != nil {
 		return xcat.Packed{ID: fact.None[string]()}
 	}
 	name := i.Name
 	if f.packed != "" {
 		name = f.packed
 	}
-	return xcat.Packed{ID: fact.Some("u-1"), Name: name, File: file, Size: 6}
+	return xcat.Packed{ID: fact.Some("u-1"), Name: name, File: file, Size: 6, At: st.ModTime()}
 }
 
 func (f *fake) Free(string) (int64, error) { return f.free, nil }

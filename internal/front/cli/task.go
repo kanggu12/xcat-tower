@@ -497,6 +497,60 @@ func (a *app) diff() *cobra.Command {
 	}
 }
 
+func (a *app) imports() *cobra.Command {
+	var dry bool
+	c := &cobra.Command{
+		Use: "import FILE", Args: cobra.ExactArgs(1),
+		Short: "Keep what is known about images that were made by other means",
+		Long: `Each line of FILE is a JSON object about one osimage:
+
+  {"image":"NAME","recipe":"NAME","parent":"NAME","date":"2026-12-24","by":"me","note":"why","script":"what was run"}
+
+Only "image" has to be there. The images themselves are not touched.
+FILE can be - for the standard input.`,
+		RunE: func(c *cobra.Command, args []string) error {
+			s, records, err := a.here(c.Context(), dry)
+			if err != nil {
+				return err
+			}
+			var from io.Reader = os.Stdin
+			if args[0] != "-" {
+				f, err := os.Open(args[0])
+				if err != nil {
+					return err
+				}
+				defer func() { _ = f.Close() }()
+				from = f
+			}
+			all, err := a.maker(s, records, nil).Import(c.Context(), from, !dry)
+			changed := false
+			for _, b := range all {
+				changed = changed || b.New && !dry
+				if b.Err != nil {
+					a.exit = exitSome
+				}
+			}
+			if changed {
+				if err := records.Note(store.Entry{At: time.Now().UTC(), By: a.by(), Host: a.host, Command: a.args}); err != nil {
+					return err
+				}
+			}
+			if a.json {
+				l := report.NewLines(a.out)
+				l.Brought(all)
+				if err == nil {
+					l.Done(name(c), a.exit, "", changed, nil)
+				}
+				return err
+			}
+			a.text().Brought(all, dry)
+			return err
+		},
+	}
+	c.Flags().BoolVar(&dry, "dry-run", false, "show what would be done, and do nothing")
+	return c
+}
+
 func (a *app) audit() *cobra.Command {
 	return &cobra.Command{
 		Use: "audit", Args: cobra.NoArgs,

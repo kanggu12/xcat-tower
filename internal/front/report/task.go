@@ -219,6 +219,26 @@ func (t Text) Diff(a, b string, d *image.Changes) {
 	}
 }
 
+// Brought tells what became of what was known about images.
+func (t Text) Brought(all []build.Brought, dry bool) {
+	fresh, had := 0, 0
+	for _, b := range all {
+		switch {
+		case b.Err != nil:
+			fmt.Fprintln(t.W, mark.OfTask(mark.Failed, t.ASCII)+" "+b.Image+"  "+words.Why(b.Err))
+		case b.New:
+			fresh++
+		default:
+			had++
+		}
+	}
+	if dry {
+		fmt.Fprintln(t.W, words.T("import.would", words.Count(fresh), words.Count(had)))
+		return
+	}
+	fmt.Fprintln(t.W, words.T("import.new", words.Count(fresh), words.Count(had)))
+}
+
 // Audit lists who did what.
 func (t Text) Audit(all []store.Entry) {
 	if len(all) == 0 {
@@ -327,6 +347,18 @@ func (l Lines) Diff(a, b string, d *image.Changes) {
 		New  string `json:"new"`
 		*image.Changes
 	}{"diff", a, b, d})
+}
+
+// Brought writes a line for each image that something was known about.
+func (l Lines) Brought(all []build.Brought) {
+	for _, b := range all {
+		_ = l.enc.Encode(struct {
+			Type  string `json:"type"`
+			Image string `json:"image"`
+			New   bool   `json:"new"`
+			Why   *why   `json:"why"`
+		}{"import", b.Image, b.New, whyOf(b.Err)})
+	}
 }
 
 // Audit writes a line for each entry.

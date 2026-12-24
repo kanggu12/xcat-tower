@@ -209,6 +209,8 @@ var texts = map[string]string{
 	"diff.packages":     "%s packages",
 	"diff.packages.one": "%s package",
 	"diff.attrs":        "The definition",
+	"import.new":        "%s taken in, %s were there before",
+	"import.would":      "%s would be taken in, %s are there already",
 	"plan.image":        "Image",
 	"plan.room":         "Room",
 	"plan.need":         "%s of the %s that are free",

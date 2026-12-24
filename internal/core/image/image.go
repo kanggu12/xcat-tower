@@ -17,7 +17,9 @@ type Record struct {
 	Format int       `json:"format"`
 	Name   string    `json:"name"` // Of the osimage.
 	Recipe string    `json:"recipe"`
-	Kind   string    `json:"kind"` // Of the task that made it.
+	From   string    `json:"from,omitempty"`   // The image that it is a changed copy of.
+	Script string    `json:"script,omitempty"` // What was run in that copy.
+	Kind   string    `json:"kind"`             // Of the task that made it.
 	Task   string    `json:"task"`
 	At     time.Time `json:"at"`
 	By     string    `json:"by"`

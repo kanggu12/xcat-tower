@@ -1,0 +1,2 @@
+# Recorded command output is compared byte by byte, so it keeps LF everywhere.
+* text=auto eol=lf

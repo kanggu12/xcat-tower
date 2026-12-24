@@ -307,6 +307,9 @@ func (m *making) scheduled(n look.Node, r *rollout.Node) error {
 	case ok:
 		jobs, _ := q.Jobs.Get()
 		r.Busy = jobs > 0
+		if q.Drain() && q.Marked() == "" {
+			r.Apart = cmp.Or(q.Words(), q.State)
+		}
 	case n.Queue.IsNone(), errors.As(n.Queue.Why(), &why) && why.Code == reason.NotListed:
 		if r.Outside = true; !m.w.Unscheduled {
 			return reason.New(reason.Unscheduled, "")

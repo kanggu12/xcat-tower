@@ -83,6 +83,8 @@ func rollRows(p *deploy.Plan) []Row {
 	var off int
 	var hand, stay, outside, silent, cut int
 	var stuck []string // Those that nothing is known for to go back to.
+	apart := 0
+	said := map[string]bool{} // Why those are out of the scheduler.
 	var size int64
 	loads := map[int64]bool{}
 	for i := range p.Nodes {
@@ -95,6 +97,10 @@ func rollRows(p *deploy.Plan) []Row {
 		}
 		if n.Outside && p.Drain && !n.Stay {
 			outside++
+		}
+		if n.Apart != "" && !n.Stay {
+			apart++
+			said[n.Apart] = true
 		}
 		if n.Cut {
 			cut++
@@ -162,6 +168,11 @@ func rollRows(p *deploy.Plan) []Row {
 		add("roll.silent", silent, words.T("roll.last"))
 	}
 	add("roll.outside", outside, words.T("roll.outside.note"))
+	if note := words.T("roll.apart.note"); len(said) == 1 {
+		add("roll.apart", apart, note+": "+slices.Collect(maps.Keys(said))[0])
+	} else {
+		add("roll.apart", apart, note)
+	}
 	add("roll.hand", hand, words.T("roll.hand.note"))
 	add("roll.stay", stay, words.T("roll.stay.note"))
 	add("roll.stuck", len(stuck), strings.Join(nodes.Fold(stuck), ","))
@@ -222,11 +233,12 @@ func (l Lines) Rollout(p *deploy.Plan, commands []deploy.Command) {
 		ByHand  bool   `json:"by_hand,omitempty"`       // Somebody has to switch it on.
 		Stay    bool   `json:"only_assigned,omitempty"` // It runs its image already.
 		Outside bool   `json:"unscheduled,omitempty"`
-		Why     *why   `json:"why"` // Why it is left as it is.
+		Apart   string `json:"kept_out,omitempty"` // Why it is out of the scheduler, and stays out.
+		Why     *why   `json:"why"`                // Why it is left as it is.
 	}
 	for i := range p.Nodes {
 		n := &p.Nodes[i]
-		_ = l.enc.Encode(node{"plan-node", n.Name, true, n.To, n.Had, n.Ran, n.Busy, n.Cut, !n.Well, n.ByHand, n.Stay, n.Outside && p.Drain, nil})
+		_ = l.enc.Encode(node{"plan-node", n.Name, true, n.To, n.Had, n.Ran, n.Busy, n.Cut, !n.Well, n.ByHand, n.Stay, n.Outside && p.Drain, n.Apart, nil})
 	}
 	for _, left := range p.Left {
 		_ = l.enc.Encode(node{Type: "plan-node", Name: left.Name, Why: whyOf(left.Why)})

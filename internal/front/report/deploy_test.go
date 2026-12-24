@@ -27,7 +27,7 @@ func same(t *testing.T, got, want string) {
 func TestAPlan(t *testing.T) {
 	p := &deploy.Plan{Kind: task.Deploy, Size: map[string]int64{"new": 1 << 30}, View: &look.View{Nodes: []look.Node{{Node: cluster.Node{Name: "n0"}, Power: fact.Some(false)}}, Images: map[string]look.Image{"old": {Image: cluster.Image{Name: "old"}}}},
 		Plan: &rollout.Plan{Assign: true, Drain: true, Boot: true, Canary: 1, Fanout: 25, StopAfter: 2, DrainWait: 24 * time.Hour, Nodes: []rollout.Node{
-			{Name: "n0", To: "new", Ran: "old", Had: "old"}, {Name: "n1", To: "new", Ran: "old", Had: "old", Well: true, Busy: true}, {Name: "n2", To: "new", Ran: "old", Had: "old", Well: true},
+			{Name: "n0", To: "new", Ran: "old", Had: "old"}, {Name: "n1", To: "new", Ran: "old", Had: "old", Well: true, Busy: true}, {Name: "n2", To: "new", Ran: "old", Had: "old", Well: true, Apart: "broken fan"},
 			{Name: "n3", To: "new", Had: "gone"}, {Name: "n4", To: "new", Ran: "new", Had: "old", Well: true, Stay: true},
 			{Name: "n5", To: "new", Ran: "old", Well: true, ByHand: true, Outside: true},
 		}},
@@ -47,6 +47,7 @@ deploy  new
   With jobs      1       those are waited for, up to 24 h
   Silent         1       they go last
   Not in Slurm   1       nobody knows whether they have jobs
+  Kept out       1       they stay out of Slurm: broken fan
   By hand        1       only assigned. They start it when somebody switches them on
   On it already  1       only assigned, and not restarted
   No way back    2       n3,n4

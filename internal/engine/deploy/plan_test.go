@@ -244,6 +244,26 @@ func TestWhoIsSwitched(t *testing.T) {
 	}
 }
 
+// Who restarts nodes has to see that some of them get no jobs afterwards either.
+func TestWhoIsKeptOut(t *testing.T) {
+	s := newScene()
+	for name, why := range map[string]string{"n1": "bad fan [ann@now]", "n2": "xcat-tower t3: power off [root@now]", "n3": ""} {
+		s.add(name, "old", "old", func(n *look.Node) {
+			n.Queue = fact.Some(queue.Node{State: "IDLE+DRAIN", Reason: why, Jobs: fact.Some(0)})
+		})
+	}
+	s.add("n4", "old", "old", nil)
+	p, _, err := s.make(t, want(task.Reboot, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range p.Nodes {
+		if want := map[string]string{"n1": "bad fan", "n3": "IDLE+DRAIN"}[n.Name]; n.Apart != want {
+			t.Errorf("%s: got %q", n.Name, n.Apart)
+		}
+	}
+}
+
 func TestWhoIsRecovered(t *testing.T) {
 	s := newScene()
 	in := func(state, why string) func(n *look.Node) {

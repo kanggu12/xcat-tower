@@ -87,6 +87,7 @@ type Node struct {
 	Stay      bool   `json:"stay,omitempty"`       // It runs its image already. It is only assigned that.
 	Disk      bool   `json:"disk,omitempty"`       // It starts from its disk, and has to again.
 	Outside   bool   `json:"outside,omitempty"`    // The scheduler does not have it.
+	Apart     string `json:"apart,omitempty"`      // Why somebody else has it out of the scheduler. It stays out.
 	Leave     bool   `json:"leave,omitempty"`      // There is something to do before it goes down.
 	LeaveMust bool   `json:"leave_must,omitempty"` // It stays up when that fails.
 	InNode    bool   `json:"in_node,omitempty"`    // It can be restarted from within when its BMC is silent.

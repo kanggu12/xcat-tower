@@ -40,6 +40,9 @@ func (g *ground) Range(_ context.Context, r string) ([]string, error) {
 }
 func (g *ground) Members(context.Context) (map[string]string, error) { return g.members, nil }
 func (g *ground) Packed(i cluster.Image) xcat.Packed {
+	if i.Name == "bare" {
+		return xcat.Packed{ID: fact.None[string]()}
+	}
 	return xcat.Packed{ID: fact.Some("id-" + i.Name), Size: 1 << 30}
 }
 func (g *ground) Copies(_ string, i cluster.Image, _ time.Time) error { return g.stale[i.Name] }
@@ -193,7 +196,9 @@ func TestImagesThatCannotBeUsed(t *testing.T) {
 	s.made["arm"] = &image.Record{Rejected: "no driver"}
 	s.v.Images["half"] = look.Image{Image: cluster.Image{Name: "half", Provmethod: "netboot"}}
 	s.made["half"] = &image.Record{}
-	for name, want1 := range map[string]string{"none": "undefined: none", "disk": "not-loaded: install", "old": "being-deleted: old", "arm": "rejected: no driver", "half": "unfinished: half"} {
+	s.v.Images["bare"] = look.Image{Image: cluster.Image{Name: "bare", Provmethod: "netboot", RootImgDir: "/install/bare"}}
+	for name, want1 := range map[string]string{"none": "undefined: none", "disk": "not-loaded: install", "old": "being-deleted: old", "arm": "rejected: no driver", "half": "unfinished: half",
+		"bare": "not-packed: bare"} {
 		if _, _, err := s.make(t, want(task.Deploy, name)); err == nil || err.Error() != want1 {
 			t.Errorf("%s: got %v", name, err)
 		}

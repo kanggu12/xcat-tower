@@ -13,8 +13,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -31,6 +33,10 @@ type Cmd struct {
 	Stdin   string
 	Env     []string      // The whole environment, or nil for this program's own.
 	Timeout time.Duration // Has to be set.
+	Also    io.Writer     // Is given everything the program writes, as it comes. May be nil.
+	// Mounts gives it mounts of its own: what it mounts is seen by nobody else, and gone
+	// when it ends, however it ends. It takes root.
+	Mounts bool
 }
 
 // Result is what a program that ended by itself with 0 has written.
@@ -118,9 +124,17 @@ func (Local) Run(ctx context.Context, c Cmd) (Result, error) {
 	p.Env = c.Env
 	p.Stdin = strings.NewReader(c.Stdin)
 	p.Stdout, p.Stderr = &out, &errOut
+	if c.Also != nil {
+		// Both outputs come from goroutines of their own.
+		also := &shared{w: c.Also}
+		p.Stdout, p.Stderr = io.MultiWriter(&out, also), io.MultiWriter(&errOut, also)
+	}
 	// A group of its own: a stopped xdsh must not leave its ssh processes, and
 	// Ctrl-C in this terminal must not reach a nodeset that is half done.
 	p.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if c.Mounts {
+		p.SysProcAttr.Unshareflags = syscall.CLONE_NEWNS // Go keeps what is mounted there from getting out.
+	}
 	p.Cancel = func() error { return signalGroup(p.Process.Pid, syscall.SIGTERM) }
 	p.WaitDelay = grace
 
@@ -158,6 +172,20 @@ func (Local) Run(ctx context.Context, c Cmd) (Result, error) {
 		}
 	}
 	return r, f
+}
+
+// shared lets two goroutines write to one place. What goes wrong there is not the
+// program's fault, and must not stop it: a full disk would end genimage half way.
+type shared struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *shared) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _ = s.w.Write(p)
+	return len(p), nil
 }
 
 // signalGroup sends sig to the process group that was made for a program. The

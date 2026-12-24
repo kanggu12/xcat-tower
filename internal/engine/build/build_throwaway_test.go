@@ -105,6 +105,13 @@ func (f *fake) Generate(ctx context.Context, name, folder string, env map[string
 	return err
 }
 
+func (f *fake) Initrd(_ context.Context, name, folder, kernel string, _ map[string]string, _ io.Writer) error {
+	if err := f.at("initrd " + kernel); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(folder, "kernel"), []byte("kernel "+kernel), 0o644)
+}
+
 func (f *fake) Pack(_ context.Context, name string, _ io.Writer) error {
 	if err := f.at("packimage"); err != nil {
 		return err
@@ -168,7 +175,7 @@ func (m *Maker) make(t *testing.T, ctx context.Context, recipe string) (*image.R
 	if err := m.Store.Reserve(r); err != nil {
 		t.Fatal(err)
 	}
-	return r, m.work(t, ctx, r, m.Steps(r))
+	return r, m.work(t, ctx, r, m.Steps(r, Order{Steps: p.Steps}))
 }
 
 func (m *Maker) work(t *testing.T, ctx context.Context, r *image.Record, steps []work.Step) *store.Task {
@@ -364,12 +371,12 @@ func TestTheSiteHasTheLastWord(t *testing.T) {
 	// It is asked again, and nothing is built for that.
 	bad["drivers"], f.did = false, nil
 	r = m.kept(t, r.Name)
-	if k := m.work(t, t.Context(), r, m.Recheck(r)); k.Result != task.OK || !m.kept(t, r.Name).Fit() || strings.Join(f.did, ", ") != "drivers "+r.Name {
+	if k := m.work(t, t.Context(), r, m.Steps(r, Order{Steps: m.Again()})); k.Result != task.OK || !m.kept(t, r.Name).Fit() || strings.Join(f.did, ", ") != "drivers "+r.Name {
 		t.Errorf("got %s, did %q", k.Result, f.did)
 	}
 	// And it can be good no more.
 	bad["drivers"] = true
-	if m.work(t, t.Context(), r, m.Recheck(r)); m.kept(t, r.Name).Fit() {
+	if m.work(t, t.Context(), r, m.Steps(r, Order{Steps: m.Again()})); m.kept(t, r.Name).Fit() {
 		t.Error("it is still fit")
 	}
 }

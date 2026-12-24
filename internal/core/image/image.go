@@ -31,6 +31,8 @@ type Record struct {
 	Dev    uint64 `json:"dev,omitempty"`
 	Ino    uint64 `json:"ino,omitempty"`
 
+	Copied time.Time `json:"copied,omitzero"` // What it is a copy of is in its folder, to be changed.
+
 	// The rest is there once the image is whole.
 	Whole    time.Time         `json:"whole,omitzero"`
 	ID       string            `json:"id,omitempty"` // IMAGEUUID.

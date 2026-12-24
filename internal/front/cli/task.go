@@ -76,6 +76,61 @@ func (a *app) by() string {
 	return "root"
 }
 
+// order is the file of a task with what its process has to do, and script the one with
+// what is run in an image.
+const (
+	orderFile  = "order.json"
+	scriptFile = "script"
+)
+
+// request is somebody's wish for an image.
+type request struct {
+	c       *cobra.Command
+	s       *site.Site
+	records *store.Store
+	m       *build.Maker
+	plan    task.Plan
+	order   build.Order
+	script  []byte // nil: there is none.
+	detach  bool
+}
+
+// request opens what every command needs that makes images.
+func (a *app) request(c *cobra.Command, kind, note string, read bool) (*request, error) {
+	s, records, err := a.here(c.Context(), read)
+	if err != nil {
+		return nil, err
+	}
+	return &request{c: c, s: s, records: records, m: a.maker(s, records, nil),
+		plan: task.Plan{Kind: kind, By: a.by(), Host: a.host, At: time.Now().UTC(), Program: version.String(), Note: note, Command: a.args}}, nil
+}
+
+// reserve makes a name sure for the image of a plan. Somebody else can have asked for the
+// same one since, and then there is another plan.
+func (q *request) reserve(plan func() (*build.Plan, error)) (*image.Record, error) {
+	for {
+		p, err := plan()
+		if err != nil {
+			return nil, err
+		}
+		r := &p.Image
+		r.At, r.By, r.Note = q.plan.At, q.plan.By, q.plan.Note
+		q.order.Steps = p.Steps
+		if err := q.records.Reserve(r); !errors.Is(err, fs.ErrExist) {
+			return r, err
+		}
+	}
+}
+
+// known returns the record of an image that was made here.
+func (q *request) known(name string) (*image.Record, error) {
+	r, err := q.records.Image(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, reason.New(reason.NotOurs, name)
+	}
+	return r, err
+}
+
 func (a *app) build() *cobra.Command {
 	var note, check string
 	var detach, dry bool
@@ -87,49 +142,31 @@ func (a *app) build() *cobra.Command {
 				a.began = false
 				return errors.New(words.T("build.what"))
 			}
-			s, records, err := a.here(c.Context(), dry)
+			q, err := a.request(c, task.Build, note, dry)
 			if err != nil {
 				return err
 			}
-			m := a.maker(s, records, nil)
-			p := task.Plan{Kind: task.Build, By: a.by(), Host: a.host, At: time.Now().UTC(), Program: version.String(), Note: note, Command: a.args}
+			q.detach = detach
 			if check != "" {
-				r, err := records.Image(check)
-				if errors.Is(err, fs.ErrNotExist) {
-					return reason.New(reason.NotOurs, check)
-				}
+				r, err := q.known(check)
 				if err != nil {
 					return err
 				}
 				if r.Whole.IsZero() {
 					return reason.New(reason.NotPacked, check)
 				}
-				p.From, p.Images = r.Recipe, []string{r.Name}
-				return a.start(c, s, records, p, nil, detach)
+				q.order.Steps = q.m.Again()
+				return a.start(q, r)
 			}
-			plan, err := m.Plan(c.Context(), args[0])
-			if err != nil {
-				return err
-			}
+			plan := func() (*build.Plan, error) { return q.m.Plan(c.Context(), args[0]) }
 			if dry {
-				a.plan(c, s.Files.Settings, plan)
-				return nil
+				return a.plan(q, plan)
 			}
-			r := &plan.Image
-			r.At, r.By, r.Note = p.At, p.By, note
-			// Somebody else can have asked for the same name since.
-			for err = records.Reserve(r); errors.Is(err, fs.ErrExist); err = records.Reserve(r) {
-				if plan, err = m.Plan(c.Context(), args[0]); err != nil {
-					return err
-				}
-				plan.Image.At, plan.Image.By, plan.Image.Note = r.At, r.By, r.Note
-				r = &plan.Image
-			}
+			r, err := q.reserve(plan)
 			if err != nil {
 				return err
 			}
-			p.From, p.Images = r.Recipe, []string{r.Name}
-			return a.start(c, s, records, p, r, detach)
+			return a.start(q, r)
 		},
 	}
 	c.Flags().StringVar(&note, "note", "", "a line about it that is kept with the image")
@@ -139,29 +176,34 @@ func (a *app) build() *cobra.Command {
 	return c
 }
 
-// plan shows what a build would do.
-func (a *app) plan(c *cobra.Command, s *settings.Settings, p *build.Plan) {
+// plan shows what would be done.
+func (a *app) plan(q *request, make func() (*build.Plan, error)) error {
+	p, err := make()
+	if err != nil {
+		return err
+	}
 	var commands []string
-	for _, step := range p.Steps {
-		line := func(args []string) {
-			if len(args) > 0 {
-				commands = append(commands, strings.ReplaceAll(strings.Join(args, " "), "{image}", p.Image.Name))
-			}
+	s, i := q.s.Files.Settings, p.Image
+	line := func(args ...string) {
+		if len(args) > 0 {
+			commands = append(commands, strings.ReplaceAll(strings.Join(args, " "), "{image}", i.Name))
 		}
+	}
+	for _, step := range p.Steps {
 		switch step {
 		case build.Define:
-			line([]string{"mkdir", p.Image.Folder})
-			line(append([]string{"mkdef"}, xcat.DefineArgs(p.Image.Name, p.Image.Recipe, p.Image.Folder)...))
+			line("mkdir", i.Folder)
+			line(append([]string{"mkdef"}, xcat.DefineArgs(i.Name, cmp.Or(i.From, i.Recipe), i.Folder)...)...)
 		case build.Before:
-			line(s.Build.Before)
+			line(s.Build.Before...)
 		case build.After:
-			line(s.Build.After)
+			line(s.Build.After...)
 		case build.Generate, build.Pack:
-			line([]string{step, p.Image.Name})
+			line(step, i.Name)
 		case build.Hooks:
 			for _, h := range s.Hook {
 				if h.On == build.Hooks {
-					line(h.Run)
+					line(h.Run...)
 				}
 			}
 		}
@@ -169,40 +211,51 @@ func (a *app) plan(c *cobra.Command, s *settings.Settings, p *build.Plan) {
 	if a.json {
 		l := report.NewLines(a.out)
 		l.Plan(p, commands)
-		l.Done(name(c), a.exit, "", false, nil)
-		return
+		l.Done(name(q.c), a.exit, "", false, nil)
+		return nil
 	}
 	a.text().Plan(p, commands)
+	return nil
 }
 
 // start writes a task down, has a process of its own work at it, and follows it.
-// r is the image that it makes, or nil when it makes none.
-func (a *app) start(c *cobra.Command, s *site.Site, records *store.Store, p task.Plan, r *image.Record, detach bool) error {
-	text, err := json.Marshal(s.Files.Settings)
+func (a *app) start(q *request, r *image.Record) error {
+	// Its process asks again. But this one can still say no without a task.
+	lock, err := q.records.Alone(r.Name)
+	if errors.Is(err, store.ErrHeld) {
+		return reason.New(reason.Busy, r.Name)
+	}
 	if err != nil {
 		return err
 	}
-	p, err = work.Start(records, p, map[string][]byte{settingsFile: text}, os.Environ(), func(p task.Plan) error {
-		if r != nil {
-			r.Task = p.ID
-			if err := records.SaveImage(r); err != nil {
-				return err
-			}
+	lock.Release()
+	files := map[string][]byte{}
+	for name, v := range map[string]any{settingsFile: q.s.Files.Settings, orderFile: q.order} {
+		text, err := json.Marshal(v)
+		if err != nil {
+			return err
 		}
-		return records.Note(store.Entry{At: p.At, By: p.By, Host: p.Host, Command: p.Command, Task: p.ID, Images: p.Images})
+		files[name] = text
+	}
+	if q.script != nil {
+		files[scriptFile] = q.script
+	}
+	q.plan.From, q.plan.Images = cmp.Or(r.From, r.Recipe), []string{r.Name}
+	p, err := work.Start(q.records, q.plan, files, os.Environ(), func(p task.Plan) error {
+		return q.records.Note(store.Entry{At: p.At, By: p.By, Host: p.Host, Command: p.Command, Task: p.ID, Images: p.Images})
 	})
 	if err != nil {
 		return err
 	}
-	if detach {
+	if q.detach {
 		if a.json {
-			report.NewLines(a.out).Done(name(c), a.exit, p.ID, true, nil)
+			report.NewLines(a.out).Done(name(q.c), a.exit, p.ID, true, nil)
 			return nil
 		}
 		a.text().Task(p)
 		return nil
 	}
-	return a.follow(c, records, p.ID, false)
+	return a.follow(q.c, q.records, p.ID, false)
 }
 
 // follow shows a task until it has ended. The exit status is that of the task.
@@ -613,18 +666,48 @@ func (a *app) do(ctx context.Context, s *site.Site, records *store.Store, r *sto
 	if err != nil {
 		return err
 	}
-	m := a.maker(s, records, a.out)
-	made, err := records.Image(k.Images[0])
+	var order build.Order
+	text, err := records.File(id, orderFile)
 	if err != nil {
 		return err
 	}
-	steps := m.Steps(made)
-	if made.Task != id { // Another task has made it, and this one only looks at it again.
-		steps = m.Recheck(made)
+	if err := json.Unmarshal(text, &order); err != nil {
+		return err
+	}
+	if at := records.Path(id, scriptFile); exists(at) {
+		order.Script = at
+	}
+	m := a.maker(s, records, a.out)
+	name := k.Images[0]
+	var steps []work.Step
+	lock, err := records.Alone(name)
+	switch {
+	case errors.Is(err, store.ErrHeld):
+		steps = []work.Step{{Name: order.Steps[0], Do: func(context.Context, func(string) error) error { return reason.New(reason.Busy, name) }}}
+	case err != nil:
+		return err
+	default:
+		defer lock.Release()
+		made, err := records.Image(name) // Nobody else writes it from here on.
+		if err != nil {
+			return err
+		}
+		if made.Whole.IsZero() { // It is this task that makes it.
+			made.Task = id
+			if err := records.SaveImage(made); err != nil {
+				return err
+			}
+		}
+		steps = m.Steps(made, order)
 	}
 	err = errors.Join(work.Run(ctx, r, steps), m.Close())
 	if k, bad := records.Task(id); bad == nil {
 		err = errors.Join(err, records.Note(store.Entry{At: time.Now().UTC(), By: k.By, Host: a.host, Task: id, Images: k.Images, Result: k.Result}))
 	}
 	return err
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
 }

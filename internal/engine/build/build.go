@@ -10,11 +10,13 @@
 package build
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -30,14 +32,19 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/engine/hook"
 	"github.com/kanggu12/xcat-tower/internal/engine/work"
 	"github.com/kanggu12/xcat-tower/internal/machine/disk"
+	"github.com/kanggu12/xcat-tower/internal/machine/inside"
 	"github.com/kanggu12/xcat-tower/internal/machine/run"
 	"github.com/kanggu12/xcat-tower/internal/machine/store"
 	"github.com/kanggu12/xcat-tower/internal/machine/xcat"
 )
 
-// The steps, in their order. Before and After are left out where a site has none.
+// The steps. A build has Generate, and a copy has CopyStep, Edit and Initrd in its place.
+// Before and After are left out where a site has none.
 const (
 	Define   = "define"     // The folder and the osimage.
+	CopyStep = "copy"       // What is in the image that it is a copy of.
+	Edit     = "edit"       // What somebody wants to have changed in it.
+	Initrd   = "initrd"     // Where the changes call for another one.
 	Before   = "before"     // The command of the site.
 	Generate = "genimage"   //
 	After    = "after"      // The command of the site.
@@ -53,6 +60,7 @@ type Machine interface {
 	Definition(ctx context.Context, name string) (map[string]string, error)
 	Define(ctx context.Context, name, from, folder string) error
 	Generate(ctx context.Context, name, folder string, env map[string]string, out io.Writer) error
+	Initrd(ctx context.Context, name, folder, kernel string, env map[string]string, out io.Writer) error
 	Pack(ctx context.Context, name string, out io.Writer) error
 	Packed(i cluster.Image) xcat.Packed
 	Free(dir string) (int64, error)
@@ -69,7 +77,7 @@ type Maker struct {
 	Out      io.Writer // Gets everything that the programs say.
 	Now      func() time.Time
 
-	around *store.Around // While what the site opens for it is needed.
+	opened *store.Around // While what the site opens for it is needed.
 }
 
 // Plan is what a build will be. Nothing has been changed by making one.
@@ -93,48 +101,77 @@ func machine() string {
 
 // Plan finds out whether a build of a recipe can begin, and what it will be called.
 func (m *Maker) Plan(ctx context.Context, recipe string) (*Plan, error) {
+	a, err := m.around(ctx, recipe)
+	if err != nil {
+		return nil, err
+	}
+	// The definition of a build is that of its recipe, with another folder.
+	if r := a.made[recipe]; r != nil && r.Recipe != recipe {
+		return nil, reason.New(reason.IsBuild, r.Recipe)
+	}
+	need, err := m.need(ctx, a.from, xcat.ImageDir(a.from, a.site), a.made)
+	if err != nil {
+		return nil, err
+	}
+	p, err := m.plan(a, image.Record{Recipe: recipe, Kind: task.Build}, need)
+	if err != nil {
+		return nil, err
+	}
+	p.Steps = m.brackets(Generate)
+	p.Steps = append([]string{Define}, append(p.Steps, m.finish(task.Build)...)...)
+	return p, nil
+}
+
+// all is what a plan is made from.
+type all struct {
+	from  cluster.Image // What the new image will come from.
+	names map[string]bool
+	site  map[string]string
+	made  map[string]*image.Record
+}
+
+// around reads what is there, and makes sure that an image can be made from another one.
+func (m *Maker) around(ctx context.Context, from string) (*all, error) {
+	a := &all{names: map[string]bool{}}
 	images, err := m.Machine.Images(ctx)
 	if err != nil {
 		return nil, err
 	}
-	site, err := m.Machine.Site(ctx)
-	if err != nil {
+	if a.site, err = m.Machine.Site(ctx); err != nil {
 		return nil, err
 	}
-	made, err := m.Store.Images()
-	if err != nil {
+	if a.made, err = m.Store.Images(); err != nil {
 		return nil, err
 	}
-	names := map[string]bool{}
-	var from *cluster.Image
 	for _, i := range images {
-		names[i.Name] = true
-		if i.Name == recipe {
-			from = &i
+		a.names[i.Name] = true
+		if i.Name == from {
+			a.from = i
 		}
 	}
 	switch {
-	case from == nil:
-		return nil, reason.New(reason.Undefined, recipe)
-	case made[recipe] != nil && made[recipe].Recipe != recipe: // Its definition is that of its recipe, with another folder.
-		return nil, reason.New(reason.IsBuild, made[recipe].Recipe)
-	case from.Provmethod != "netboot":
-		return nil, reason.New(reason.NotDiskless, from.Provmethod)
-	case from.Arch != machine():
-		return nil, reason.New(reason.OtherArch, from.Arch)
+	case a.from.Name == "":
+		return nil, reason.New(reason.Undefined, from)
+	case a.from.Provmethod != "netboot":
+		return nil, reason.New(reason.NotDiskless, a.from.Provmethod)
+	case a.from.Arch != machine():
+		return nil, reason.New(reason.OtherArch, a.from.Arch)
 	}
-	// Beside the folder of the recipe: on the same disk, and where xCAT has images.
-	beside := filepath.Dir(xcat.ImageDir(*from, site))
-	name := image.Name(recipe, m.Settings.Build.Name, m.Now(), func(n string) bool {
+	return a, nil
+}
+
+// plan finds a name and a folder for a new image, and the room.
+func (m *Maker) plan(a *all, r image.Record, need int64) (*Plan, error) {
+	// Beside the folder of what it comes from: on the same disk, and where xCAT has images.
+	beside := filepath.Dir(xcat.ImageDir(a.from, a.site))
+	r.Name = image.Name(r.Recipe, m.Settings.Build.Name, m.Now(), func(n string) bool {
 		_, err := os.Lstat(filepath.Join(beside, n))
-		return names[n] || made[n] != nil || !errors.Is(err, fs.ErrNotExist)
+		return a.names[n] || a.made[n] != nil || !errors.Is(err, fs.ErrNotExist)
 	})
-	p := &Plan{Image: image.Record{Name: name, Recipe: recipe, Kind: task.Build, Folder: filepath.Join(beside, name)}}
-	if !image.Plain(name) || !image.Plain(p.Image.Folder) || !filepath.IsAbs(p.Image.Folder) {
-		return nil, reason.New(reason.NotPlain, p.Image.Folder)
-	}
-	if p.Need, err = m.need(ctx, *from, xcat.ImageDir(*from, site), made); err != nil {
-		return nil, err
+	r.Folder = filepath.Join(beside, r.Name)
+	p := &Plan{Image: r, Need: need}
+	if !image.Plain(r.Name) || !image.Plain(r.Folder) || !filepath.IsAbs(r.Folder) {
+		return nil, reason.New(reason.NotPlain, r.Folder)
 	}
 	at := beside
 	for { // The first folder on the way that is there tells which disk it will be on.
@@ -143,13 +180,13 @@ func (m *Maker) Plan(ctx context.Context, recipe string) (*Plan, error) {
 		}
 		at = filepath.Dir(at)
 	}
+	var err error
 	if p.Free, err = m.Machine.Free(at); err != nil {
 		return nil, err
 	}
 	if p.Need > p.Free {
 		return nil, reason.New(reason.NoRoom, fmt.Sprintf("%d/%d", p.Need, p.Free))
 	}
-	p.Steps = m.steps()
 	return p, nil
 }
 
@@ -172,43 +209,55 @@ func (m *Maker) need(ctx context.Context, from cluster.Image, folder string, mad
 	return size / 10 * 11, err
 }
 
-// steps are the names of what is done.
-func (m *Maker) steps() []string {
-	all := []string{Define, Generate, Pack, Check}
-	if len(m.Settings.Build.Before) > 0 {
-		all = []string{Define, Before, Generate, After, Pack, Check}
+// brackets puts the commands of the site around a step that may need what they open.
+func (m *Maker) brackets(step string) []string {
+	if len(m.Settings.Build.Before) == 0 {
+		return []string{step}
 	}
-	if len(hook.Set(m.Settings.Hook, hook.BuildDone, task.Build)) > 0 {
+	return []string{Before, step, After}
+}
+
+// finish is what every image goes through at the end.
+func (m *Maker) finish(kind string) []string {
+	all := []string{Pack, Check}
+	if len(hook.Set(m.Settings.Hook, hook.BuildDone, kind)) > 0 {
 		all = append(all, Hooks)
 	}
 	return all
 }
 
-// Steps returns the work on the image that a record was reserved for.
-func (m *Maker) Steps(r *image.Record) []work.Step {
+// Order is what the process of a task has to do, beside what the record of its image says.
+type Order struct {
+	Steps   []string      `json:"steps"`
+	Copy    []inside.Copy `json:"copy,omitempty"`    // Files that are put into the image.
+	Install []string      `json:"install,omitempty"` // Packages, after that.
+	Initrd  bool          `json:"initrd,omitempty"`  // Make it anew, whether anything calls for it or not.
+	Script  string        `json:"-"`                 // The file with what is run in the image last, or "".
+}
+
+// Steps returns the work on an image.
+func (m *Maker) Steps(r *image.Record, o Order) []work.Step {
 	do := map[string]func(context.Context, func(string) error) error{
 		Define:   func(ctx context.Context, _ func(string) error) error { return m.define(ctx, r) },
-		Before:   func(ctx context.Context, _ func(string) error) error { return m.enter(ctx, r) },
+		CopyStep: func(ctx context.Context, _ func(string) error) error { return m.copy(ctx, r) },
+		Before:   func(ctx context.Context, _ func(string) error) error { return m.Open(ctx, r.Name) },
+		Edit:     func(ctx context.Context, _ func(string) error) error { return m.edit(ctx, r, o) },
 		Generate: func(ctx context.Context, say func(string) error) error { return m.generate(ctx, r, say) },
-		After:    func(context.Context, func(string) error) error { return m.around.Leave() },
+		After:    func(context.Context, func(string) error) error { return m.Close() },
+		Initrd:   func(ctx context.Context, say func(string) error) error { return m.initrd(ctx, r, o.Initrd, say) },
 		Pack:     func(ctx context.Context, _ func(string) error) error { return m.pack(ctx, r) },
 		Check:    func(ctx context.Context, _ func(string) error) error { return m.check(ctx, r) },
 		Hooks:    func(ctx context.Context, say func(string) error) error { return m.hooks(ctx, r, say) },
 	}
 	var all []work.Step
-	for _, name := range m.steps() {
+	for _, name := range o.Steps {
 		all = append(all, work.Step{Name: name, Do: do[name]})
 	}
 	return all
 }
 
-// Recheck returns the work of asking the hooks of the site about a whole image again.
-func (m *Maker) Recheck(r *image.Record) []work.Step {
-	return []work.Step{{Name: Hooks, Do: func(ctx context.Context, say func(string) error) error { return m.hooks(ctx, r, say) }}}
-}
-
-// Close closes what the site has opened, when the work ended before its turn came.
-func (m *Maker) Close() error { return m.around.Leave() }
+// Close closes what the site has opened. It can be called again.
+func (m *Maker) Close() error { return m.opened.Leave() }
 
 func (m *Maker) define(ctx context.Context, r *image.Record) error {
 	var err error
@@ -220,7 +269,7 @@ func (m *Maker) define(ctx context.Context, r *image.Record) error {
 	if err := m.Store.SaveImage(r); err != nil {
 		return err
 	}
-	if err := m.Machine.Define(ctx, r.Name, r.Recipe, r.Folder); err != nil {
+	if err := m.Machine.Define(ctx, r.Name, cmp.Or(r.From, r.Recipe), r.Folder); err != nil {
 		return err
 	}
 	if r.Attrs, err = m.Machine.Definition(ctx, r.Name); err != nil {
@@ -230,25 +279,35 @@ func (m *Maker) define(ctx context.Context, r *image.Record) error {
 	return m.Store.SaveImage(r)
 }
 
-func (m *Maker) enter(ctx context.Context, r *image.Record) error {
+// variables are the environment that the settings give to what makes an image.
+func (m *Maker) variables() []string {
+	var all []string
+	for _, k := range slices.Sorted(maps.Keys(m.Settings.Build.Env)) {
+		all = append(all, k+"="+m.Settings.Build.Env[k])
+	}
+	return all
+}
+
+// Open opens what the site has set for it, such as a way to the packages.
+func (m *Maker) Open(ctx context.Context, name string) error {
+	if len(m.Settings.Build.Before) == 0 {
+		return nil
+	}
 	// What closes it has to run also after somebody has aborted the task.
 	call := func(ctx context.Context, args []string) error {
 		if len(args) == 0 {
 			return nil
 		}
-		env := slices.Clone(m.Env)
-		for k, v := range m.Settings.Build.Env {
-			env = append(env, k+"="+v)
-		}
+		env := append(slices.Clone(m.Env), m.variables()...)
 		put := make([]string, len(args))
 		for i, a := range args {
-			put[i] = strings.ReplaceAll(a, "{image}", r.Name)
+			put[i] = strings.ReplaceAll(a, "{image}", name)
 		}
 		_, err := m.Run.Run(ctx, run.Cmd{Args: put, Env: env, Timeout: 10 * time.Minute, Also: m.Out})
 		return err
 	}
 	var err error
-	m.around, err = m.Store.Enter(
+	m.opened, err = m.Store.Enter(
 		func() error { return call(ctx, m.Settings.Build.Before) },
 		func() error { return call(context.WithoutCancel(ctx), m.Settings.Build.After) })
 	return err
@@ -261,6 +320,11 @@ func (m *Maker) generate(ctx context.Context, r *image.Record, say func(string) 
 	if err := m.Machine.Generate(ctx, r.Name, r.Folder, m.Settings.Build.Env, m.Out); err != nil {
 		return err
 	}
+	return m.look(ctx, r, say)
+}
+
+// look finds out what is in an image that is to be packed.
+func (m *Maker) look(ctx context.Context, r *image.Record, say func(string) error) error {
 	for _, name := range made {
 		if info, err := os.Stat(filepath.Join(r.Folder, name)); err != nil || info.Size() == 0 {
 			return reason.New(reason.Incomplete, name)

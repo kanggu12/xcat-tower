@@ -33,6 +33,7 @@ const (
 	exitUsage   = 2 // The command line is wrong.
 	exitRefused = 3 // It is not safe, or cannot be done here.
 	exitUnknown = 4 // Something that has to be known could not be read.
+	exitHeld    = 5 // Another process has what it needs.
 	exitGoing   = 6 // It has begun, and goes on.
 )
 
@@ -131,7 +132,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 // refusals are the reasons for which nothing is done, and trying again does not help.
 var refusals = map[string]bool{
 	reason.IsBuild: true, reason.NotDiskless: true, reason.OtherArch: true, reason.NotPlain: true, reason.NoRoom: true,
-	reason.Demo: true, reason.NotRoot: true, reason.NotOurs: true, reason.NotAtWork: true, reason.NewerRecords: true,
+	reason.Demo: true, reason.NotRoot: true, reason.NotOurs: true, reason.Finished: true, reason.NotCopied: true, reason.NotPacked: true, reason.NotAtWork: true, reason.NewerRecords: true,
 }
 
 func (a *app) command(ctx context.Context, args []string) int {
@@ -152,6 +153,9 @@ func (a *app) command(ctx context.Context, args []string) int {
 		var r *reason.Reason
 		if errors.As(err, &r) && refusals[r.Code] {
 			exit = exitRefused
+		}
+		if r != nil && r.Code == reason.Busy {
+			exit = exitHeld
 		}
 	}
 	if a.json {

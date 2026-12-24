@@ -70,7 +70,7 @@ func (x *XCAT) call(ctx context.Context, limit time.Duration, name string, args 
 	return r.Stdout, err
 }
 
-var nodeAttrs = []string{"arch", "groups", "mgt", "netboot", "nodetype", "provmethod", "servicenode", "status", "statustime", "xcatmaster"}
+var nodeAttrs = []string{"arch", "groups", "mgt", "netboot", "nodetype", "provmethod", "servicenode", "status", "statustime", "tftpdir", "xcatmaster"}
 
 // Nodes returns every node, in the order of xCAT.
 func (x *XCAT) Nodes(ctx context.Context) ([]cluster.Node, error) {
@@ -102,11 +102,7 @@ func (x *XCAT) Nodes(ctx context.Context) ([]cluster.Node, error) {
 		if len(o.attrs) != len(nodeAttrs) {
 			return nil, fmt.Errorf("lsdef: the answer about %s is not complete", o.name)
 		}
-		n, err := x.node(o)
-		if err != nil {
-			return nil, err
-		}
-		nodes, defined = append(nodes, n), append(defined, o.name)
+		nodes, defined = append(nodes, x.node(o)), append(defined, o.name)
 	}
 	slices.Sort(defined)
 	slices.Sort(list.all)
@@ -116,23 +112,21 @@ func (x *XCAT) Nodes(ctx context.Context) ([]cluster.Node, error) {
 	return nodes, nil
 }
 
-func (x *XCAT) node(o object) (cluster.Node, error) {
+func (x *XCAT) node(o object) cluster.Node {
 	n := cluster.Node{
 		Name: o.name, Groups: list(o.attrs["groups"]), Arch: o.attrs["arch"], Mgt: o.attrs["mgt"],
 		Netboot: o.attrs["netboot"], Assigned: o.attrs["provmethod"], Status: o.attrs["status"],
-		ServiceNode: o.attrs["servicenode"], NodeType: o.attrs["nodetype"],
+		ServiceNode: o.attrs["servicenode"], NodeType: o.attrs["nodetype"], TFTPDir: o.attrs["tftpdir"],
 	}
 	if n.ServiceNode == "" {
 		n.ServiceNode = o.attrs["xcatmaster"]
 	}
-	if at := o.attrs["statustime"]; at != "" {
-		t, err := time.ParseInLocation("01-02-2006 15:04:05", at, x.zone())
-		if err != nil {
-			return n, fmt.Errorf("lsdef: %s has the status time %q", o.name, at)
-		}
+	// Anybody can write another form into this field. The node then has no such time,
+	// and nothing about the other nodes is in doubt.
+	if t, err := time.ParseInLocation("01-02-2006 15:04:05", o.attrs["statustime"], x.zone()); err == nil {
 		n.StatusAt = t
 	}
-	return n, nil
+	return n
 }
 
 func (x *XCAT) zone() *time.Location {
@@ -147,7 +141,7 @@ func list(value string) []string {
 	return strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' })
 }
 
-var imageAttrs = []string{"addkcmdline", "osarch", "osvers", "profile", "provmethod", "rootimgdir"}
+var imageAttrs = []string{"addkcmdline", "osarch", "osvers", "profile", "provmethod", "rootfstype", "rootimgdir"}
 
 // Images returns every osimage definition, in the order of xCAT.
 func (x *XCAT) Images(ctx context.Context) ([]cluster.Image, error) {
@@ -163,7 +157,7 @@ func (x *XCAT) Images(ctx context.Context) ([]cluster.Image, error) {
 	for _, o := range objects {
 		images = append(images, cluster.Image{
 			Name: o.name, Provmethod: o.attrs["provmethod"], Profile: o.attrs["profile"], Arch: o.attrs["osarch"],
-			OS: o.attrs["osvers"], RootImgDir: o.attrs["rootimgdir"], KernelArgs: o.attrs["addkcmdline"],
+			OS: o.attrs["osvers"], RootImgDir: o.attrs["rootimgdir"], RootFS: o.attrs["rootfstype"], KernelArgs: o.attrs["addkcmdline"],
 		})
 	}
 	return images, nil

@@ -3,6 +3,7 @@
 package xcat
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,11 +26,14 @@ func TestRunning(t *testing.T) {
 	before := time.Now()
 	got := x.Running(t.Context(), []string{"cn1", "cn2", "cn3"}, nil)
 	r, ok := got["cn1"].Get()
-	if !ok || r.Image != "rocky9.9-x86_64-netboot-compute" || r.ID != "282c7d8a-b568-4cfd-9330-99ca1b6cbda5" ||
-		r.BootID != "9c5155a8-2fd1-4dff-ad57-de40fbdb3bcb" || r.Disk || !strings.HasPrefix(r.Args, "imgurl=http://") {
+	if !ok || r.Image != "rocky9.9-x86_64-netboot-compute" || r.ID != "b39f1935-f2dd-4883-a28b-278a68d0a051" ||
+		r.BootID != "78fe0487-01dd-4754-af88-abe9886115f1" || r.Disk || !strings.HasPrefix(r.Args, "imgurl=http://") {
 		t.Errorf("got %+v, %v", r, got["cn1"].Why())
 	}
-	if up := before.Sub(r.Since); up < 347*time.Second || up > 349*time.Second {
+	if !r.Slurmd || r.Root != (state.Root{Folder: "/install/netboot/rocky9.9/x86_64/compute"}) {
+		t.Errorf("slurmd %v, root %+v", r.Slurmd, r.Root)
+	}
+	if up := before.Sub(r.Since); up < 164*time.Second || up > (164+1)*time.Second {
 		t.Errorf("it has been up for %s", up)
 	}
 	if !got["cn2"].Known() {
@@ -69,13 +73,42 @@ func TestANodeThatDidNotAnswerInFullIsUnknown(t *testing.T) {
 	}
 }
 
-// When xdsh itself did not run, every node without an answer says so.
+// When something is wrong with xdsh itself, a node without an answer was perhaps
+// never asked. It must not look as if it had been silent.
 func TestABrokenXdshIsTheReason(t *testing.T) {
+	refused := func(text string) error { return &run.Failed{Name: "xdsh", Exit: 1, Stderr: text} }
+	for name, c := range map[string]struct {
+		out, stderr string
+		err         error
+		why         string // Of n2.
+	}{
+		"it hangs": {answered("n1"), "", &run.Failed{Name: "xdsh", Exit: -1, TimedOut: true, Limit: time.Second}, "ask-failed: xdsh did not finish in 1s"},
+		"xCAT does not let this user": {"", "Error: Permission denied for request\n", refused("Error: Permission denied for request\n"),
+			"ask-failed: Error: Permission denied for request"},
+		"the daemon is gone":        {"", "Connection failure: refused\n", refused("Connection failure: refused\n"), "ask-failed: Connection failure: refused"},
+		"it went away in between":   {answered("n1"), "Connection failure: refused\n", refused("Connection failure: refused\n"), "ask-failed: Connection failure: refused"},
+		"it failed without a word":  {"", "", refused(""), "ask-failed: xdsh ended with 1 and said nothing"},
+		"only n2 failed":            {answered("n1"), "[mn1]: n2: ssh: connect to host n2 port 22: No route to host\n", refused(""), "ssh: No route to host"},
+		"n2 has its own reason too": {"", "Error: something\nn2: Permission denied (publickey).\n", refused(""), "refused: Permission denied (publickey)."},
+	} {
+		x, f := with(map[string]string{"xdsh": c.out})
+		f.stderr, f.fails["xdsh"] = c.stderr, c.err
+		got := x.Running(t.Context(), []string{"n1", "n2"}, nil)
+		if got["n1"].Known() != (c.out != "") || got["n2"].Known() || got["n2"].Why().Error() != c.why {
+			t.Errorf("%s: n1 %v, n2 %v", name, got["n1"].Why(), got["n2"].Why())
+		}
+	}
+}
+
+// Of two nodes that answered at once, neither may look as if it had started later
+// because a third one kept xdsh waiting.
+func TestAStartIsCountedFromBeforeTheQuestion(t *testing.T) {
 	x, f := with(map[string]string{"xdsh": answered("n1")})
-	f.fails["xdsh"] = &run.Failed{Name: "xdsh", Exit: -1, TimedOut: true, Limit: time.Second}
-	got := x.Running(t.Context(), []string{"n1", "n2"}, nil)
-	if !got["n1"].Known() || got["n2"].Known() || got["n2"].Why().Error() != "xdsh did not finish in 1s" {
-		t.Errorf("n1 %v, n2 %v", got["n1"].Why(), got["n2"].Why())
+	f.takes = 300 * time.Millisecond
+	before := time.Now()
+	r, _ := x.Running(t.Context(), []string{"n1"}, nil)["n1"].Get()
+	if late := r.Since.Sub(before.Add(-time.Minute)); late > 200*time.Millisecond {
+		t.Errorf("it is said to have started %s after it did", late)
 	}
 }
 
@@ -126,6 +159,15 @@ func TestBootFile(t *testing.T) {
 	if !fact.Is(b.Image, "rocky9.9-x86_64-netboot-compute") || b.At.IsZero() {
 		t.Errorf("got %+v", b)
 	}
+	// Everything on the line is on that of the node, but for what the loader fills in.
+	_, live, _ := strings.Cut(recorded(t, "probe.txt"), "cn1: xt-args\ncn1: ")
+	live, _, _ = strings.Cut(live, "\n")
+	if extra := state.ExtraArgs(live, b.Args); b.Args == "" || len(extra) > 0 {
+		t.Errorf("args %q, and the node has %q besides", b.Args, extra)
+	}
+	if root := state.RootOf(b.Args); root != state.RootOf(live) || root.Folder == "" {
+		t.Errorf("root %+v, and the node has %+v", root, state.RootOf(live))
+	}
 	if b := (&XCAT{}).BootFile("testdata/tftpboot", cluster.Node{Name: "cn2", Netboot: "xnba"}); !b.Image.IsNone() {
 		t.Errorf("no boot file: %+v", b)
 	}
@@ -143,6 +185,88 @@ func TestBootFile(t *testing.T) {
 		if b := (&XCAT{}).BootFile(dir, cluster.Node{Name: "n1", Netboot: "petitboot"}); !want(b.Image) {
 			t.Errorf("%q: got %+v", text, b)
 		}
+	}
+}
+
+func TestArgs(t *testing.T) {
+	for text, want := range map[string]string{ // As each of xCAT's modules writes them.
+		"#!gpxe\nimgfetch -n kernel http://x/kernel\nimgargs kernel a=1  quiet \nimgexec kernel\n":       "a=1  quiet",
+		"default xCAT\nlabel xCAT\n\tkernel http://x/kernel\n\tappend \"a=1 b=\"c d\" quiet\"\n":         `a=1 b="c d" quiet`,
+		"DEFAULT xCAT\nLABEL xCAT\n KERNEL x/kernel\n APPEND initrd=x/initrd a=1 quiet\n":                "initrd=x/initrd a=1 quiet",
+		"menuentry \"x\" {\n    linux /x/kernel a=1 quiet BOOTIF=$net_default_mac\n    initrd /x/i\n}\n": "a=1 quiet BOOTIF=$net_default_mac",
+		"    linuxefi /x/kernel a=\\\"b\\\"\n":                                                           "",
+		"#boot\nexit\n":                                                                                  "",
+	} {
+		if got := args([]byte(text)); got != want {
+			t.Errorf("%q: got %q", text, got)
+		}
+	}
+}
+
+// touch gives a file a time.
+func touch(t *testing.T, at time.Time, path ...string) {
+	t.Helper()
+	if err := os.Chtimes(filepath.Join(path...), at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoads(t *testing.T) {
+	now := time.Now()
+	ago := func(minutes int) time.Time { return now.Add(-time.Duration(minutes) * time.Minute) }
+	type file struct {
+		text string
+		at   int // Minutes ago. 0: there is none.
+	}
+	for _, c := range []struct {
+		what         string
+		made, copied file
+		packed       int
+		want         string
+	}{
+		{"nodeset was never run", file{"1", 60}, file{}, 50, "no-kernel: i"},
+		{"as it should be", file{"1", 60}, file{"1", 40}, 50, "same"},
+		{"packed again, and the kernel is the same", file{"1", 60}, file{"1", 40}, 10, "same"},
+		{"copied with an older time", file{"1", 60}, file{"1", 70}, 50, "same"},
+		{"another one, and it was copied before", file{"2", 60}, file{"1", 70}, 50, "old-kernel: i"},
+		{"another size", file{"22", 60}, file{"1", 40}, 50, "old-kernel: i"},
+		// genimage copies what it has made to where nodes load it, and packs nothing.
+		{"made again, and not packed", file{"2", 20}, file{"2", 19}, 50, "new-kernel: i"},
+		{"the same, and the copy is from before", file{"2", 20}, file{"1", 40}, 50, "same"},
+		{"the same, and the copy is older than what is packed", file{"2", 20}, file{"1", 55}, 50, "new-kernel: i"},
+		{"an image that is not packed at all", file{"2", 20}, file{"2", 19}, 0, "same"},
+	} {
+		// Once for each of the two files, with the other one as it should be.
+		for _, odd := range []string{"kernel", "initrd-stateless.gz"} {
+			dir, tftp := t.TempDir(), t.TempDir()
+			for _, name := range []string{"kernel", "initrd-stateless.gz"} {
+				made, copied := file{"0", 60}, file{"0", 40}
+				if name == odd {
+					made, copied = c.made, c.copied
+				}
+				for place, f := range map[string]file{dir: made, filepath.Join(tftp, "xcat", "osimage", "i"): copied} {
+					if f.at > 0 {
+						write(t, filepath.Join(place, name), f.text)
+						touch(t, ago(f.at), place, name)
+					}
+				}
+			}
+			var packed time.Time
+			if c.packed > 0 {
+				packed = ago(c.packed)
+			}
+			got := "same"
+			if err := (&XCAT{}).Loads(tftp, cluster.Image{Name: "i", Provmethod: "netboot", RootImgDir: dir}, packed); err != nil {
+				got = err.Error()
+			}
+			if got != c.want {
+				t.Errorf("%s, the %s: got %s, want %s", c.what, odd, got, c.want)
+			}
+		}
+	}
+	// A folder that this user may not read, as far as root knows such folders.
+	if err := (&XCAT{}).Loads("/dev/null", cluster.Image{Name: "i", RootImgDir: "/dev/null"}, now); err == nil || strings.Contains(err.Error(), "-kernel") {
+		t.Errorf("what cannot be read: %v", err)
 	}
 }
 
@@ -169,8 +293,20 @@ func TestPacked(t *testing.T) {
 		t.Errorf("before packimage: %+v", p)
 	}
 	write(t, filepath.Join(dir, "rootimg.cpio.gz"), "packed")
+	info1 := filepath.Join(dir, "rootimg", "opt", "xcat", "xcatinfo")
+	touch(t, time.Now().Add(-time.Minute), info1)
 	if p := (&XCAT{}).Packed(image); !fact.Is(p.ID, "u-1") || p.Size != 6 || p.At.IsZero() {
 		t.Errorf("got %+v", p)
+	}
+	// packimage is at work: the number is new, and what nodes load is not.
+	touch(t, time.Now().Add(time.Minute), info1)
+	if p := (&XCAT{}).Packed(image); p.ID.Known() || p.ID.Why().Error() != "packing" {
+		t.Errorf("while it is packed: %+v", p)
+	}
+	touch(t, time.Now().Add(-time.Minute), info1)
+	// A statelite image in the same folder has a packed file of its own.
+	if p := (&XCAT{}).Packed(cluster.Image{Name: "s", Provmethod: "statelite", RootFS: "ramdisk", RootImgDir: dir}); !p.ID.IsNone() {
+		t.Errorf("the statelite image: %+v", p)
 	}
 	if p := (&XCAT{}).Packed(cluster.Image{Name: "i", RootImgDir: "relative"}); p.ID.Known() {
 		t.Errorf("a relative folder: %+v", p)
@@ -197,5 +333,88 @@ func TestALinkOutOfAnImageIsNotFollowed(t *testing.T) {
 	}
 	if p := (&XCAT{}).Packed(cluster.Image{Name: "i", RootImgDir: dir}); p.ID.Known() {
 		t.Errorf("got %+v", p)
+	}
+}
+
+func TestFolder(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "a", "kernel"), "k")
+	if err := os.Symlink("a", filepath.Join(dir, "current")); err != nil {
+		t.Fatal(err)
+	}
+	x := &XCAT{}
+	if a, b := x.Folder(filepath.Join(dir, "a")), x.Folder(filepath.Join(dir, "current")); a == "" || a != b {
+		t.Errorf("%q and %q", a, b)
+	}
+	if got := x.Folder(filepath.Join(dir, "gone")); got != "" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestHere(t *testing.T) {
+	name, err := os.Hostname()
+	if err != nil {
+		t.Skip(err)
+	}
+	const own = "1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet 192.0.2.1/24 brd 192.0.2.255 scope global eth0\n2: eth0    inet6 2001:db8::1/64 scope global\n"
+	for _, c := range []struct {
+		host, found string
+		want        bool
+	}{
+		{name, "", true}, // Without asking anybody.
+		{"mn1", "192.0.2.1       STREAM mn1\n192.0.2.1       DGRAM\n", true},
+		{"mn1-v6", "2001:db8::1     STREAM mn1-v6\n", true},
+		{"sn1", "192.0.2.10      STREAM sn1\n", false}, // Begins with the same letters.
+		{"nobody", "", false},
+	} {
+		x, _ := with(map[string]string{"getent": c.found, "ip": own})
+		if got := x.Here(t.Context(), c.host); got != c.want {
+			t.Errorf("%s: got %v", c.host, got)
+		}
+	}
+	x, f := with(map[string]string{"getent": "192.0.2.1 STREAM mn1\n"})
+	f.fails["ip"] = errors.New("no such program")
+	if x.Here(t.Context(), "mn1") {
+		t.Error("it is said to be here, and nobody knows the addresses of this machine")
+	}
+}
+
+// liteimg puts what nodes may write to aside before it writes the new number, so a
+// node has the number from before. Seen with xCAT 2.20.1.
+func TestTheNumberOfAStateliteImage(t *testing.T) {
+	const list = "i: tmpfs         /etc/ssh/\ni: link          /etc/mtab\n"
+	image := func(dir string) cluster.Image {
+		return cluster.Image{Name: "i", Provmethod: "statelite", RootFS: "ramdisk", RootImgDir: dir}
+	}
+	for _, c := range []struct {
+		what, list string
+		packed     time.Duration // From now, when the files are put where they are.
+		want       string
+	}{
+		{"no list", "", time.Minute, "new"},
+		{"it is not one of them", list, time.Minute, "new"},
+		{"its folder is", list + "i: tmpfs         /opt/xcat/\n", time.Minute, "aside"},
+		{"a folder above it is", list + "i: tmpfs,rw /opt/\n", time.Minute, "aside"},
+		{"it is, by itself", list + "ALL: tmpfs /opt/xcat/xcatinfo\n", time.Minute, "aside"},
+		{"a folder with a name like it is", list + "i: tmpfs /opt/xc\n", time.Minute, "new"},
+		{"it was put aside, and is not packed yet", list + "i: tmpfs /opt/xcat/\n", -time.Minute, "packing"},
+	} {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "rootimg", "opt", "xcat", "xcatinfo"), "IMAGEUUID='new'\n")
+		write(t, filepath.Join(dir, "rootimg", ".default", "opt", "xcat", "xcatinfo"), "IMAGEUUID='aside'\n")
+		touch(t, time.Now().Add(-time.Hour), dir, "rootimg", ".default", "opt", "xcat", "xcatinfo") // As cp -a leaves it.
+		if c.list != "" {
+			write(t, filepath.Join(dir, "rootimg", ".statelite", "litefile.save"), c.list)
+		}
+		write(t, filepath.Join(dir, "rootimg-statelite.gz"), "packed")
+		touch(t, time.Now().Add(c.packed), dir, "rootimg-statelite.gz")
+		p := (&XCAT{}).Packed(image(dir))
+		got, ok := p.ID.Get()
+		if !ok {
+			got = fmt.Sprint(p.ID.Why())
+		}
+		if got != c.want {
+			t.Errorf("%s: got %s, want %s", c.what, got, c.want)
+		}
 	}
 }

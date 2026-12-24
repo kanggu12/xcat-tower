@@ -67,31 +67,54 @@ func (x *XCAT) ask(ctx context.Context, names []string) map[string]fact.Of[state
 	atOnce, wait := cmp.Or(x.Fanout, 64), cmp.Or(x.Wait, 15*time.Second)
 	// Every round of nodes may take as long as ssh waits for one that hangs.
 	limit := time.Duration(len(names)/atOnce+1)*wait + answer
+	// The time before the question: counted from after it, a node that answered at
+	// once would have started later than it did, by as long as the slowest one took.
+	at := time.Now()
 	r, err := x.Run.Run(ctx, run.Cmd{
 		Args: []string{x.path("xdsh"), strings.Join(names, ","), "-f", strconv.Itoa(atOnce), "-o", strings.TrimSpace(x.SSHOptions + " " + sshOptions), probe},
 		Env:  x.Env, Timeout: limit,
 	})
-	at := time.Now()
-	var failed *run.Failed
-	// xdsh ends with the number of nodes that failed, so a status that is not 0 is
-	// no reason to doubt what the others said.
-	broken := err != nil && (!errors.As(err, &failed) || failed.Exit < 0)
 	said, why := byNode(r.Stdout, names), byNode(complaints(r.Stderr), names)
+	broken := failure(r.Stderr, err, len(said)+len(why) == 0)
 	got := make(map[string]fact.Of[state.Running], len(names))
 	for _, n := range names {
 		live, readErr := running(said[n], at)
 		switch {
 		case readErr == nil:
 			got[n] = fact.Some(live)
-		case broken:
-			got[n] = fact.Unknown[state.Running](err)
 		case len(said[n]) > 0:
 			got[n] = fact.Unknown[state.Running](readErr)
+		case broken != nil && len(why[n]) == 0:
+			got[n] = fact.Unknown[state.Running](broken)
 		default:
 			got[n] = fact.Unknown[state.Running](complaint(why[n]))
 		}
 	}
 	return got
+}
+
+// failure is what went wrong with xdsh itself, or nil when it asked every node.
+// Its status is the number of nodes that failed, so one that is not 0 says nothing
+// yet. Nodes that were never asked must not look as if they had not answered.
+func failure(stderr string, err error, silent bool) error {
+	if err == nil {
+		return nil
+	}
+	var failed *run.Failed
+	if !errors.As(err, &failed) || failed.Exit < 0 {
+		return reason.New(reason.AskFailed, err.Error())
+	}
+	// What is wrong with xCAT itself names no node: "Error: Permission denied for
+	// request", or "Connection failure: ..." from a daemon that is gone.
+	for line := range strings.Lines(complaints(stderr)) {
+		if strings.HasPrefix(line, "Error: ") || strings.HasPrefix(line, "Connection failure: ") {
+			return reason.New(reason.AskFailed, strings.TrimSpace(line))
+		}
+	}
+	if silent { // Not one word about any node.
+		return reason.New(reason.AskFailed, err.Error())
+	}
+	return nil
 }
 
 // Power asks the BMCs of nodes whether they are on, with a command that answers
@@ -200,6 +223,7 @@ func running(lines []string, at time.Time) (state.Running, error) {
 		return parts[mark][0]
 	}
 	r := state.Running{BootID: one("boot"), Args: one("args")}
+	r.Root = state.RootOf(r.Args)
 	up, _, _ := strings.Cut(one("up"), " ")
 	seconds, err := strconv.ParseFloat(up, 64)
 	if err != nil || r.BootID == "" {

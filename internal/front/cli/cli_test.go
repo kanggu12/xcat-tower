@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,11 +13,15 @@ import (
 	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
+	"github.com/kanggu12/xcat-tower/internal/core/fact"
+	"github.com/kanggu12/xcat-tower/internal/core/queue"
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/engine/demo"
 	"github.com/kanggu12/xcat-tower/internal/engine/doctor"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
 	"github.com/kanggu12/xcat-tower/internal/front/tui"
 	"github.com/kanggu12/xcat-tower/internal/machine/config"
+	"github.com/kanggu12/xcat-tower/internal/machine/xcat"
 )
 
 // call runs one command line on a cluster.
@@ -92,7 +97,7 @@ func TestTheLastLineOfJSONIsTheResult(t *testing.T) {
 		{demo.New(time.Now(), 200), "node c017", exitSome, false},
 		{demo.New(time.Now(), 200), "images", exitSome, false},
 		{demo.New(time.Now(), 200), "show nosuch", exitUnknown, false},
-		{demo.New(time.Now(), 200), "show " + gpuImage, exitDone, false},
+		{demo.New(time.Now(), 200), "show " + gpuImage, exitSome, false},
 		{demo.New(time.Now(), 200), "doctor", exitSome, false},
 		{queueless{demo.New(time.Now(), 200)}, "nodes gpu01", exitUnknown, true},
 		{nil, "config check", exitDone, false},
@@ -282,6 +287,104 @@ func TestWhereTheSignsCannotBeShown(t *testing.T) {
 		if got := plain(func(k string) (string, bool) { v, ok := env[k]; return v, ok }); got != c.plain {
 			t.Errorf("%s: got %v", c.env, got)
 		}
+	}
+}
+
+// changed is a cluster with one thing about gpu01 changed. Nothing is wrong with it
+// otherwise.
+type changed struct {
+	*demo.Cluster
+	boot  func(*xcat.Boot)
+	queue func(*queue.Node)
+	id    error // Why the number of its image is not known.
+}
+
+func (c changed) BootFile(tftp string, n cluster.Node) xcat.Boot {
+	b := c.Cluster.BootFile(tftp, n)
+	if c.boot != nil {
+		c.boot(&b)
+	}
+	return b
+}
+
+func (c changed) Packed(i cluster.Image) xcat.Packed {
+	p := c.Cluster.Packed(i)
+	if c.id != nil {
+		p.ID = fact.Unknown[string](c.id)
+	}
+	return p
+}
+
+func (c changed) Queue(ctx context.Context) (look.Queue, error) {
+	q, err := c.Cluster.Queue(ctx)
+	if n := q.Nodes["gpu01"]; c.queue != nil {
+		c.queue(&n)
+		q.Nodes = maps.Clone(q.Nodes)
+		q.Nodes["gpu01"] = n
+	}
+	return q, err
+}
+
+// What was not read is on the screen, in the JSON and in the exit status. A script
+// that restarts what is free and well must not take such a node for one.
+func TestWhatIsNotKnownIsSaid(t *testing.T) {
+	refused := errors.New("permission denied")
+	for _, c := range []struct {
+		what     string
+		src      changed
+		exit     int
+		say      string // In the text of nodes.
+		json     string // In the line of the node.
+		inStatus string
+	}{
+		{"nothing is wrong", changed{}, exitDone, "the same", `"late":false`, ""},
+		{"its boot file cannot be read", changed{boot: func(b *xcat.Boot) { b.Image = fact.Unknown[string](refused) }},
+			exitUnknown, "permission denied", `"boot":{"image":null,"why":{"code":"error","about":"permission denied"}}`, "permission denied"},
+		{"its boot file is on a server", changed{boot: func(b *xcat.Boot) { b.Image = fact.Unknown[string](reason.New(reason.OnServiceN, "sn1")) }},
+			exitDone, "the same", `"why":{"code":"on-service-node","about":"sn1"}`, "Boot files not read, of gpu01: "},
+		{"its jobs are hidden", changed{queue: func(n *queue.Node) { n.State, n.Jobs = "MIXED", fact.Unknown[int](reason.New(reason.JobsHidden, "")) }},
+			exitUnknown, " ? ", `"jobs":null,"out":false},"scheduler_why":{"code":"jobs-hidden"}`, ""},
+		{"its image is being packed", changed{id: reason.New(reason.Packing, "")}, exitUnknown, "newer than the packed file", `"why":{"code":"packing"}`, "newer than the packed file"},
+	} {
+		c.src.Cluster = demo.New(time.Now(), 200)
+		exit, out, _ := call(t, c.src, "nodes", "gpu01")
+		if exit != c.exit || !strings.Contains(out, c.say) {
+			t.Errorf("%s: exit %d\n%s", c.what, exit, out)
+		}
+		if exit, out, _ = call(t, c.src, "nodes", "gpu01", "--json"); exit != c.exit || !strings.Contains(out, c.json) {
+			t.Errorf("%s: exit %d\n%s", c.what, exit, out)
+		}
+		if exit, out, _ = call(t, c.src, "status", "gpu01"); exit != c.exit || !strings.Contains(out, c.inStatus) {
+			t.Errorf("%s: exit %d\n%s", c.what, exit, out)
+		}
+	}
+	// An image that no node has counts where images are what was asked for.
+	src := changed{Cluster: demo.New(time.Now(), 200), id: refused}
+	if exit, _, _ := call(t, src, "images"); exit != exitUnknown {
+		t.Errorf("images: exit %d", exit)
+	}
+	if exit, _, _ := call(t, src, "show", gpuImage); exit != exitUnknown {
+		t.Errorf("show: exit %d", exit)
+	}
+}
+
+// gpu08 was given its image two days ago, and nobody has restarted it.
+func TestWaitingForLongIsSaid(t *testing.T) {
+	exit, out, _ := call(t, demo.New(time.Now(), 200), "status", "gpu05,gpu06,gpu07,gpu08")
+	if exit != exitSome || !strings.Contains(out, "waiting for 2 days") || !strings.Contains(out, "gpu08") {
+		t.Errorf("exit %d\n%s", exit, out)
+	}
+	if exit, out, _ = call(t, demo.New(time.Now(), 200), "status", "gpu05,gpu06,gpu07"); exit != exitDone {
+		t.Errorf("those that wait since yesterday: exit %d\n%s", exit, out)
+	}
+	if _, out, _ = call(t, demo.New(time.Now(), 200), "nodes", "gpu08", "--json"); !strings.Contains(out, `"late":true`) {
+		t.Errorf("got\n%s", out)
+	}
+}
+
+func TestARangeWithoutNodes(t *testing.T) {
+	if _, out, _ := call(t, empty{demo.New(time.Now(), 200)}, "nodes", "gpu01"); out != "No node is in gpu01.\n" {
+		t.Errorf("got %q", out)
 	}
 }
 

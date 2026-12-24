@@ -16,11 +16,22 @@ func verdict(v *look.View) int {
 		switch {
 		// Not knowing weighs more than knowing of a fault: whoever acts on the
 		// others would act on a part of the truth.
-		case n.State == state.Unknown, listed && !q.Jobs.Known():
+		case n.State == state.Unknown, n.Blind, listed && !q.Jobs.Known(), v.Scheduler != "" && !n.Queue.Known():
 			return exitUnknown
-		case n.State.NeedsLook():
+		case n.NeedsLook():
 			exit = exitSome
 		}
 	}
 	return exit
+}
+
+// images is the exit status where images are what is shown: one that could not be
+// read counts, whether nodes have it or not.
+func images(v *look.View, shown ...look.Image) int {
+	for _, i := range shown {
+		if i.Packs() && !i.Packed.ID.Known() {
+			return exitUnknown
+		}
+	}
+	return verdict(v)
 }

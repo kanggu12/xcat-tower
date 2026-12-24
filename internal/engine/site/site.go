@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
@@ -41,13 +42,27 @@ func Open(files *config.Files, env []string) (*Site, error) {
 	}
 	s := &Site{Files: files, XCAT: &xcat.XCAT{
 		Root: root, Run: run.Local{}, Env: xcat.Environ(root, env),
-		SSHOptions: files.Remote.SSHOptions, Fanout: files.Remote.Fanout, Wait: files.Remote.Timeout.Duration,
+		Zone: zone("/etc/localtime"), SSHOptions: files.Remote.SSHOptions, Fanout: files.Remote.Fanout, Wait: files.Remote.Timeout.Duration,
 	}}
 	d := files.Scheduler
 	if d.Kind == "slurm" || d.Kind == "" && (len(d.Hosts) > 0 || slurm.Here()) {
 		s.Slurm = &slurm.Slurm{Run: run.Local{}, Env: slurm.Environ(env), Hosts: d.Hosts, SSHOptions: d.SSHOptions}
 	}
 	return s, nil
+}
+
+// zone is the time zone of this machine's services, xCAT's daemon among them. TZ in
+// the shell of whoever runs this program says nothing about them.
+func zone(file string) *time.Location {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return time.UTC // As the C library has it without this file.
+	}
+	loc, err := time.LoadLocationFromTZData("local", data)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
 }
 
 // Queue asks the scheduler.

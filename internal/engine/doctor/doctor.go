@@ -4,6 +4,7 @@ package doctor
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"path"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
 )
@@ -77,10 +79,12 @@ func Run(ctx context.Context, src Source) []Check {
 	add(Site, site["master"] != "" && site["domain"] != "", site["master"], err)
 	free, err := src.Free(install)
 	add(Space, free >= room, path.Clean(install)+" "+strconv.FormatInt(free, 10), err)
-	if err := src.Profiles(ctx); err != nil {
+	err = src.Profiles(ctx)
+	var wrong *reason.Reason
+	if errors.As(err, &wrong) { // The settings are wrong. Any other error is a command that failed.
 		all = append(all, Check{Name: Profiles, OK: fact.Some(false), Err: err})
 	} else {
-		add(Profiles, true, "", nil)
+		add(Profiles, true, "", err)
 	}
 
 	v, err := look.Look(ctx, src, look.Options{Packed: true})
@@ -88,30 +92,58 @@ func Run(ctx context.Context, src Source) []Check {
 		add(Nodes, false, "", err)
 		return all
 	}
-	on, answer := 0, 0
+	compute, should, answer := 0, 0, 0
+	var asking error // Why nodes were not even asked.
 	misplaced := []string{}
 	for _, n := range v.Nodes {
+		if n.Device() {
+			continue
+		}
+		compute++
 		if n.State != state.Off {
-			on++
+			should++
 		}
 		if n.Running.Known() {
 			answer++
+		}
+		var r *reason.Reason
+		if errors.As(n.Running.Why(), &r) && r.Code == reason.AskFailed {
+			asking = r
 		}
 		if n.State == state.Misplaced {
 			misplaced = append(misplaced, n.Name)
 		}
 	}
-	add(Nodes, answer == on, strconv.Itoa(answer)+"/"+strconv.Itoa(on), nil)
+	// With every node switched off there is nobody to answer, and that all is well
+	// cannot be said either.
+	if about := strconv.Itoa(answer) + "/" + strconv.Itoa(should) + "/" + strconv.Itoa(compute); asking == nil && should == 0 && compute > 0 {
+		all = append(all, Check{Name: Nodes, About: about})
+	} else {
+		add(Nodes, answer == should, about, asking)
+	}
 	// A definition with nothing packed is what copycds leaves behind, and is no
 	// fault until a node is given it.
 	bad := map[string]bool{}
+	var unread error
 	for _, n := range v.Nodes {
-		if i, ok := v.Images[n.Assigned]; n.Assigned != "" && (!ok || i.Diskless() && !fact.Has(i.Packed.ID)) {
+		i, ok := v.Images[n.Assigned]
+		switch {
+		case n.Assigned == "":
+		case !ok, i.Packs() && i.Packed.ID.IsNone():
 			bad[n.Assigned] = true
+		case i.Packs() && !i.Packed.ID.Known() && unread == nil:
+			unread = i.Packed.ID.Why()
 		}
 	}
-	add(Images, len(bad) == 0, strings.Join(slices.Sorted(maps.Keys(bad)), ", "), nil)
-	add(Boot, len(misplaced) == 0, strings.Join(misplaced, ", "), nil)
+	if len(bad) > 0 { // What is known to be wrong is said first.
+		unread = nil
+	}
+	add(Images, len(bad) == 0, strings.Join(slices.Sorted(maps.Keys(bad)), ", "), unread)
+	unread = nil
+	if len(misplaced) == 0 {
+		unread = v.BootErr()
+	}
+	add(Boot, len(misplaced) == 0, strings.Join(misplaced, ", "), unread)
 	add(Scheduler, true, v.Scheduler, v.QueueErr)
 	return all
 }

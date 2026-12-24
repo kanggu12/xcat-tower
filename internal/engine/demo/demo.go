@@ -94,7 +94,8 @@ func (c *Cluster) add(name, group, image string, up time.Duration) {
 func id(image string) string { return "demo-" + image }
 
 func running(image string, since time.Time) fact.Of[state.Running] {
-	return fact.Some(state.Running{Image: image, ID: id(image), BootID: since.String(), Since: since, Args: "quiet"})
+	return fact.Some(state.Running{Image: image, ID: id(image), BootID: since.String(), Since: since, Args: "quiet",
+		Root: state.Root{Folder: "/install/netboot/" + image}})
 }
 
 // Version is the xCAT that the demo stands for.
@@ -171,8 +172,21 @@ func (c *Cluster) Queue(context.Context) (look.Queue, error) {
 
 // BootFile returns what a node gets at its next boot.
 func (c *Cluster) BootFile(_ string, n cluster.Node) xcat.Boot {
-	return xcat.Boot{Image: fact.Some(c.boots[n.Name]), At: c.now.Add(-24 * time.Hour)}
+	at := c.now.Add(-20 * time.Hour)
+	if n.Name == "gpu08" { // The first one, two days ago. Nobody has restarted it since.
+		at = c.now.Add(-48 * time.Hour)
+	}
+	return xcat.Boot{Image: fact.Some(c.boots[n.Name]), At: at, Args: "quiet"}
 }
+
+// Loads finds every kernel to be that of its image.
+func (c *Cluster) Loads(string, cluster.Image, time.Time) error { return nil }
+
+// Folder has no links to follow.
+func (c *Cluster) Folder(dir string) string { return dir }
+
+// Here is for the servers of nodes, of which the demo has none.
+func (c *Cluster) Here(context.Context, string) bool { return false }
 
 // Packed returns what is packed under an osimage's name.
 func (c *Cluster) Packed(i cluster.Image) xcat.Packed {

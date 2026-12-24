@@ -1,7 +1,11 @@
 // Package cluster has the nodes and images as xCAT defines them.
 package cluster
 
-import "time"
+import (
+	"slices"
+	"strings"
+	"time"
+)
 
 // Node is one node of xCAT's database, with what its groups give it.
 type Node struct {
@@ -18,6 +22,20 @@ type Node struct {
 	// The service node it boots from, or "" for the management node.
 	ServiceNode string
 	NodeType    string // "mn", "service", ... among others, or "".
+	TFTPDir     string // Where its boot files are, when that is not the site's folder.
+}
+
+// Device reports whether it is a switch, a power strip or a management controller:
+// something in xCAT's list of nodes that no shell can be opened on.
+func (n Node) Device() bool {
+	kinds := strings.FieldsFunc(n.NodeType+","+n.Mgt, func(r rune) bool { return r == ',' || r == ' ' })
+	return slices.ContainsFunc(kinds, func(k string) bool {
+		switch k {
+		case "switch", "pdu", "cec", "bpa", "fsp", "hmc", "frame", "cmm", "ivm":
+			return true
+		}
+		return false
+	})
 }
 
 // Image is one osimage definition.
@@ -28,9 +46,20 @@ type Image struct {
 	Arch       string
 	OS         string // "rocky9.6".
 	RootImgDir string // Of a diskless image: where its files are.
+	RootFS     string // Of a statelite image: "ramdisk", or "nfs" or "" for one that is mounted.
 	KernelArgs string // addkcmdline.
 }
 
 // Diskless reports whether nodes load the whole image into memory, which is the
 // kind that is built and rolled out here.
 func (i Image) Diskless() bool { return i.Provmethod == "netboot" }
+
+// Statelite reports whether some of the files of its nodes are kept elsewhere.
+func (i Image) Statelite() bool { return i.Provmethod == "statelite" }
+
+// Mounted reports whether nodes mount the image's folder as their root. Nothing is
+// packed then, and a change in the folder reaches them at once.
+func (i Image) Mounted() bool { return i.Statelite() && i.RootFS != "ramdisk" }
+
+// Packs reports whether nodes load a file that has to be packed first.
+func (i Image) Packs() bool { return i.Diskless() || i.Statelite() && !i.Mounted() }

@@ -181,7 +181,7 @@ func TestFinding(t *testing.T) {
 
 func TestSorting(t *testing.T) {
 	m := open(t, demo.New(time.Now(), 200), 80, 24, "n")
-	if ids := m.ids(); ids[0] != "c017" || ids[5] != "c041" || ids[6] != "gpu05" || ids[10] != "c023" || ids[11] != "c001" {
+	if ids := m.ids(); ids[0] != "c017" || ids[5] != "c041" || ids[6] != "gpu08" || ids[7] != "gpu05" || ids[10] != "c023" || ids[11] != "c001" {
 		t.Errorf("what needs a look first: %v", ids[:12])
 	}
 	if m = press(m, "s"); m.ids()[0] != "c001" || m.ids()[221] != "sn2" {

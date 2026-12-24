@@ -91,10 +91,15 @@ func Why(err error) string {
 		// Every place this is shown in is one line.
 		return strings.ReplaceAll(err.Error(), "\n", "; ")
 	}
+	key := "why." + r.Code
 	if r.About == "" {
-		return T("why." + r.Code)
+		// Some have a text of their own for when there is nothing to name.
+		if _, ok := catalogs[current][key+".none"]; ok {
+			key += ".none"
+		}
+		return T(key)
 	}
-	return T("why."+r.Code, r.About)
+	return T(key, r.About)
 }
 
 var catalogs = map[Lang]map[string]string{English: en, Korean: ko}

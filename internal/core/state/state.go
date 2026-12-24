@@ -2,9 +2,11 @@
 package state
 
 import (
+	"errors"
 	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
 )
 
 // State is what a node is doing, compared with what it is told to do.
@@ -16,7 +18,7 @@ const (
 	Unknown                 // It was asked and there is no answer that settles it.
 	NoAnswer                // It is on, or should be, and does not answer.
 	Different               // It started after it was given the image, and runs another one.
-	Misplaced               // xCAT's database and the node's boot file name different images.
+	Misplaced               // A boot would not give it the image that xCAT's database names.
 	Reboot                  // Its next boot gives it the image it is assigned.
 	Settings                // The right image, started with other kernel arguments.
 	Booting                 // On its way up.
@@ -50,6 +52,7 @@ type Running struct {
 	Since  time.Time
 	Disk   bool   // Its root is on a disk.
 	Args   string // The kernel command line.
+	Root   Root   // Where its root came from, by that line.
 	Slurmd bool   // Slurm's daemon runs on it.
 }
 
@@ -57,8 +60,13 @@ type Running struct {
 type Facts struct {
 	Assigned   string             // The osimage in xCAT's database, or "".
 	Installs   bool               // That osimage installs a disk.
+	Statelite  bool               // Nodes keep some of its files elsewhere.
+	Mounted    bool               // Nodes mount its folder, and nothing is packed.
 	AssignedID fact.Of[string]    // The IMAGEUUID of that osimage as it is packed now. None: it is not packed.
+	SameFolder fact.Of[bool]      // The node was started from that osimage's folder.
 	BootFile   fact.Of[string]    // The osimage the node's boot file names. None: it has no boot file.
+	BootArgs   string             // What that file has on the kernel command line, or "" when that was not read.
+	Loads      fact.Of[bool]      // The kernel and the initrd that a boot loads are those of the image.
 	Placed     fact.Of[time.Time] // When what it is assigned was last changed: the boot file or the image.
 	KernelArgs string             // What that osimage adds to the kernel command line.
 	Running    fact.Of[Running]   // Unknown when the node did not answer.
@@ -71,6 +79,11 @@ type Facts struct {
 // bootWindow is how long a node that is starting may take before it counts as
 // not answering. Large machines test their memory for many minutes.
 const bootWindow = 30 * time.Minute
+
+// ahead is how far a time can lie in the future and still be believed: clocks
+// differ by a little. A time further off was written by another clock, or read in
+// another time zone, and says nothing.
+const ahead = 2 * time.Minute
 
 // fetchToKernel is the time between a node reading its boot file and its kernel
 // counting from zero. An assignment made in between reaches it at the next boot.
@@ -94,27 +107,22 @@ func Judge(f Facts) State {
 	case f.Installs:
 		// It runs from memory and is told to install a disk at its next boot.
 		return Reboot
-	case f.AssignedID.IsNone():
+	case !f.Mounted && f.AssignedID.IsNone():
 		return Misplaced // Nothing is packed under that name, so no boot can give it.
 	}
-	placed := placement(f)
-	// Without both numbers only a different name says something: a build that was
-	// packed again has the same one.
-	same := fact.Is(f.AssignedID, run.ID)
-	if (!f.AssignedID.Known() || run.ID == "") && (run.Image == "" || run.Image == f.Assigned) {
+	next := placement(f)
+	same, known := runs(f, run).Get()
+	switch {
+	case !known:
 		return Unknown
-	}
-	if same {
-		switch {
-		case placed == Misplaced:
-			return Misplaced // Right for now; its next boot gives it something else.
-		case len(MissingArgs(run.Args, f.KernelArgs)) > 0:
-			return Settings
-		}
+	case same && next == Misplaced:
+		return Misplaced // Right for now; its next boot gives it something else.
+	case same && len(MissingArgs(run.Args, f.KernelArgs))+len(ExtraArgs(run.Args, f.BootArgs)) > 0:
+		return Settings
+	case same:
 		return Same
-	}
-	if placed != Same {
-		return placed
+	case next != Same:
+		return next
 	}
 	// It runs something else. That is expected as long as it has not started since
 	// it was given the image; after that something is wrong.
@@ -125,31 +133,64 @@ func Judge(f Facts) State {
 	return Reboot
 }
 
-// placement compares the assignment with the boot file, which is what a node
-// really gets. Same means that they agree.
+// runs reports whether a node runs the image it is assigned, as that is now. A
+// name decides nothing: two osimages can have the same files, and one name has a
+// new build after every packimage.
+func runs(f Facts, run Running) fact.Of[bool] {
+	if run.Args != "" && run.Root.Statelite != f.Statelite {
+		return fact.Some(false) // The same files can be started in both ways.
+	}
+	if f.Mounted {
+		return f.SameFolder // The folder is what it runs, so there is one build of it.
+	}
+	if id, ok := f.AssignedID.Get(); ok && run.ID != "" {
+		return fact.Some(id == run.ID)
+	}
+	// Without both numbers another folder still is another image. The same folder
+	// can hold another build by now.
+	if fact.Is(f.SameFolder, false) {
+		return fact.Some(false)
+	}
+	return fact.Unknown[bool](nil)
+}
+
+// placement compares the assignment with what a boot gives the node: its boot file,
+// and the kernel that this makes it load. Same means that they agree.
 func placement(f Facts) State {
 	switch {
 	case !f.BootFile.Known():
 		return Unknown
-	case fact.Is(f.BootFile, f.Assigned):
-		return Same
+	case !fact.Is(f.BootFile, f.Assigned), fact.Is(f.Loads, false):
+		return Misplaced
 	}
-	return Misplaced
+	return Same
 }
 
 // silent is the state of a node that has not said what it runs.
 func silent(f Facts) State {
+	since := f.Now.Sub(f.StatusAt)
 	switch {
-	case errIsNotAsked(f.Running) && !f.Power.Known():
-		return Unread
 	case fact.Is(f.Power, false):
 		return Off
-	case starting[f.Status] && !f.StatusAt.IsZero() && f.Now.Sub(f.StatusAt) < bootWindow:
+	case f.Assigned == "":
+		return Unassigned // There is nothing that it should be running.
+	case errIsNotAsked(f.Running) && !f.Power.Known():
+		return Unread
+	case starting[f.Status] && !f.StatusAt.IsZero() && since > -ahead && since < bootWindow:
 		return Booting
 	case errIsNotAsked(f.Running):
 		return Unread
+	case unheard(f.Running.Why()):
+		return Unknown
 	}
 	return NoAnswer
+}
+
+// unheard reports whether the node may have been fine: the question never reached
+// it, or the answer that came was not understood.
+func unheard(why error) bool {
+	var r *reason.Reason
+	return errors.As(why, &r) && (r.Code == reason.AskFailed || r.Code == reason.Unreadable)
 }
 
 func errIsNotAsked(r fact.Of[Running]) bool { return r.Why() == fact.ErrNotAsked }

@@ -22,7 +22,8 @@ import (
 type Text struct {
 	W     io.Writer
 	Host  string
-	ASCII bool // For a terminal that cannot draw the signs.
+	ASCII bool   // For a terminal that cannot draw the signs.
+	Range string // The noderange that was asked for, or "".
 }
 
 // Group is nodes that are in one state for one reason.
@@ -40,8 +41,15 @@ func Look(v *look.View) []Group {
 	}
 	found := map[key][]string{}
 	for _, n := range v.Nodes {
-		if n.State.NeedsLook() {
-			k := key{n.State, i18n.Why(n.Why)}
+		if n.NeedsLook() {
+			why := i18n.Why(n.Why)
+			if n.Late {
+				why = strings.TrimSuffix(i18n.T("look.late", age(v.At.Sub(n.Placed)))+", "+why, ", ")
+			}
+			k := key{n.State, why}
+			if n.Blind && !n.State.NeedsLook() {
+				k.state = state.Unknown // It runs what it should, and what it starts next is not known.
+			}
 			found[k] = append(found[k], n.Name)
 		}
 	}
@@ -80,7 +88,7 @@ func (t Text) Status(v *look.View) {
 	}
 	fmt.Fprintln(t.W, strings.Join(append(head, i18n.N("head.nodes", len(v.Nodes))), "  "))
 	if len(v.Nodes) == 0 {
-		fmt.Fprintln(t.W, "\n"+i18n.T("nodes.none"))
+		fmt.Fprintln(t.W, "\n"+t.none())
 		return
 	}
 	fmt.Fprintln(t.W)
@@ -95,6 +103,25 @@ func (t Text) Status(v *look.View) {
 	if line := Scheduler(v); line != "" {
 		fmt.Fprintln(t.W, "\n"+line)
 	}
+	if line := BootFiles(v); line != "" {
+		fmt.Fprintln(t.W, "\n"+line)
+	}
+}
+
+// BootFiles is one line about the boot files on service nodes, or "". Their nodes
+// can be right for now, and what they start next is not known.
+func BootFiles(v *look.View) string {
+	var names []string
+	var why error
+	for _, n := range v.Unread() {
+		if !n.Blind {
+			names, why = append(names, n.Name), n.Boot.Image.Why()
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return i18n.T("boot.unread", strings.Join(nodes.Fold(names), ","), i18n.Why(why))
 }
 
 // Scheduler is one line about the scheduler, or "" where there is none.
@@ -200,10 +227,18 @@ func Counts(v *look.View) map[string]map[state.State]int {
 	return counts
 }
 
+// none says that there is no node to show.
+func (t Text) none() string {
+	if t.Range != "" {
+		return i18n.T("nodes.norange", t.Range)
+	}
+	return i18n.T("nodes.none")
+}
+
 // Nodes writes a line for each node.
 func (t Text) Nodes(v *look.View) {
 	if len(v.Nodes) == 0 {
-		fmt.Fprintln(t.W, i18n.T("nodes.none"))
+		fmt.Fprintln(t.W, t.none())
 		return
 	}
 	sorted := slices.SortedFunc(slices.Values(v.Nodes), func(a, b look.Node) int { return nodes.Compare(a.Name, b.Name) })
@@ -212,14 +247,14 @@ func (t Text) Nodes(v *look.View) {
 	for _, n := range sorted {
 		running, up := "", ""
 		if r, ok := n.Running.Get(); ok {
-			running, up = r.Image, Age(v.At.Sub(r.Since))
+			running, up = cmp.Or(n.Runs, i18n.State(state.Unknown)), age(v.At.Sub(r.Since))
 			if r.Disk {
 				running = i18n.State(state.Disk)
 			}
 		}
-		// The name twice in a line hides the lines where they differ. After a new
-		// packimage the name is the same and what it runs is not.
-		if running == n.Assigned && running != "" && n.State != state.Reboot && n.State != state.Different {
+		// The name twice in a line hides the lines where they differ. The name alone
+		// does not make it the same: every packimage puts another build under it.
+		if n.State == state.Same || n.State == state.Settings {
 			running = i18n.T("nodes.same")
 		}
 		why := i18n.Why(n.Why)
@@ -240,15 +275,30 @@ func (t Text) Nodes(v *look.View) {
 	table(t.W, "", cols, rows)
 }
 
-// Age writes a length of time in its largest unit.
-func Age(d time.Duration) string {
+// age writes a length of time in its largest unit.
+func age(d time.Duration) string {
 	switch {
 	case d < time.Minute:
-		return i18n.T("age.now")
+		return i18n.T("age.seconds", max(0, int(d.Seconds())))
 	case d < time.Hour:
 		return i18n.T("age.minutes", int(d.Minutes()))
 	case d < 48*time.Hour:
 		return i18n.T("age.hours", int(d.Hours()))
 	}
 	return i18n.T("age.days", int(d.Hours()/24)) // From two days on, so there is no form for one.
+}
+
+// Age is how long a node has been up.
+func Age(d time.Duration) string { return age(d) }
+
+// Ago is how long ago something was. A time that lies ahead was written by another
+// clock, and is said to be that.
+func Ago(d time.Duration) string {
+	switch {
+	case d < -2*time.Minute:
+		return i18n.T("age.ahead", age(-d))
+	case d < 2*time.Second:
+		return i18n.T("age.now")
+	}
+	return i18n.T("node.ago", age(d))
 }

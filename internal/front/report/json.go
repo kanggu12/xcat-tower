@@ -1,6 +1,7 @@
 package report
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
@@ -62,12 +63,22 @@ type node struct {
 	Name     string     `json:"name"`
 	State    string     `json:"state"`
 	Why      *why       `json:"why"`
+	Late     bool       `json:"late"` // It has waited for its next boot for more than a day.
 	Assigned string     `json:"assigned"`
-	Running  *running   `json:"running"` // null when the node did not say.
-	On       *bool      `json:"on"`      // null when nobody asked, or nobody answered.
+	PlacedAt *time.Time `json:"assigned_at"` // The later one of its boot file and the image.
+	Boot     *boots     `json:"boot"`        // null when it is assigned nothing.
+	Running  *running   `json:"running"`     // null when the node did not say.
+	On       *bool      `json:"on"`          // null when nobody asked, or nobody answered.
 	Status   string     `json:"xcat_status"`
 	StatusAt *time.Time `json:"xcat_status_at"`
 	Queue    *queued    `json:"scheduler"` // null when it is not known, or not there.
+	QueueNo  *why       `json:"scheduler_why"`
+}
+
+// boots is what a node starts next. Without an image and a reason it starts none.
+type boots struct {
+	Image *string `json:"image"`
+	Why   *why    `json:"why"` // Why that is not known, or what is wrong with it.
 }
 
 type queued struct {
@@ -80,16 +91,25 @@ type queued struct {
 // Nodes writes a line for each node.
 func (l Lines) Nodes(v *look.View) {
 	for _, n := range v.Nodes {
-		o := node{Type: "node", Name: n.Name, State: n.State.String(), Why: whyOf(n.Why), Assigned: n.Assigned, On: pointer(n.Power), Status: n.Status}
+		o := node{Type: "node", Name: n.Name, State: n.State.String(), Why: whyOf(n.Why), Late: n.Late, Assigned: n.Assigned, On: pointer(n.Power), Status: n.Status}
 		if r, ok := n.Running.Get(); ok {
-			o.Running = &running{r.Image, r.ID, r.BootID, r.Since.UTC().Truncate(time.Second), r.Disk}
+			o.Running = &running{n.Runs, r.ID, r.BootID, r.Since.UTC().Truncate(time.Second), r.Disk}
 		}
 		if !n.StatusAt.IsZero() {
 			at := n.StatusAt.UTC()
 			o.StatusAt = &at
 		}
 		if q, ok := n.Queue.Get(); ok {
-			o.Queue = &queued{q.State, q.Reason, pointer(q.Jobs), q.Out()}
+			o.Queue, o.QueueNo = &queued{q.State, q.Reason, pointer(q.Jobs), q.Out()}, whyOf(q.Jobs.Why())
+		} else if n.Queue.Why() != fact.ErrNotAsked {
+			o.QueueNo = whyOf(n.Queue.Why())
+		}
+		if n.Assigned != "" {
+			o.Boot = &boots{pointer(n.Boot.Image), whyOf(cmp.Or(n.Boot.Image.Why(), n.Loads))}
+		}
+		if !n.Placed.IsZero() {
+			at := n.Placed.UTC().Truncate(time.Second)
+			o.PlacedAt = &at
 		}
 		_ = l.enc.Encode(o)
 	}
@@ -111,7 +131,7 @@ type image struct {
 	Runs     int            `json:"runs"`
 	States   map[string]int `json:"states"`
 	ID       *string        `json:"id"`
-	Why      *why           `json:"why,omitempty"`
+	Why      *why           `json:"why"`
 	PackedAt *time.Time     `json:"packed_at"`
 	Size     int64          `json:"size"`
 	Folder   string         `json:"folder,omitempty"`
@@ -128,7 +148,7 @@ func (l Lines) image(v *look.View, name string, counts map[string]map[state.Stat
 		o.Runs = len(u.Running)
 	}
 	o.ID, o.Size = pointer(i.Packed.ID), i.Packed.Size
-	if i.Diskless() && !i.Packed.ID.Known() {
+	if i.Packs() && !i.Packed.ID.Known() {
 		o.Why = whyOf(i.Packed.ID.Why())
 	}
 	if !i.Packed.At.IsZero() {

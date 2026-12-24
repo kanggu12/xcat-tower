@@ -56,7 +56,7 @@ func (a *app) images() *cobra.Command {
 		Use: "images", Args: cobra.NoArgs,
 		Short: "Every osimage, and how many nodes have it",
 		RunE: func(c *cobra.Command, _ []string) error {
-			return a.view(c, look.Options{Packed: true}, report.Text.Images, report.Lines.Images)
+			return a.view(c, look.Options{Packed: true}, report.Text.Images, report.Lines.Images, report.Sorted)
 		},
 	}
 }
@@ -80,10 +80,9 @@ func (a *app) image() *cobra.Command {
 			}
 			// What other images and nodes are like is not the question here.
 			v.Nodes = slices.DeleteFunc(v.Nodes, func(n look.Node) bool {
-				r, _ := n.Running.Get()
-				return n.Assigned != i.Name && r.Image != i.Name
+				return n.Assigned != i.Name && n.Runs != i.Name
 			})
-			a.exit = verdict(v)
+			a.exit = images(v, i)
 			if a.json {
 				l := report.NewLines(a.out)
 				l.Image(v, i)
@@ -96,8 +95,9 @@ func (a *app) image() *cobra.Command {
 	}
 }
 
-// view reads the cluster and shows it.
-func (a *app) view(c *cobra.Command, o look.Options, text func(report.Text, *look.View), lines func(report.Lines, *look.View)) error {
+// view reads the cluster and shows it. shown is the images it is about, if it is.
+func (a *app) view(c *cobra.Command, o look.Options, text func(report.Text, *look.View), lines func(report.Lines, *look.View),
+	shown ...func(*look.View) []look.Image) error {
 	src, err := a.source()
 	if err != nil {
 		return err
@@ -107,13 +107,18 @@ func (a *app) view(c *cobra.Command, o look.Options, text func(report.Text, *loo
 		return err
 	}
 	a.exit = verdict(v)
+	for _, of := range shown {
+		a.exit = images(v, of(v)...)
+	}
 	if a.json {
 		l := report.NewLines(a.out)
 		lines(l, v)
 		l.Result(name(c), a.exit, v, nil)
 		return nil
 	}
-	text(a.text(), v)
+	t := a.text()
+	t.Range = o.Range
+	text(t, v)
 	return nil
 }
 

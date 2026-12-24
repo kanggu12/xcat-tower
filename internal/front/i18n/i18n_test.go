@@ -73,6 +73,9 @@ func TestEveryTextIsUsed(t *testing.T) {
 		}
 	}
 	for k := range en {
+		if code, ok := strings.CutSuffix(k, ".none"); ok && strings.HasPrefix(k, "why.") {
+			k = code // What it says when there is nothing to name.
+		}
 		if !used[strings.TrimSuffix(k, ".one")] {
 			t.Errorf("nothing asks for %s", k)
 		}

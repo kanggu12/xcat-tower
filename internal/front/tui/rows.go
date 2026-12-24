@@ -36,7 +36,7 @@ type pick struct {
 func (p pick) has(n look.Node) bool {
 	switch p.kind {
 	case "look":
-		return n.State.NeedsLook()
+		return n.NeedsLook()
 	case "image":
 		return n.Assigned == p.name
 	case "group":
@@ -460,7 +460,7 @@ func (m model) picked() []look.Node {
 		first := 0
 		switch m.order {
 		case byLook:
-			first = cmp.Compare(worst(a.State), worst(b.State))
+			first = cmp.Compare(worst(a), worst(b))
 		case byUp:
 			first = -cmp.Compare(up(a), up(b))
 		case byJobs:
@@ -474,10 +474,13 @@ func (m model) picked() []look.Node {
 }
 
 // worst orders the states for the list: what needs a look, what waits, the rest.
-func worst(s state.State) int {
+func worst(n look.Node) int {
+	s := n.State
 	switch {
 	case s.NeedsLook():
 		return int(s)
+	case n.NeedsLook(): // It works for now.
+		return 50
 	case s == state.Reboot || s == state.Settings || s == state.Booting:
 		return 100 + int(s)
 	case s == state.Off:
@@ -500,11 +503,13 @@ func (m model) listRows() []row {
 	for i, n := range all {
 		c := cells{name: n.Name, state: i18n.State(n.State), assigned: short[n.Assigned], jobs: report.Jobs(n)}
 		if r, ok := n.Running.Get(); ok {
-			c.running, c.up = short[r.Image], report.Age(m.view.At.Sub(r.Since))
+			c.running, c.up = short[n.Runs], report.Age(m.view.At.Sub(r.Since))
 			switch {
 			case r.Disk:
 				c.running = i18n.State(state.Disk)
-			case n.State == state.Same:
+			case n.Runs == "":
+				c.running = i18n.State(state.Unknown)
+			case n.State == state.Same || n.State == state.Settings:
 				c.running = i18n.T("nodes.same")
 			}
 		}
@@ -600,9 +605,7 @@ func shortNames(v *look.View) map[string]string {
 	}
 	for _, n := range v.Nodes {
 		add(n.Assigned)
-		if r, ok := n.Running.Get(); ok {
-			add(r.Image)
-		}
+		add(n.Runs)
 	}
 	return short
 }

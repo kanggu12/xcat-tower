@@ -4,6 +4,7 @@ Object name: rocky9.9-x86_64-install-compute
     osvers=rocky9.9
     profile=compute
     provmethod=install
+    rootfstype=
     rootimgdir=
 Object name: rocky9.9-x86_64-install-service
     addkcmdline=quiet
@@ -11,6 +12,7 @@ Object name: rocky9.9-x86_64-install-service
     osvers=rocky9.9
     profile=service
     provmethod=install
+    rootfstype=
     rootimgdir=
 Object name: rocky9.9-x86_64-netboot-compute
     addkcmdline=quiet
@@ -18,6 +20,7 @@ Object name: rocky9.9-x86_64-netboot-compute
     osvers=rocky9.9
     profile=compute
     provmethod=netboot
+    rootfstype=
     rootimgdir=/install/netboot/rocky9.9/x86_64/compute
 Object name: rocky9.9-x86_64-stateful-mgmtnode
     addkcmdline=quiet
@@ -25,6 +28,7 @@ Object name: rocky9.9-x86_64-stateful-mgmtnode
     osvers=rocky9.9
     profile=compute
     provmethod=install
+    rootfstype=
     rootimgdir=
 Object name: rocky9.9-x86_64-statelite-compute
     addkcmdline=quiet
@@ -32,4 +36,5 @@ Object name: rocky9.9-x86_64-statelite-compute
     osvers=rocky9.9
     profile=compute
     provmethod=statelite
+    rootfstype=
     rootimgdir=/install/netboot/rocky9.9/x86_64/compute

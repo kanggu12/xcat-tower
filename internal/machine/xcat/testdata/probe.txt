@@ -1,36 +1,40 @@
 cn2: xt-image
 cn2: IMAGENAME='rocky9.9-x86_64-netboot-compute'
-cn2: IMAGEUUID='282c7d8a-b568-4cfd-9330-99ca1b6cbda5'
-cn2: TIMESTAMP='Thu Dec 24 12:32:16 PM UTC 2026'
+cn2: IMAGEUUID='b39f1935-f2dd-4883-a28b-278a68d0a051'
+cn2: TIMESTAMP='Thu Dec 24 12:51:14 PM UTC 2026'
 cn2: XCATSERVER='10.78.1.1'
 cn2: HTTPPORT=80
 cn2: USEFLOWCONTROL=NO
 cn2: NODE=cn2
 cn2: 
 cn2: xt-boot
-cn2: 2e2ec7bc-1863-436a-8c0a-7456483a3598
+cn2: c50aae2e-d502-4cc4-9565-fab1dc111cec
 cn2: xt-up
-cn2: 348.34 635.03
+cn2: 164.08 292.99
 cn2: xt-args
 cn2: imgurl=http://10.78.1.1:80//install/netboot/rocky9.9/x86_64/compute/rootimg.cpio.gz rootimgchecksum=yes XCAT=10.78.1.1:3001 NODE=cn2 FC=0 XCATHTTPPORT=80 console=tty0 console=ttyS0,115200 selinux=0 quiet BOOTIF=01-52-54-00-78-01-12
 cn2: xt-root
 cn2: rootfs / tmpfs rw,relatime,mode=755,inode64 0 0
+cn2: xt-slurmd
+cn2: slurmd
 cn2: xt-end
 cn1: xt-image
 cn1: IMAGENAME='rocky9.9-x86_64-netboot-compute'
-cn1: IMAGEUUID='282c7d8a-b568-4cfd-9330-99ca1b6cbda5'
-cn1: TIMESTAMP='Thu Dec 24 12:32:16 PM UTC 2026'
+cn1: IMAGEUUID='b39f1935-f2dd-4883-a28b-278a68d0a051'
+cn1: TIMESTAMP='Thu Dec 24 12:51:14 PM UTC 2026'
 cn1: XCATSERVER='10.78.1.1'
 cn1: HTTPPORT=80
 cn1: USEFLOWCONTROL=NO
 cn1: NODE=cn1
 cn1: 
 cn1: xt-boot
-cn1: 9c5155a8-2fd1-4dff-ad57-de40fbdb3bcb
+cn1: 78fe0487-01dd-4754-af88-abe9886115f1
 cn1: xt-up
-cn1: 348.40 640.85
+cn1: 164.01 292.52
 cn1: xt-args
 cn1: imgurl=http://10.78.1.1:80//install/netboot/rocky9.9/x86_64/compute/rootimg.cpio.gz rootimgchecksum=yes XCAT=10.78.1.1:3001 NODE=cn1 FC=0 XCATHTTPPORT=80 console=tty0 console=ttyS0,115200 selinux=0 quiet BOOTIF=01-52-54-00-78-01-11
 cn1: xt-root
 cn1: rootfs / tmpfs rw,relatime,mode=755,inode64 0 0
+cn1: xt-slurmd
+cn1: slurmd
 cn1: xt-end

@@ -2,6 +2,7 @@ package xcat
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -17,6 +19,8 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/visible"
+	"github.com/kanggu12/xcat-tower/internal/machine/run"
 )
 
 // maxFile is more than any file read here has. What is larger is not one of them.
@@ -30,10 +34,31 @@ var kernelOf = regexp.MustCompile(`xcat/osimage/([^/\s]+)/`)
 type Boot struct {
 	Image fact.Of[string] // None: there is no file, or it starts no osimage.
 	At    time.Time       // When nodeset wrote it.
+	Args  string          // The kernel command line, "" where it is not known how to read it.
 }
 
-// BootFile reads what a node gets at its next boot. tftp is the site table's
-// tftpdir.
+// argsOf finds the kernel command line in a boot file: xNBA's "imgargs kernel ...",
+// petitboot's and PXELINUX's "append ...", and GRUB's "linux FILE ...".
+var argsOf = regexp.MustCompile(`(?mi)^\s*(?:imgargs\s+kernel|append|linux\S*\s+\S+)\s+(.*)$`)
+
+// args reads it.
+func args(text []byte) string {
+	m := argsOf.FindSubmatch(text)
+	if m == nil {
+		return ""
+	}
+	line := strings.TrimSpace(string(m[1]))
+	if strings.HasPrefix(line, `"`) && strings.HasSuffix(line, `"`) { // All of it in quotes, by petitboot's file.
+		line = strings.Trim(line, `"`)
+	}
+	if strings.Contains(line, `\`) {
+		return "" // Written for GRUB's own shell, which reads it in another way.
+	}
+	return line
+}
+
+// BootFile reads what a node gets at its next boot. tftp is the folder that xCAT
+// writes the files to: the node's own tftpdir, or that of the site table.
 func (x *XCAT) BootFile(tftp string, n cluster.Node) Boot {
 	var dir string
 	switch {
@@ -52,7 +77,7 @@ func (x *XCAT) BootFile(tftp string, n cluster.Node) Boot {
 	if n.Name != filepath.Base(n.Name) {
 		return Boot{Image: fact.Unknown[string](reason.New(reason.BootUnread, n.Name))}
 	}
-	text, at, err := read(func() (*os.File, error) { return os.Open(filepath.Join(tftp, dir, n.Name)) })
+	text, st, err := read(func() (*os.File, error) { return os.Open(filepath.Join(tftp, dir, n.Name)) })
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return Boot{Image: fact.None[string]()}
@@ -65,16 +90,99 @@ func (x *XCAT) BootFile(tftp string, n cluster.Node) Boot {
 	}
 	switch len(names) {
 	case 0: // "Boot from the disk", as after an installation.
-		return Boot{Image: fact.None[string](), At: at}
+		return Boot{Image: fact.None[string](), At: st.ModTime()}
 	case 1:
 		for name := range names {
-			return Boot{Image: fact.Some(name), At: at}
+			return Boot{Image: fact.Some(name), At: st.ModTime(), Args: args(text)}
 		}
 	}
-	return Boot{Image: fact.Unknown[string](reason.New(reason.BootsTwo, "")), At: at}
+	return Boot{Image: fact.Unknown[string](reason.New(reason.BootsTwo, "")), At: st.ModTime()}
 }
 
-// Packed is a diskless image as packimage left it.
+// Loads compares what the next boot of a node puts together: a kernel and an initrd,
+// which nodes load from copies, and the packed files of the image. genimage and
+// nodeset make the copies, each in its own cases, and neither packs. packed is when
+// the image was packed, or zero for one that is not.
+//
+// nil means that they belong together, a Reason of OldKernel, NewKernel or NoKernel
+// that they do not, and any other error that it cannot be told.
+func (x *XCAT) Loads(tftp string, i cluster.Image, packed time.Time) error {
+	initrd := "initrd-stateless.gz"
+	if i.Mounted() {
+		initrd = "initrd-statelite.gz"
+	}
+	for _, name := range []string{"kernel", initrd} {
+		made, copied := filepath.Join(i.RootImgDir, name), filepath.Join(tftp, "xcat/osimage", i.Name, name)
+		from, err := os.Stat(made)
+		if err != nil {
+			return loadErr(err, i)
+		}
+		to, err := os.Stat(copied)
+		if err != nil {
+			return loadErr(err, i)
+		}
+		same, err := sameFile(made, copied, from, to)
+		switch {
+		case err != nil:
+			return err
+		case !packed.IsZero() && from.ModTime().After(packed):
+			// Made again, and not packed yet. All is well while nodes load what was copied
+			// before that.
+			if same || !to.ModTime().After(packed) {
+				return reason.New(reason.NewKernel, i.Name)
+			}
+		case !same:
+			return reason.New(reason.OldKernel, i.Name)
+		}
+	}
+	return nil
+}
+
+func loadErr(err error, i cluster.Image) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return reason.New(reason.NoKernel, i.Name)
+	}
+	return err
+}
+
+// sameFile reports whether a copy still is what it was made from.
+func sameFile(from, copied string, a, b fs.FileInfo) (bool, error) {
+	// These are 100 MB for each image. One that was copied after the other was last
+	// written needs no reading.
+	if a.Size() != b.Size() || b.ModTime().After(a.ModTime()) {
+		return a.Size() == b.Size(), nil
+	}
+	f, err := os.Open(from)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	g, err := os.Open(copied)
+	if err != nil {
+		return false, err
+	}
+	defer g.Close()
+	const piece = 1 << 20
+	p, q := make([]byte, piece), make([]byte, piece)
+	for {
+		n, err := io.ReadFull(f, p)
+		m, err2 := io.ReadFull(g, q)
+		if !bytes.Equal(p[:n], q[:m]) {
+			return false, nil
+		}
+		end := func(err error) bool { return err == io.EOF || err == io.ErrUnexpectedEOF }
+		switch {
+		case end(err) && end(err2):
+			return true, nil
+		case err != nil && !end(err):
+			return false, err
+		case err2 != nil && !end(err2):
+			return false, err2
+		}
+	}
+}
+
+// Packed is an image as packimage or liteimg left it.
 type Packed struct {
 	ID   fact.Of[string] // IMAGEUUID. None: nothing is packed.
 	At   time.Time       // When it was packed.
@@ -84,13 +192,43 @@ type Packed struct {
 // packedNames are the files packimage makes, with those of older versions.
 var packedNames = []string{"rootimg.cpio.gz", "rootimg.cpio.xz", "rootimg.tar.gz", "rootimg.tar.xz", "rootimg.sfs", "rootimg.gz"}
 
-// Packed reads what is in a diskless image's folder.
+// info is where an image has its number.
+const info = "opt/xcat/xcatinfo"
+
+// listed reports whether a file is one of those that liteimg put aside, for nodes to
+// have a copy of their own that they can write to. It keeps a list of them, a line
+// for each file or folder: "IMAGE: tmpfs  /etc/ssh/". A node has the number that was
+// put aside then, and liteimg writes the new one only after that.
+func listed(list, file string) bool {
+	for line := range strings.Lines(list) {
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		if path := f[len(f)-1]; path == file || strings.HasPrefix(file, strings.TrimSuffix(path, "/")+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// changed is when a file was put where it is. A copy has the time of what it was
+// copied from, and this one of its own.
+func changed(st fs.FileInfo) time.Time {
+	return time.Unix(st.Sys().(*syscall.Stat_t).Ctim.Unix())
+}
+
+// Packed reads what is in the folder of an image that is packed.
 func (x *XCAT) Packed(i cluster.Image) Packed {
 	if !filepath.IsAbs(i.RootImgDir) {
 		return Packed{ID: fact.Unknown[string](reason.New(reason.ImageFolder, i.RootImgDir))}
 	}
+	names := packedNames
+	if i.Statelite() { // It can be in the same folder as an image that is not.
+		names = []string{"rootimg-statelite.gz"}
+	}
 	var p Packed
-	for _, name := range packedNames {
+	for _, name := range names {
 		st, err := os.Stat(filepath.Join(i.RootImgDir, name))
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
@@ -109,13 +247,32 @@ func (x *XCAT) Packed(i cluster.Image) Packed {
 	}
 	// The files of the image come from anywhere, and a link in them may point out of
 	// it, to a file of this machine. OpenInRoot does not follow such a link.
-	text, _, err := read(func() (*os.File, error) {
-		return os.OpenInRoot(filepath.Join(i.RootImgDir, "rootimg"), "opt/xcat/xcatinfo")
-	})
+	open := func(name string) func() (*os.File, error) {
+		return func() (*os.File, error) { return os.OpenInRoot(filepath.Join(i.RootImgDir, "rootimg"), name) }
+	}
+	name, written := info, fs.FileInfo.ModTime
+	if i.Statelite() {
+		list, _, err := read(open(".statelite/litefile.save"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			p.ID = fact.Unknown[string](reason.New(reason.ImageUnread, err.Error()))
+			return p
+		}
+		if listed(string(list), "/"+info) {
+			name, written = ".default/"+info, changed
+		}
+	}
+	text, st, err := read(open(name))
 	if err != nil {
 		// Packed, and its folder was deleted to save room: which build it is cannot be
 		// told from outside.
 		p.ID = fact.Unknown[string](reason.New(reason.ImageUnread, err.Error()))
+		return p
+	}
+	// packimage writes the new number first, and the packed file minutes later. In
+	// between, after a failure, and after liteimg in the same folder, the number is
+	// not that of what nodes load.
+	if written(st).After(p.At) {
+		p.ID = fact.Unknown[string](reason.New(reason.Packing, ""))
 		return p
 	}
 	id := variables(strings.Split(string(text), "\n"))["IMAGEUUID"]
@@ -127,25 +284,69 @@ func (x *XCAT) Packed(i cluster.Image) Packed {
 	return p
 }
 
-// read returns the text of a small regular file and when it was written.
-func read(open func() (*os.File, error)) ([]byte, time.Time, error) {
+// Folder is the folder that a path leads to with every link followed, or "" when
+// it leads to none.
+func (x *XCAT) Folder(dir string) string {
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return ""
+	}
+	return real
+}
+
+// Here reports whether a name or an address is this machine's. xCAT may have the
+// management node itself as the server of a node. Without an answer it is not: the
+// files of that server are then said to be on it, and not taken for these.
+func (x *XCAT) Here(ctx context.Context, host string) bool {
+	if name, err := os.Hostname(); err == nil {
+		short, _, _ := strings.Cut(name, ".")
+		if host == name || host == short {
+			return true
+		}
+	}
+	// getent looks where xCAT does: in /etc/hosts first, on most systems.
+	found, err := x.Run.Run(ctx, run.Cmd{Args: []string{"getent", "ahosts", host}, Timeout: 10 * time.Second})
+	if err != nil {
+		return false
+	}
+	own, err := x.Run.Run(ctx, run.Cmd{Args: []string{"ip", "-o", "addr", "show"}, Timeout: 10 * time.Second})
+	if err != nil {
+		return false
+	}
+	mine := map[string]bool{}
+	for line := range strings.Lines(own.Stdout) { // "2: eth0    inet 10.0.0.1/24 brd ..."
+		if f := strings.Fields(line); len(f) > 3 {
+			address, _, _ := strings.Cut(f[3], "/")
+			mine[address] = true
+		}
+	}
+	for line := range strings.Lines(found.Stdout) { // "10.0.0.1        STREAM mn1"
+		if f := strings.Fields(line); len(f) > 0 && mine[f[0]] {
+			return true
+		}
+	}
+	return false
+}
+
+// read returns the text of a small regular file, and what is known about the file.
+func read(open func() (*os.File, error)) ([]byte, fs.FileInfo, error) {
 	f, err := open()
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, nil, err
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, nil, err
 	}
 	if !st.Mode().IsRegular() || st.Size() > maxFile {
-		return nil, time.Time{}, fmt.Errorf("%s is not a small file", f.Name())
+		return nil, nil, fmt.Errorf("%s is not a small file", f.Name())
 	}
 	text, err := io.ReadAll(io.LimitReader(f, maxFile))
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, nil, err
 	}
-	return bytes.ToValidUTF8(text, nil), st.ModTime(), nil
+	return []byte(visible.Text(string(text))), st, nil
 }
 
 // Missing returns the commands of xCAT's that this program calls and that are not

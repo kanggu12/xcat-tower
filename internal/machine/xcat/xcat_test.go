@@ -22,6 +22,7 @@ type told struct {
 	answers map[string]string // By the command's name.
 	fails   map[string]error
 	stderr  string
+	takes   time.Duration
 	mu      sync.Mutex
 	calls   []string
 }
@@ -31,6 +32,7 @@ func (f *told) Run(_ context.Context, c run.Cmd) (run.Result, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, strings.Join(c.Args, " "))
 	f.mu.Unlock()
+	time.Sleep(f.takes)
 	return run.Result{Stdout: f.answers[name], Stderr: f.stderr}, f.fails[name]
 }
 
@@ -56,7 +58,7 @@ func TestNodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := cluster.Node{Name: "cn1", Groups: []string{"compute", "all"}, Arch: "x86_64", Mgt: "ipmi", Netboot: "xnba",
-		Assigned: "rocky9.9-x86_64-netboot-compute", Status: "booted", StatusAt: time.Date(2026, 12, 24, 12, 37, 28, 0, time.UTC)}
+		Assigned: "rocky9.9-x86_64-netboot-compute", Status: "booted", StatusAt: time.Date(2026, 12, 24, 13, 26, 7, 0, time.UTC)}
 	if len(got) != 3 || !reflect.DeepEqual(got[0], want) {
 		t.Errorf("got %+v", got)
 	}
@@ -121,6 +123,16 @@ func TestStatusAndServiceNode(t *testing.T) {
 	}
 }
 
+// One field that somebody filled in by hand is no reason to say nothing about all
+// the nodes.
+func TestAStrangeStatusTimeIsNoTime(t *testing.T) {
+	x, _ := with(map[string]string{"nodels": "n1\n", "lsdef": one("n1", map[string]string{"status": "booted", "statustime": "yesterday", "tftpdir": "/tftp2"})})
+	got, err := x.Nodes(t.Context())
+	if err != nil || len(got) != 1 || got[0].Status != "booted" || !got[0].StatusAt.IsZero() || got[0].TFTPDir != "/tftp2" {
+		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
 // Whatever is not understood is an error. None of it may become a node, or a
 // shorter list of nodes.
 func TestAnAnswerThatCannotBeReadIsAnError(t *testing.T) {
@@ -135,7 +147,6 @@ func TestAnAnswerThatCannotBeReadIsAnError(t *testing.T) {
 		"a node with no name":       "Object name: \n",
 		"a blank before a name":     "Object name:  n1\n" + strings.TrimPrefix(good, "Object name: n1\n"),
 		"an attribute with no node": "    arch=x86_64\n",
-		"a time that is none":       one("n1", map[string]string{"statustime": "yesterday"}),
 	} {
 		x, _ := with(map[string]string{"lsdef": answer, "nodels": "n1\n"})
 		if got, err := x.Nodes(t.Context()); err == nil {

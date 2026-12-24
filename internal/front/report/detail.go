@@ -1,6 +1,7 @@
 package report
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
 	"github.com/kanggu12/xcat-tower/internal/core/nodes"
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/engine/doctor"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
@@ -48,24 +50,37 @@ func (t Text) Node(v *look.View) {
 // NodeRows is what there is to say about a node. The screen shows the same.
 func NodeRows(v *look.View, n look.Node) []Row {
 	rows := []Row{{i18n.T("node.why"), i18n.Why(n.Why), ""}}
+	why := func(err error) string { // Once is enough.
+		if text := i18n.Why(err); text != rows[0].Value {
+			return text
+		}
+		return ""
+	}
 	if r, ok := n.Running.Get(); ok {
-		image := r.Image
+		image := cmp.Or(n.Runs, i18n.State(state.Unknown))
 		if r.Disk {
 			image = i18n.State(state.Disk)
 		}
 		rows = append(rows, Row{i18n.T("node.running"), image, i18n.T("node.up", Age(v.At.Sub(r.Since)))})
 	} else {
-		rows = append(rows, Row{i18n.T("node.running"), i18n.State(state.Unknown), i18n.Why(n.Running.Why())})
+		rows = append(rows, Row{i18n.T("node.running"), i18n.State(state.Unknown), why(n.Running.Why())})
 	}
 	assigned, boots := n.Assigned, ""
 	if assigned == "" {
 		assigned = i18n.State(state.Unassigned)
 	}
 	switch name, ok := n.Boot.Image.Get(); {
+	case ok && name == n.Assigned && n.Loads != nil:
+		boots = why(n.Loads)
 	case ok && name == n.Assigned:
 		boots = i18n.T("node.boot.same")
 	case ok:
 		boots = i18n.T("node.boot.other", name)
+	case n.Assigned == "":
+	case n.Boot.Image.IsNone():
+		boots = why(reason.New(reason.BootsNothing, ""))
+	default: // It can be right for now, and what it starts next is not known.
+		boots = why(n.Boot.Image.Why())
 	}
 	rows = append(rows, Row{i18n.T("node.assigned"), assigned, boots})
 	switch on, ok := n.Power.Get(); {
@@ -78,7 +93,7 @@ func NodeRows(v *look.View, n look.Node) []Row {
 	}
 	status := ""
 	if !n.StatusAt.IsZero() {
-		status = i18n.T("node.ago", Age(v.At.Sub(n.StatusAt)))
+		status = Ago(v.At.Sub(n.StatusAt))
 	}
 	rows = append(rows, Row{i18n.T("node.status"), n.Status, status})
 	switch q, ok := n.Queue.Get(); {
@@ -90,8 +105,8 @@ func NodeRows(v *look.View, n look.Node) []Row {
 		rows = append(rows, Row{i18n.T("node.scheduler"), q.State, strings.TrimSpace(note + "  " + q.Reason)})
 	case n.Queue.IsNone():
 		rows = append(rows, Row{i18n.T("node.scheduler"), i18n.T("node.outside"), ""})
-	case v.QueueErr != nil:
-		rows = append(rows, Row{i18n.T("node.scheduler"), i18n.State(state.Unknown), i18n.Why(v.QueueErr)})
+	case n.Queue.Why() != fact.ErrNotAsked:
+		rows = append(rows, Row{i18n.T("node.scheduler"), i18n.State(state.Unknown), i18n.Why(n.Queue.Why())})
 	}
 	return append(rows, Row{i18n.T("node.groups"), strings.Join(n.Groups, ", "), ""})
 }
@@ -110,8 +125,8 @@ func Used(v *look.View) map[string]*Uses {
 			u.Assigned = append(u.Assigned, n.Name)
 		}
 		// By its name: the build under that name can be another by now.
-		if r, _ := n.Running.Get(); all[r.Image] != nil {
-			all[r.Image].Running = append(all[r.Image].Running, n.Name)
+		if u := all[n.Runs]; u != nil {
+			u.Running = append(u.Running, n.Name)
 		}
 	}
 	for _, u := range all {
@@ -141,7 +156,7 @@ func (t Text) Images(v *look.View) {
 	var rows [][]string
 	for _, i := range Sorted(v) {
 		packed, size, note := "", "", ""
-		if i.Diskless() {
+		if i.Packs() {
 			switch {
 			case i.Packed.ID.IsNone():
 				note = i18n.T("images.unpacked")
@@ -149,7 +164,7 @@ func (t Text) Images(v *look.View) {
 				note = i18n.Why(i.Packed.ID.Why())
 			}
 			if !i.Packed.At.IsZero() {
-				packed, size = i18n.T("node.ago", Age(v.At.Sub(i.Packed.At))), Size(i.Packed.Size)
+				packed, size = Ago(v.At.Sub(i.Packed.At)), Size(i.Packed.Size)
 			}
 		}
 		u := used[i.Name]
@@ -162,13 +177,13 @@ func (t Text) Images(v *look.View) {
 // ImageRows is what there is to say about an osimage, without its nodes.
 func ImageRows(v *look.View, i look.Image) []Row {
 	rows := []Row{{i18n.T("image.kind"), i.Provmethod, ""}, {i18n.T("image.os"), strings.TrimSpace(i.OS + " " + i.Arch), ""}}
-	if i.Diskless() {
+	if i.Packs() {
 		id, _ := i.Packed.ID.Get()
 		switch {
 		case i.Packed.At.IsZero():
 			rows = append(rows, Row{i18n.T("image.packed"), i18n.T("images.unpacked"), ""})
 		default:
-			rows = append(rows, Row{i18n.T("image.packed"), i.Packed.At.Local().Format("2006-01-02 15:04"), i18n.T("node.ago", Age(v.At.Sub(i.Packed.At)))},
+			rows = append(rows, Row{i18n.T("image.packed"), i.Packed.At.Local().Format("2006-01-02 15:04"), Ago(v.At.Sub(i.Packed.At))},
 				Row{i18n.T("image.size"), Size(i.Packed.Size), ""})
 		}
 		if i.Packed.ID.Known() {
@@ -263,8 +278,14 @@ func Checked(c doctor.Check) string {
 		n, _ := strconv.ParseInt(free, 10, 64)
 		return i18n.T("doctor.space.free", dir, Size(n))
 	case doctor.Nodes:
-		answer, on, _ := strings.Cut(c.About, "/")
-		return i18n.T("doctor.nodes.answer", answer, on)
+		n := append(strings.Split(c.About, "/"), "", "")
+		if !c.OK.Known() {
+			return i18n.T("doctor.nodes.off", n[2])
+		}
+		if n[2] == "0" {
+			return i18n.T("nodes.none")
+		}
+		return i18n.T("doctor.nodes.answer", n[0], n[1])
 	case doctor.Images:
 		if !ok {
 			return i18n.T("doctor.images.bad", c.About)

@@ -26,6 +26,41 @@ func MissingArgs(cmdline, added string) []string {
 	return missing
 }
 
+// added are the arguments that differ between two boots of the same osimage, or
+// that xCAT and the boot loaders put there by themselves.
+var added = map[string]bool{"BOOT_IMAGE": true, "BOOTIF": true, "initrd": true, "imgurl": true, "rootimgchecksum": true, "XCAT": true,
+	"XCATHTTPPORT": true, "NODE": true, "FC": true, "NFSROOT": true, "root": true, "STATEMNT": true, "MNTOPTS": true,
+	"ifname": true, "ip": true, "netdev": true}
+
+// ExtraArgs returns what a node was started with and what its boot file does not
+// give it any more. given is the line in that file, "" when it was not read.
+func ExtraArgs(cmdline, given string) []string {
+	if given == "" {
+		return nil
+	}
+	var extra []string
+	have := map[string]int{}
+	loader := map[string]bool{} // Arguments whose value the boot loader fills in: NODE=${...}.
+	for _, a := range words(given) {
+		have[a]++
+		if key, value, _ := strings.Cut(a, "="); strings.Contains(value, "$") {
+			loader[key] = true
+		}
+	}
+	for _, a := range words(cmdline) {
+		key, _, _ := strings.Cut(a, "=")
+		if added[key] || loader[key] {
+			continue
+		}
+		if have[a] == 0 {
+			extra = append(extra, a)
+			continue
+		}
+		have[a]--
+	}
+	return extra
+}
+
 // words cuts a kernel command line at its blanks, but for those inside quotes.
 func words(line string) []string {
 	var all []string

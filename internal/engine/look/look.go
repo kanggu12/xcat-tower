@@ -5,7 +5,9 @@ package look
 import (
 	"cmp"
 	"context"
+	"errors"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +33,9 @@ type Source interface {
 	Queue(ctx context.Context) (Queue, error)
 	BootFile(tftp string, n cluster.Node) xcat.Boot
 	Packed(i cluster.Image) xcat.Packed
+	Loads(tftp string, i cluster.Image, packed time.Time) error // As xcat.Loads.
+	Folder(dir string) string                                   // With every link followed, or "" when it leads nowhere.
+	Here(ctx context.Context, host string) bool                 // The name or address is this machine's.
 }
 
 // Queue is what the scheduler says.
@@ -49,7 +54,58 @@ type Node struct {
 	Running fact.Of[state.Running]
 	Power   fact.Of[bool]
 	Boot    xcat.Boot
+	Loads   error               // As xcat.Loads, for the image that its boot file names. nil too where that was not asked.
 	Queue   fact.Of[queue.Node] // None: the scheduler does not have it.
+	Runs    string              // The osimage that it runs, or "" where there is none, or it is not known.
+	Placed  time.Time           // When it was given what it is assigned, or zero.
+	Late    bool                // It has waited for its next boot for long.
+	Blind   bool                // Its boot file is here and could not be read, so its next boot is not known.
+}
+
+// late is how long a node may wait for its next boot before somebody should look.
+const late = 24 * time.Hour
+
+// NeedsLook reports whether somebody should look at the node now.
+func (n Node) NeedsLook() bool { return n.State.NeedsLook() || n.Late || n.Blind }
+
+// Changed is how the kernel arguments of a node differ from those that its next
+// boot gives it: what it lacks, and what it has too much.
+func (v *View) Changed(n Node) (missing, extra []string) {
+	r, _ := n.Running.Get()
+	return state.MissingArgs(r.Args, v.Images[n.Assigned].KernelArgs), state.ExtraArgs(r.Args, n.Boot.Args)
+}
+
+// Unread returns the nodes whose boot file was not read.
+func (v *View) Unread() []Node {
+	var all []Node
+	for _, n := range v.Nodes {
+		if n.Assigned != "" && !n.Boot.Image.Known() {
+			all = append(all, n)
+		}
+	}
+	return all
+}
+
+// BootErr is why the next boot of a node is not known, for the first such node, or
+// nil when it is known for all of them.
+func (v *View) BootErr() error {
+	for _, n := range v.Nodes {
+		if n.Assigned == "" {
+			continue
+		}
+		if why := n.bootErr(); why != nil {
+			return why
+		}
+	}
+	return nil
+}
+
+// bootErr is why it is not known what the node starts next.
+func (n Node) bootErr() error {
+	if why := n.Boot.Image.Why(); why != nil {
+		return why
+	}
+	return loaded(n.Loads).Why()
 }
 
 // Image is an osimage and what is packed under its name.
@@ -81,13 +137,16 @@ type Options struct {
 // Look reads everything. An error means that there is nothing to show. What a
 // single node or image did not tell is in the view as not known.
 func Look(ctx context.Context, src Source, o Options) (*View, error) {
-	r := &reading{src: src, images: map[string]Image{}, running: map[string]fact.Of[state.Running]{}}
+	r := &reading{src: src, images: map[string]Image{}, running: map[string]fact.Of[state.Running]{},
+		own: map[string]bool{}, folders: map[string]string{}}
 	if err := r.database(ctx, o); err != nil {
 		return nil, err
 	}
-	names := make([]string, len(r.nodes))
-	for i, n := range r.nodes {
-		names[i] = n.Name
+	names := make([]string, 0, len(r.nodes))
+	for _, n := range r.nodes {
+		if !n.Device() || o.Power { // A switch would only use up the time that ssh waits.
+			names = append(names, n.Name)
+		}
 	}
 
 	// The scheduler answers while the nodes are asked. One that is gone takes long
@@ -111,16 +170,23 @@ func Look(ctx context.Context, src Source, o Options) (*View, error) {
 		}
 	}
 	r.running = src.Running(ctx, names, heard)
+	// What was stopped half way looks like nodes that do not answer.
+	if ctx.Err() != nil {
+		return nil, reason.New(reason.Stopped, "")
+	}
 
 	// A BMC is slow to answer, and as a rule only a silent node is worth it.
 	var ask []cluster.Node
 	for _, n := range r.nodes {
-		if o.Power || !r.running[n.Name].Known() {
+		if o.Power || !n.Device() && !r.running[n.Name].Known() {
 			ask = append(ask, n)
 		}
 	}
 	r.power = src.Power(ctx, ask)
 	q := <-queued
+	if ctx.Err() != nil {
+		return nil, reason.New(reason.Stopped, "")
+	}
 	r.queue, r.queueErr = q.queue, q.err
 	r.scheduler()
 	return r.view(), nil
@@ -132,13 +198,17 @@ type reading struct {
 	version  string
 	site     map[string]string
 	nodes    []cluster.Node
+	known    []string    // Every node of xCAT, by name, also outside of the range.
 	boots    []xcat.Boot // Of the nodes, in their order.
+	loads    []error     // The same, as xcat.Loads.
 	images   map[string]Image
 	running  map[string]fact.Of[state.Running]
 	power    map[string]fact.Of[bool]
 	queue    Queue
 	queueErr error
-	all      bool // Everything has answered, or will not.
+	all      bool              // Everything has answered, or will not.
+	own      map[string]bool   // Servers, and whether they are this machine.
+	folders  map[string]string // Folders, and where they really are.
 }
 
 // database reads what the management node knows by itself.
@@ -170,6 +240,11 @@ func (r *reading) database(ctx context.Context, o Options) error {
 			return err
 		}
 	}
+	for _, n := range r.nodes { // All of them: two names can be one in the scheduler, whichever is looked at.
+		if !n.Device() {
+			r.known = append(r.known, n.Name)
+		}
+	}
 	if o.Range != "" {
 		wanted := make(map[string]bool, len(only))
 		for _, n := range only {
@@ -181,27 +256,67 @@ func (r *reading) database(ctx context.Context, o Options) error {
 	assigned := map[string]bool{}
 	for _, n := range r.nodes {
 		assigned[n.Assigned] = true
-		r.boots = append(r.boots, r.boot(n))
 	}
 	for _, i := range images {
 		image := Image{Image: i}
-		if i.Diskless() && (o.Packed || assigned[i.Name]) {
+		if i.Packs() && (o.Packed || assigned[i.Name]) {
 			image.Packed = r.src.Packed(i)
 		}
 		r.images[i.Name] = image
 	}
+	loads := map[[2]string]error{} // By the folder that is loaded from, and the image.
+	for _, n := range r.nodes {
+		tftp := cmp.Or(n.TFTPDir, r.site["tftpdir"], "/tftpboot")
+		boot := r.boot(ctx, tftp, n)
+		r.boots = append(r.boots, boot)
+		// The kernel only matters where the boot file has the right image load it.
+		image := r.images[n.Assigned]
+		if !fact.Is(boot.Image, n.Assigned) || !image.Diskless() && !image.Statelite() {
+			r.loads = append(r.loads, nil)
+			continue
+		}
+		key := [2]string{tftp, n.Assigned}
+		if _, ok := loads[key]; !ok {
+			loads[key] = r.src.Loads(tftp, image.Image, image.Packed.At)
+		}
+		r.loads = append(r.loads, loads[key])
+	}
 	return nil
 }
 
+// loaded reads what a comparison of the kernels said.
+func loaded(err error) fact.Of[bool] {
+	var r *reason.Reason
+	switch {
+	case err == nil:
+		return fact.Some(true)
+	case errors.As(err, &r) && (r.Code == reason.OldKernel || r.Code == reason.NewKernel || r.Code == reason.NoKernel):
+		return fact.Some(false)
+	}
+	return fact.Unknown[bool](err)
+}
+
 // boot reads the boot file of a node that is assigned something.
-func (r *reading) boot(n cluster.Node) xcat.Boot {
+func (r *reading) boot(ctx context.Context, tftp string, n cluster.Node) xcat.Boot {
 	switch {
 	case n.Assigned == "":
 		return xcat.Boot{}
-	case n.ServiceNode != "" && off(r.site["sharedtftp"]):
+	// The node's server can be the management node itself, by one of its addresses.
+	case n.ServiceNode != "" && off(r.site["sharedtftp"]) && !r.here(ctx, n.ServiceNode):
 		return xcat.Boot{Image: fact.Unknown[string](reason.New(reason.OnServiceN, n.ServiceNode))}
 	}
-	return r.src.BootFile(cmp.Or(r.site["tftpdir"], "/tftpboot"), n)
+	return r.src.BootFile(tftp, n)
+}
+
+// here reports whether a server of nodes is this machine. Each name is looked up
+// once, however many nodes have it.
+func (r *reading) here(ctx context.Context, server string) bool {
+	if is, ok := r.own[server]; ok {
+		return is
+	}
+	is := server == r.site["master"] || r.src.Here(ctx, server)
+	r.own[server] = is
+	return is
 }
 
 // scheduler judges whether what the scheduler said can be believed.
@@ -210,14 +325,21 @@ func (r *reading) scheduler() {
 	if r.queueErr != nil {
 		return
 	}
+	answered, silent, slurmd := false, false, false
+	for _, n := range r.nodes {
+		live, ok := r.running[n.Name].Get()
+		answered, slurmd = answered || ok, slurmd || live.Slurmd
+		silent = silent || !ok && !n.Device() && !fact.Is(r.power[n.Name], false)
+	}
 	if r.queue.Kind == "" {
 		// Not finding Slurm's commands is no proof that there is no Slurm. Taken for
 		// one, it would have nodes with jobs restarted.
-		if !r.queue.Sure && slices.ContainsFunc(r.nodes, func(n cluster.Node) bool {
-			live, _ := r.running[n.Name].Get()
-			return live.Slurmd
-		}) {
+		switch {
+		case r.queue.Sure:
+		case slurmd:
 			r.queueErr = reason.New(reason.NoSlurm, "")
+		case silent && !answered:
+			r.queueErr = reason.New(reason.NoSlurmSeen, "")
 		}
 		return
 	}
@@ -227,13 +349,14 @@ func (r *reading) scheduler() {
 			return
 		}
 	}
-	for name := range r.queue.Nodes {
-		// Only nodes that run its daemon should be there. Without any, these are nodes
-		// that it has nothing to do with.
-		if slices.ContainsFunc(r.nodes, func(n cluster.Node) bool { live, _ := r.running[n.Name].Get(); return live.Slurmd }) {
-			r.queueErr = reason.New(reason.QueueNames, name)
+	// Only nodes that run its daemon should be there. Without any, these are nodes
+	// that it has nothing to do with.
+	if slurmd {
+		other := ""
+		if len(r.queue.Nodes) > 0 {
+			other = slices.Min(slices.Collect(maps.Keys(r.queue.Nodes)))
 		}
-		return
+		r.queueErr = reason.New(reason.QueueNames, other)
 	}
 }
 
@@ -241,18 +364,21 @@ func (r *reading) scheduler() {
 func (r *reading) view() *View {
 	v := &View{At: time.Now(), Version: r.version, Images: r.images, Scheduler: r.queue.Kind, QueueErr: r.queueErr}
 	v.Nodes = make([]Node, 0, len(r.nodes))
-	for i, n := range r.nodes {
-		node := Node{Node: n, Running: r.running[n.Name], Power: r.power[n.Name], Boot: r.boots[i]}
-		if r.queueErr != nil {
-			node.Queue = fact.Unknown[queue.Node](r.queueErr)
-		} else if r.queue.Kind != "" {
-			if q, ok := r.queue.Nodes[r.queue.Name(n.Name)]; ok {
-				node.Queue = fact.Some(q)
-			} else {
-				node.Queue = fact.None[queue.Node]()
-			}
+	shared := map[string]int{} // How many nodes have each name in the scheduler.
+	if r.queue.Kind != "" && r.queueErr == nil {
+		for _, name := range r.known {
+			shared[r.queue.Name(name)]++
 		}
-		v.judge(&node)
+	}
+	for i, n := range r.nodes {
+		node := Node{Node: n, Running: r.running[n.Name], Power: r.power[n.Name], Boot: r.boots[i], Loads: r.loads[i]}
+		switch {
+		case r.queueErr != nil:
+			node.Queue = fact.Unknown[queue.Node](r.queueErr)
+		case r.queue.Kind != "":
+			node.Queue = r.queued(n.Name, shared)
+		}
+		v.judge(&node, r.same(node, r.images[n.Assigned]))
 		if node.State == state.NoAnswer && !r.all {
 			// Its BMC is asked last. Until then it could be one that is switched off.
 			node.State, node.Why = state.Unread, nil
@@ -262,8 +388,52 @@ func (r *reading) view() *View {
 	return v
 }
 
+// queued is what the scheduler says about one node.
+func (r *reading) queued(node string, shared map[string]int) fact.Of[queue.Node] {
+	name := r.queue.Name(node)
+	if shared[name] > 1 { // n1.a and n1.b are both n1 there, and one of them has the jobs.
+		return fact.Unknown[queue.Node](reason.New(reason.SameName, name))
+	}
+	if q, ok := r.queue.Nodes[name]; ok {
+		return fact.Some(q)
+	}
+	if live, _ := r.running[node].Get(); live.Slurmd {
+		return fact.Unknown[queue.Node](reason.New(reason.NotListed, ""))
+	}
+	return fact.None[queue.Node]()
+}
+
+// same reports whether a node was started from the folder of an image.
+func (r *reading) same(n Node, i Image) fact.Of[bool] {
+	live, _ := n.Running.Get()
+	from := live.Root.Folder
+	if from == "" || i.RootImgDir == "" {
+		return fact.Unknown[bool](nil)
+	}
+	// The boot file has the folder as the node gets it, which need not be the way that
+	// leads there on this machine: an NFS server can have it elsewhere.
+	if from == path.Clean(i.RootImgDir) || fact.Is(n.Boot.Image, i.Name) && from == state.RootOf(n.Boot.Args).Folder {
+		return fact.Some(true)
+	}
+	a, b := r.folder(from), r.folder(i.RootImgDir)
+	if a == "" || b == "" {
+		return fact.Unknown[bool](nil) // One of them is not here to be looked at.
+	}
+	return fact.Some(a == b)
+}
+
+// folder follows the links in a path, once for each.
+func (r *reading) folder(dir string) string {
+	real, ok := r.folders[dir]
+	if !ok {
+		real = r.src.Folder(dir)
+		r.folders[dir] = real
+	}
+	return real
+}
+
 // judge decides what to say about a node.
-func (v *View) judge(node *Node) {
+func (v *View) judge(node *Node, same fact.Of[bool]) {
 	n, running := node.Node, node.Running
 	image, defined := v.Images[n.Assigned]
 	id := image.Packed.ID
@@ -271,38 +441,89 @@ func (v *View) judge(node *Node) {
 		id = fact.None[string]() // The definition is gone; the name is left behind.
 	}
 	// Whichever came last is when the node was given what it should run now.
+	node.Placed = later(node.Boot.At, image.Packed.At)
 	placed := fact.Unknown[time.Time](nil)
-	if at := later(node.Boot.At, image.Packed.At); !at.IsZero() {
-		placed = fact.Some(at)
+	if !node.Placed.IsZero() {
+		placed = fact.Some(node.Placed)
 	}
 	node.State = state.Judge(state.Facts{
-		Assigned: n.Assigned, Installs: defined && image.Provmethod == "install", AssignedID: id,
-		BootFile: node.Boot.Image, Placed: placed, KernelArgs: image.KernelArgs, Running: running, Power: node.Power,
+		Assigned: n.Assigned, Installs: defined && image.Provmethod == "install", Statelite: image.Statelite(), Mounted: image.Mounted(),
+		AssignedID: id, SameFolder: same, BootFile: node.Boot.Image, BootArgs: node.Boot.Args, Loads: loaded(node.Loads),
+		Placed: placed, KernelArgs: image.KernelArgs, Running: running, Power: node.Power,
 		Status: n.Status, StatusAt: n.StatusAt, Now: v.At,
 	})
+	r, _ := running.Get()
+	if node.Runs = v.runs(r); node.State == state.Same || node.State == state.Settings {
+		node.Runs = n.Assigned
+	}
 	switch node.State {
 	case state.NoAnswer:
 		node.Why = running.Why()
 	case state.Unknown:
 		node.Why = unread(id, running, node.Boot.Image)
 	case state.Reboot, state.Different:
-		r, _ := running.Get()
 		switch {
-		case r.Image == n.Assigned:
+		case node.Runs == n.Assigned:
 			node.Why = reason.New(reason.PackedAgain, "")
 		case node.State == state.Different:
-			node.Why = reason.New(reason.Runs, r.Image)
+			node.Why = reason.New(reason.Runs, cmp.Or(node.Runs, r.Root.Folder))
 		}
+		node.Late = node.State == state.Reboot && !node.Placed.IsZero() && v.At.Sub(node.Placed) > late
 	case state.Settings:
-		r, _ := running.Get()
-		node.Why = reason.New(reason.WithoutArgs, strings.Join(state.MissingArgs(r.Args, image.KernelArgs), " "))
+		missing, extra := v.Changed(*node)
+		unwritten := state.MissingArgs(node.Boot.Args, image.KernelArgs)
+		switch {
+		case len(unwritten) > 0 && node.Boot.Args != "": // A restart alone does not change it.
+			node.Why = reason.New(reason.NoArgsYet, strings.Join(unwritten, " "))
+		case len(missing) > 0:
+			node.Why = reason.New(reason.WithoutArgs, strings.Join(missing, " "))
+		default:
+			node.Why = reason.New(reason.WithArgs, strings.Join(extra, " "))
+		}
+		// The time of the boot file is that of the change only when the file has it.
+		if len(unwritten) == 0 && !node.Boot.At.IsZero() {
+			node.Late = v.At.Sub(node.Boot.At) > late
+		}
 	case state.Misplaced:
-		node.Why = misplaced(n, defined, image, node.Boot.Image)
+		node.Why = misplaced(*node, defined, image)
 	}
+	// Files on service nodes are not read by this version. That is said once for all
+	// of them, and is no fault of the node.
+	var on *reason.Reason
+	why := node.bootErr()
+	if n.Assigned != "" && why != nil && !(errors.As(why, &on) && on.Code == reason.OnServiceN) {
+		if node.Blind = true; node.Why == nil {
+			node.Why = why
+		}
+	}
+}
+
+// runs is the osimage that a node was started from, or "" when that is not known.
+func (v *View) runs(r state.Running) string {
+	i, ok := v.Images[r.Image]
+	if !ok || r.Args == "" || i.Statelite() == r.Root.Statelite {
+		return r.Image
+	}
+	// Two osimages can have one folder, as those that copycds makes do. The name in
+	// the files is that of the one that was packed last. How the node was started tells
+	// them apart.
+	found := ""
+	for name, i := range v.Images {
+		if i.Statelite() == r.Root.Statelite && path.Clean(i.RootImgDir) == r.Root.Folder {
+			if found != "" {
+				return ""
+			}
+			found = name
+		}
+	}
+	return found
 }
 
 // unread is why it cannot be told whether a node runs its image.
 func unread(id fact.Of[string], running fact.Of[state.Running], boot fact.Of[string]) error {
+	if !running.Known() {
+		return running.Why()
+	}
 	if !id.Known() {
 		return id.Why()
 	}
@@ -313,15 +534,17 @@ func unread(id fact.Of[string], running fact.Of[state.Running], boot fact.Of[str
 }
 
 // misplaced is what the next boot of a node would give it instead.
-func misplaced(n cluster.Node, defined bool, image Image, boot fact.Of[string]) error {
-	name, has := boot.Get()
+func misplaced(n Node, defined bool, image Image) error {
+	name, has := n.Boot.Image.Get()
 	switch {
 	case !defined:
 		return reason.New(reason.Undefined, n.Assigned)
-	case image.Packed.ID.IsNone():
+	case image.Packs() && image.Packed.ID.IsNone():
 		return reason.New(reason.NotPacked, n.Assigned)
-	case has:
+	case has && name != n.Assigned:
 		return reason.New(reason.BootsOther, name)
+	case has: // The right image, with a kernel that is not its own.
+		return n.Loads
 	}
 	return reason.New(reason.BootsNothing, "")
 }

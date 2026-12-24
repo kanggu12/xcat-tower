@@ -328,7 +328,7 @@ func (m model) nodeMap(p pick, w int) []string {
 	var b strings.Builder
 	cells := 0
 	for part := range slices.Chunk(all, each) {
-		s := slices.MinFunc(part, func(a, b look.Node) int { return worst(a.State) - worst(b.State) }).State
+		s := slices.MinFunc(part, func(a, b look.Node) int { return worst(a) - worst(b) }).State
 		b.WriteString(fg(m.th.Of(s), m.cell(s)))
 		cells++
 		switch {

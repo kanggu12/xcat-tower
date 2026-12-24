@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kanggu12/xcat-tower/internal/core/fact"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
 )
@@ -44,6 +45,25 @@ func TestAllGoesWell(t *testing.T) {
 	}
 	if len(w.events) > 1500 {
 		t.Errorf("%d events for 200 nodes", len(w.events))
+	}
+}
+
+// What is said about a node that nodeset has not given its image.
+func TestWhatIsLacking(t *testing.T) {
+	some, no := fact.Some[string], fact.Unknown[string](errors.New("x"))
+	for _, c := range []struct {
+		p    Placed
+		want task.Why
+	}{
+		{Placed{Assigned: some("old"), Boots: some("old"), Loads: fact.Some(true)}, task.Why{Code: reason.NotAssigned, About: "old"}},
+		{Placed{Assigned: some("new"), Boots: some("old"), Loads: fact.Some(true)}, task.Why{Code: reason.BootsOther, About: "old"}},
+		{Placed{Assigned: some("new"), Boots: fact.None[string](), Loads: fact.Some(false)}, task.Why{Code: reason.BootsNothing}},
+		{Placed{Assigned: some("new"), Boots: some("new"), Loads: fact.Some(false)}, task.Why{Code: reason.OldKernel, About: "new"}},
+		{Placed{Assigned: some("new"), Boots: no}, task.Why{Code: reason.NotAssigned, About: "new"}},
+	} {
+		if got := c.p.lacks("new"); got != c.want {
+			t.Errorf("%v: got %v, want %v", c.p, got, c.want)
+		}
 	}
 }
 
@@ -390,6 +410,31 @@ func TestARestartWhileNobodyLooks(t *testing.T) {
 	}
 	if readies != 2 || w.restarts["n001"] != 1 {
 		t.Errorf("made ready %d times, and restarted %d times", readies, w.restarts["n001"])
+	}
+}
+
+// The process was killed when it was about to have a node go down, and then the task is
+// aborted. The node goes on as if nothing had been, and does not go down for nobody.
+func TestAbortBeforeItWasTold(t *testing.T) {
+	for _, state := range []State{Leaving, Booting, Halting} {
+		p := plan(1)
+		if state == Halting {
+			p.Assign, p.Boot, p.Back, p.Off = false, false, false, true
+		}
+		p.Nodes[0].Leave = state == Leaving
+		w := newWorld(t, 26, p)
+		w.start("")
+		for w.run.Nodes["n001"].State != state {
+			w.step(time.Second)
+		}
+		w.kill()
+		w.pending = nil // It has not come to that.
+		w.start(Abort)
+		w.till(time.Hour)
+		w.want(task.Stopped, Aborting, map[State]int{Waiting: 1})
+		if m := w.nodes["n001"]; w.restarts["n001"] != 0 || !m.up || m.drain || m.assigned != p.Nodes[0].Had {
+			t.Errorf("%s: restarted %d times, up %v, out %v, assigned %s", state, w.restarts["n001"], m.up, m.drain, m.assigned)
+		}
 	}
 }
 

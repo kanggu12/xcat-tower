@@ -27,6 +27,21 @@ func (p Placed) gives(image string) bool {
 	return fact.Is(p.Assigned, image) && fact.Is(p.Boots, image) && fact.Is(p.Loads, true)
 }
 
+// lacks says why the next boot does not give a node an image.
+func (p Placed) lacks(image string) task.Why {
+	assigned, _ := p.Assigned.Get()
+	boots, some := p.Boots.Get()
+	switch {
+	case assigned != image || !p.Boots.Known() || !p.Loads.Known():
+		return task.Why{Code: reason.NotAssigned, About: assigned}
+	case !some:
+		return task.Why{Code: reason.BootsNothing}
+	case boots != image:
+		return task.Why{Code: reason.BootsOther, About: boots}
+	}
+	return task.Why{Code: reason.OldKernel, About: image} // nodeset says that it has copied it.
+}
+
 // Seen is what was read about a node, and when each reading began.
 type Seen struct {
 	Queue    fact.Of[queue.Node]
@@ -502,7 +517,7 @@ func (j *judge) assigning(n *Node, at *At) {
 	default:
 		why := did.Why
 		if why.Code == "" {
-			why = task.Why{Code: reason.NotAssigned, About: assigned}
+			why = placed.lacks(n.To)
 		}
 		j.goes(n, Undoing, Failed, why)
 	}
@@ -611,7 +626,9 @@ func (j *judge) off(n *Node, at *At) {
 func (j *judge) halting(n *Node, at *At) {
 	did := at.Did[Halt]
 	if did.Times == 0 && !j.r.OwnerAt.After(at.Since) {
-		j.do(n, together{verb: Halt})
+		if !j.spared(n, at) {
+			j.do(n, together{verb: Halt})
+		}
 		return
 	}
 	after := latest(j.began(at), did.At)
@@ -622,6 +639,10 @@ func (j *judge) halting(n *Node, at *At) {
 	case !read || j.w.Nodes[n.Name].PowerAt.Before(after):
 	case fact.Is(power, false), !power.Known() && !up && waited > settle: // Without a BMC, silence has to do.
 		j.goes(n, Ready, "", task.Why{})
+	case did.Times == 0 && up && j.r.Phase == Aborting: // Or it is still about to go down.
+		if waited > back {
+			j.spared(n, at)
+		}
 	// Whoever had the task before need not have told it. To do that again does no harm,
 	// unless somebody has given the node back since, whether it answers or not.
 	case did.Times == 0, did.Times < 3 && (waited > back || !did.OK() && waited > pause):
@@ -662,7 +683,7 @@ func (j *judge) clear(n *Node, at *At, after time.Time) bool {
 	if j.p.Assign && !placed.gives(n.To) {
 		assigned, _ := placed.Assigned.Get()
 		if assigned == n.To || assigned == at.Had {
-			j.retreat(n, at, Failed, task.Why{Code: reason.NotAssigned, About: assigned})
+			j.retreat(n, at, Failed, placed.lacks(n.To))
 		} else {
 			j.retreat(n, at, Failed, task.Why{Code: reason.AssignedOther, About: assigned})
 		}
@@ -707,6 +728,15 @@ func (j *judge) retreat(n *Node, at *At, then State, why task.Why) {
 	}
 }
 
+// spared has a node go back that was not told to go down, when nobody wants it to any more.
+func (j *judge) spared(n *Node, at *At) bool {
+	if j.r.Phase != Aborting {
+		return false
+	}
+	j.retreat(n, at, Waiting, task.Why{})
+	return true
+}
+
 // leaving waits until a node is ready to go down.
 func (j *judge) leaving(n *Node, at *At) {
 	did := at.Did[Leave]
@@ -717,6 +747,9 @@ func (j *judge) leaving(n *Node, at *At) {
 		case !read:
 		case up && live.BootID == at.Boots:
 			// Its jobs lose their files by this, and somebody can have given it back since.
+			if j.spared(n, at) {
+				return
+			}
 			if j.clear(n, at, j.began(at)) {
 				j.do(n, together{verb: Leave})
 			}
@@ -745,7 +778,9 @@ func (j *judge) booting(n *Node, at *At) {
 	did := at.Did[Restart]
 	taken := j.r.OwnerAt.After(at.Since) // By a process that does not know whether it was told.
 	if did.Times == 0 && !taken {
-		j.do(n, together{verb: Restart})
+		if !j.spared(n, at) {
+			j.do(n, together{verb: Restart})
+		}
 		return
 	}
 	if did.Times > 0 && !did.OK() && did.Why.Code != reason.TooSlow {
@@ -761,6 +796,9 @@ func (j *judge) booting(n *Node, at *At) {
 		j.from(n, Checking, live.BootID)
 	case did.Times == 0 && (up || fact.Is(j.power(n, j.r.OwnerAt), false)) && j.now.Sub(j.r.OwnerAt) > settle:
 		// It is as it was, long after the command would have reached it.
+		if up && j.spared(n, at) {
+			return
+		}
 		if j.clear(n, at, j.r.OwnerAt) {
 			j.do(n, together{verb: Restart})
 		}

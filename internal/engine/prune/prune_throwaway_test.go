@@ -1209,6 +1209,27 @@ func TestServiceNodes(t *testing.T) {
 		t.Errorf("got %v, did %v", k.Err, f.did)
 	}
 
+	// Between the two one is made again, and another osimage gets the folder of the other.
+	f, p = setup(t, "", "")
+	f.silent["sn2"] = errors.New("timed out")
+	o, _ = p.plan(t, Order{})
+	p.run(t, t.Context(), o)
+	f.silent, f.did = map[string]error{}, nil
+	if o, _ = p.plan(t, Order{}); len(o.Images) != 2 {
+		t.Fatalf("%s would go", o.names())
+	}
+	f.put("r.1")
+	f.images["r.1"]["rootimgdir"] = f.put("anew") // The kernels are found by the name alone.
+	f.put("mine")
+	f.images["mine"]["rootimgdir"] = f.folder("r.2")
+	k = p.run(t, t.Context(), o)
+	if len(k.Steps) != 2 || code(k.Steps[0].Err) != reason.Replaced || code(k.Steps[1].Err) != reason.Replaced || len(f.did) > 0 {
+		t.Errorf("got %+v, did %v", k.Steps, f.did)
+	}
+	if o, _ = p.plan(t, Order{}); strings.Contains(o.names(), "r.2") {
+		t.Errorf("%s would go", o.names())
+	}
+
 	// Only the kernels are their own, and then nothing is.
 	f, p = setup(t, "0", "/install")
 	o, _ = p.plan(t, Order{})

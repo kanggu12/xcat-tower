@@ -152,6 +152,12 @@ func TestBootsOf(t *testing.T) {
 			t.Errorf("%s: %q, want %q", path, is, text)
 		}
 	}
+	// Boot files that nobody has heard of may name any image, too.
+	f.cut = true
+	if _, err := x.BootsOf(t.Context(), "sn1", []string{tftp, own}, nil); err == nil || err.Error() != reason.CutShort {
+		t.Errorf("got %v", err)
+	}
+	f.cut = false
 	// Something of that size may name any image.
 	write(t, on("sn1", tftp+"/etc/large"), strings.Repeat("x", 70_000))
 	if _, err := x.BootsOf(t.Context(), "sn1", []string{tftp}, nil); err == nil || !strings.HasPrefix(err.Error(), "boot-unread: sn1:") {

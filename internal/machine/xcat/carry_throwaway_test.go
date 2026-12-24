@@ -36,6 +36,7 @@ type far struct {
 	run.Local
 	root  string
 	lines []string // The arguments of each rsync.
+	cut   bool     // The last line of an answer gets lost.
 }
 
 func (f *far) Run(ctx context.Context, c run.Cmd) (run.Result, error) {
@@ -53,6 +54,9 @@ func (f *far) Run(ctx context.Context, c run.Cmd) (run.Result, error) {
 		r.Stderr = "[mn]: " + host + ": " + r.Stderr
 	}
 	r.Stdout = b.String()
+	if f.cut {
+		r.Stdout = r.Stdout[:strings.LastIndex(strings.TrimSuffix(r.Stdout, "\n"), "\n")+1]
+	}
 	return r, err
 }
 

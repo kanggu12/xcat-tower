@@ -1,0 +1,82 @@
+Dec 24 21:08:15 mn1 xcat[744383]: xcat.updatestatus - cn3: changing status=powering-on
+Dec 24 21:08:18 mn1 dhcpd[1207]: DHCPDISCOVER from 52:54:00:78:01:13 via prov0
+Dec 24 21:08:18 mn1 dhcpd[1207]: DHCPOFFER on 10.78.1.13 to 52:54:00:78:01:13 via prov0
+Dec 24 21:08:18 mn1 dhcpd[1207]: DHCPREQUEST for 10.78.1.13 (10.78.1.1) from 52:54:00:78:01:13 via prov0
+Dec 24 21:08:18 mn1 dhcpd[1207]: DHCPACK on 10.78.1.13 to 52:54:00:78:01:13 via prov0
+Dec 24 21:08:22 mn1 in.tftpd[744386]: RRQ from 10.78.1.13 filename xcat/xnba.kpxe
+Dec 24 21:08:22 mn1 in.tftpd[744386]: Client 10.78.1.13 finished xcat/xnba.kpxe
+Dec 24 21:08:24 mn1 dhcpd[1207]: DHCPDISCOVER from 52:54:00:78:01:13 via prov0
+Dec 24 21:08:24 mn1 dhcpd[1207]: DHCPOFFER on 10.78.1.13 to 52:54:00:78:01:13 via prov0
+Dec 24 21:08:24 mn1 dhcpd[1207]: DHCPREQUEST for 10.78.1.13 (10.78.1.1) from 52:54:00:78:01:13 via prov0
+Dec 24 21:08:24 mn1 dhcpd[1207]: DHCPACK on 10.78.1.13 to 52:54:00:78:01:13 via prov0
+Dec 24 21:08:36 mn1 dhcpd[1207]: DHCPDISCOVER from 52:54:00:78:01:13 via prov0
+Dec 24 21:08:36 mn1 dhcpd[1207]: DHCPOFFER on 10.78.1.13 to 52:54:00:78:01:13 via prov0
+Dec 24 21:08:36 mn1 dhcpd[1207]: DHCPREQUEST for 10.78.1.13 (10.78.1.1) from 52:54:00:78:01:13 via prov0
+Dec 24 21:08:36 mn1 dhcpd[1207]: DHCPACK on 10.78.1.13 to 52:54:00:78:01:13 via prov0
+Dec 24 21:08:36 mn1 xcat[744402]: xcat.updatestatus - cn3: provisioning detected...
+Dec 24 21:08:36 mn1 xcat[744402]: xcat.updatestatus - cn3: changing status=netbooting
+Dec 24 21:08:45 mn1 dhcpd[1207]: DHCPREQUEST for 10.78.1.13 from 52:54:00:78:01:13 via prov0
+Dec 24 21:08:45 mn1 dhcpd[1207]: DHCPACK on 10.78.1.13 to 52:54:00:78:01:13 via prov0
+Dec 24 21:08:45 mn1 xcat[744420]: xcat.updatestatus - cn3: changing status=postbooting
+Dec 24 21:08:48 mn1 xcat[744463]: xcat.updatestatus - cn3: changing status=failed
+Dec 24 21:08:15 mn1 xcat[744383]: INFO xcat.updatestatus - cn3: changing status=powering-on
+Dec 24 21:08:36 cn3 xcat.deployment INFO =============deployment starting====================
+Dec 24 21:08:36 cn3 xcat.deployment INFO Executing xcatroot to prepare for netbooting (dracut_33)...
+Dec 24 21:08:36 cn3 xcat.deployment INFO Sending request to 10.78.1.1:3002 for changing status to netbooting...
+Dec 24 21:08:36 cn3 xcat.deployment INFO Downloading rootfs image from http://10.78.1.1:80//install/netboot/rocky9.9/x86_64/r9.20261224-1/rootimg.cpio.gz...
+Dec 24 21:08:36 mn1 xcat[744402]: INFO xcat.updatestatus - cn3: provisioning detected...
+Dec 24 21:08:36 mn1 xcat[744402]: INFO xcat.updatestatus - cn3: changing status=netbooting
+Dec 24 21:08:38 cn3 xcat.deployment INFO Setting up RAM-root tmpfs on downloaded rootimg.cpio.[gz/xz]...
+Dec 24 21:08:44 cn3 xcat.deployment INFO Exiting xcatroot...
+Dec 24 21:08:45 mn1 xcat[744420]: INFO xcat.updatestatus - cn3: changing status=postbooting
+Dec 24 21:08:46 cn3 xcat.deployment.postbootscript INFO postbootscript start..: syslog
+Dec 24 21:08:46 cn3 xcat.deployment[1032]: INFO  postscripts downloaded successfully
+Dec 24 21:08:46 cn3 xcat.deployment[1036]: INFO  trying to get mypostscript from 10.78.1.1...
+Dec 24 21:08:46 cn3 xcat.deployment.postbootscript INFO postbootscript end...:syslog return with 0
+Dec 24 21:08:46 cn3 xcat.deployment.postbootscript INFO postbootscript start..: remoteshell
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript INFO postbootscript end...:remoteshell return with 0
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript INFO postbootscript start..: configdhcpv6duid
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript INFO postbootscript end...:configdhcpv6duid return with 0
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript INFO postbootscript start..: syncfiles
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript INFO postbootscript end...:syncfiles return with 0
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript INFO postbootscript start..: otherpkgs
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript INFO postbootscript end...:otherpkgs return with 0
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript INFO postbootscript start..: fails
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript INFO postbootscript end...:fails return with 3
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript ERR postbootscript isnotthere does NOT exist.
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript DEBUG node boot failed, reporting status...
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript ERR provision completed with error.(cn3)
+Dec 24 21:08:48 mn1 xcat[744463]: INFO xcat.updatestatus - cn3: changing status=failed
+Dec 24 21:08:49 cn3 xcat.deployment[1552]: INFO  =============deployment ending====================
+Dec 24 21:08:36 cn3 xcat.deployment INFO =============deployment starting====================
+Dec 24 21:08:36 cn3 xcat.deployment INFO Executing xcatroot to prepare for netbooting (dracut_33)...
+Dec 24 21:08:36 cn3 xcat.deployment INFO Sending request to 10.78.1.1:3002 for changing status to netbooting...
+Dec 24 21:08:36 cn3 xcat.deployment INFO Downloading rootfs image from http://10.78.1.1:80//install/netboot/rocky9.9/x86_64/r9.20261224-1/rootimg.cpio.gz...
+Dec 24 21:08:38 cn3 xcat.deployment INFO Setting up RAM-root tmpfs on downloaded rootimg.cpio.[gz/xz]...
+Dec 24 21:08:44 cn3 xcat.deployment INFO Exiting xcatroot...
+Dec 24 21:08:46 cn3 xcat.deployment.postbootscript INFO postbootscript start..: syslog
+Dec 24 21:08:46 cn3 xcat.deployment[1032]: INFO  postscripts downloaded successfully
+Dec 24 21:08:46 cn3 xcat.deployment[1036]: INFO  trying to get mypostscript from 10.78.1.1...
+Dec 24 21:08:46 cn3 xcat.deployment.postbootscript INFO postbootscript end...:syslog return with 0
+Dec 24 21:08:46 cn3 xcat.deployment.postbootscript INFO postbootscript start..: remoteshell
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript INFO postbootscript end...:remoteshell return with 0
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript INFO postbootscript start..: configdhcpv6duid
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript INFO postbootscript end...:configdhcpv6duid return with 0
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript INFO postbootscript start..: syncfiles
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript INFO postbootscript end...:syncfiles return with 0
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript INFO postbootscript start..: otherpkgs
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript INFO postbootscript end...:otherpkgs return with 0
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript INFO postbootscript start..: fails
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript INFO postbootscript end...:fails return with 3
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript ERR postbootscript isnotthere does NOT exist.
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript DEBUG node boot failed, reporting status...
+Dec 24 21:08:48 cn3 xcat.deployment.postbootscript ERR provision completed with error.(cn3)
+Dec 24 21:08:49 cn3 xcat.deployment[1552]: INFO  =============deployment ending====================
+10.78.1.13 - - [24/Dec/2026:21:08:24 +0000] "GET /tftpboot/xcat/xnba/nodes/cn3 HTTP/1.1" 200 609 "-" "iPXE/1.20.1+"
+10.78.1.13 - - [24/Dec/2026:21:08:24 +0000] "GET /tftpboot/xcat/osimage/r9.20261224-1/kernel HTTP/1.1" 200 15330120 "-" "iPXE/1.20.1+"
+10.78.1.13 - - [24/Dec/2026:21:08:26 +0000] "GET /tftpboot/xcat/osimage/r9.20261224-1/initrd-stateless.gz HTTP/1.1" 200 85868613 "-" "iPXE/1.20.1+"
+10.78.1.13 - - [24/Dec/2026:21:08:36 +0000] "GET //install/netboot/rocky9.9/x86_64/r9.20261224-1/rootimg.cpio.gz.sha256 HTTP/1.1" 200 82 "-" "curl/7.76.1"
+10.78.1.13 - - [24/Dec/2026:21:08:36 +0000] "GET //install/netboot/rocky9.9/x86_64/r9.20261224-1/rootimg.cpio.gz HTTP/1.1" 200 1227514658 "-" "curl/7.76.1"
+10.78.1.13 - - [24/Dec/2026:21:08:37 +0000] "GET //install/netboot/rocky9.9/x86_64/r9.20261224-1/rootimg.cpio.gz.sha256 HTTP/1.1" 200 82 "-" "curl/7.76.1"
+10.78.1.13 - - [24/Dec/2026:21:08:45 +0000] "GET /tftpboot/mypostscripts/mypostscript.cn3 HTTP/1.1" 404 196 "-" "Wget/1.21.1"
+10.78.1.13 - - [24/Dec/2026:21:08:45 +0000] "GET /tftpboot/mypostscripts/mypostscript.cn3 HTTP/1.1" 404 196 "-" "Wget/1.21.1"

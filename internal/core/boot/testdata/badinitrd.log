@@ -1,0 +1,17 @@
+Dec 24 21:07:13 mn1 xcat[744270]: xcat.updatestatus - cn3: changing status=powering-on
+Dec 24 21:07:17 mn1 dhcpd[1207]: DHCPDISCOVER from 52:54:00:78:01:13 via prov0
+Dec 24 21:07:17 mn1 dhcpd[1207]: DHCPOFFER on 10.78.1.13 to 52:54:00:78:01:13 via prov0
+Dec 24 21:07:17 mn1 dhcpd[1207]: DHCPREQUEST for 10.78.1.13 (10.78.1.1) from 52:54:00:78:01:13 via prov0
+Dec 24 21:07:17 mn1 dhcpd[1207]: DHCPACK on 10.78.1.13 to 52:54:00:78:01:13 via prov0
+Dec 24 21:07:21 mn1 in.tftpd[744273]: RRQ from 10.78.1.13 filename xcat/xnba.kpxe
+Dec 24 21:07:21 mn1 in.tftpd[744273]: Client 10.78.1.13 finished xcat/xnba.kpxe
+Dec 24 21:07:23 mn1 dhcpd[1207]: DHCPDISCOVER from 52:54:00:78:01:13 via prov0
+Dec 24 21:07:23 mn1 dhcpd[1207]: DHCPOFFER on 10.78.1.13 to 52:54:00:78:01:13 via prov0
+Dec 24 21:07:23 mn1 dhcpd[1207]: DHCPREQUEST for 10.78.1.13 (10.78.1.1) from 52:54:00:78:01:13 via prov0
+Dec 24 21:07:23 mn1 dhcpd[1207]: DHCPACK on 10.78.1.13 to 52:54:00:78:01:13 via prov0
+Dec 24 21:08:11 mn1 slurmctld[740879]: slurmctld: error: Nodes cn3 not responding
+Dec 24 21:08:12 mn1 slurmctld[740879]: slurmctld: error: Nodes cn3 not responding, setting DOWN
+10.78.1.13 - - [24/Dec/2026:21:07:23 +0000] "GET /tftpboot/xcat/xnba/nodes/cn3 HTTP/1.1" 200 609 "-" "iPXE/1.20.1+"
+10.78.1.13 - - [24/Dec/2026:21:07:23 +0000] "GET /tftpboot/xcat/osimage/r9.20261224-1/kernel HTTP/1.1" 200 15330120 "-" "iPXE/1.20.1+"
+10.78.1.13 - - [24/Dec/2026:21:07:24 +0000] "GET /tftpboot/xcat/osimage/r9.20261224-1/initrd-stateless.gz HTTP/1.1" 200 3000000 "-" "iPXE/1.20.1+"
+Dec 24 21:07:13 mn1 xcat[744270]: INFO xcat.updatestatus - cn3: changing status=powering-on

@@ -1,0 +1,20 @@
+[    0.411842] Kernel panic - not syncing: VFS: Unable to mount root fs on unknown-block(0,0)
+[    0.413620] CPU: 0 PID: 1 Comm: swapper/0 Not tainted 5.14.0-741.22.1.el9_9.x86_64 #1
+[    0.415289] Hardware name: QEMU Standard PC (Q35 + ICH9, 2009), BIOS 1.16.3-debian-1.16.3-2 04/01/2014
+[    0.417283] Call Trace:
+[    0.417819]  <TASK>
+[    0.418415]  dump_stack_lvl+0x33/0x50
+[    0.419221]  vpanic+0x12a/0x300
+[    0.419933]  panic+0x58/0x60
+[    0.420591]  ? list_bdev_fs_names+0x77/0xa0
+[    0.421468]  mount_root_generic+0x278/0x280
+[    0.422373]  ? srso_return_thunk+0x5/0x5f
+[    0.423602]  prepare_namespace+0x65/0x250
+[    0.424447]  ? srso_return_thunk+0x5/0x5f
+[    0.425302]  kernel_init_freeable+0x2f3/0x320
+[    0.426238]  ? __pfx_kernel_init+0x10/0x10
+[    0.427151]  kernel_init+0x16/0x1c0
+[    0.428030]  ret_from_fork+0x2b/0x50
+[    0.428862]  </TASK>
+[    0.437891] Kernel Offset: 0x16a00000 from 0xffffffff81000000 (relocation range: 0xffffffff80000000-0xffffffffbfffffff)
+[    0.441057] ---[ end Kernel panic - not syncing: VFS: Unable to mount root fs on unknown-block(0,0) ]---

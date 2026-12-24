@@ -1,0 +1,14 @@
+Dec 24 21:04:46 mn1 xcat[744036]: xcat.updatestatus - cn3: changing status=powering-on
+Dec 24 21:04:49 mn1 dhcpd[1207]: DHCPDISCOVER from 52:54:00:78:01:13 via prov0
+Dec 24 21:04:49 mn1 dhcpd[1207]: DHCPOFFER on 10.78.1.13 to 52:54:00:78:01:13 via prov0
+Dec 24 21:04:49 mn1 dhcpd[1207]: DHCPREQUEST for 10.78.1.13 (10.78.1.1) from 52:54:00:78:01:13 via prov0
+Dec 24 21:04:49 mn1 dhcpd[1207]: DHCPACK on 10.78.1.13 to 52:54:00:78:01:13 via prov0
+Dec 24 21:04:54 mn1 in.tftpd[744044]: RRQ from 10.78.1.13 filename xcat/xnba.kpxe
+Dec 24 21:04:54 mn1 in.tftpd[744044]: Client 10.78.1.13 finished xcat/xnba.kpxe
+Dec 24 21:04:56 mn1 dhcpd[1207]: DHCPDISCOVER from 52:54:00:78:01:13 via prov0
+Dec 24 21:04:56 mn1 dhcpd[1207]: DHCPOFFER on 10.78.1.13 to 52:54:00:78:01:13 via prov0
+Dec 24 21:04:56 mn1 dhcpd[1207]: DHCPREQUEST for 10.78.1.13 (10.78.1.1) from 52:54:00:78:01:13 via prov0
+Dec 24 21:04:56 mn1 dhcpd[1207]: DHCPACK on 10.78.1.13 to 52:54:00:78:01:13 via prov0
+10.78.1.13 - - [24/Dec/2026:21:04:56 +0000] "GET /tftpboot/xcat/xnba/nodes/cn3 HTTP/1.1" 200 609 "-" "iPXE/1.20.1+"
+10.78.1.13 - - [24/Dec/2026:21:04:56 +0000] "GET /tftpboot/xcat/osimage/r9.20261224-1/kernel HTTP/1.1" 404 196 "-" "iPXE/1.20.1+"
+Dec 24 21:04:46 mn1 xcat[744036]: INFO xcat.updatestatus - cn3: changing status=powering-on

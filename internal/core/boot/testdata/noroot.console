@@ -1,0 +1,6 @@
+[    1.686540] dracut-initqueue[496]:   0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0   196    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+[    1.689309] dracut-initqueue[496]: curl: (22) The requested URL returned error: 404
+[   28.709105] dracut-initqueue[503]:   0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0   196    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+[   28.712650] dracut-initqueue[503]: curl: (22) The requested URL returned error: 404
+[   55.735198] dracut-initqueue[509]:   0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0   196    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+[   55.738384] dracut-initqueue[509]: curl: (22) The requested URL returned error: 404

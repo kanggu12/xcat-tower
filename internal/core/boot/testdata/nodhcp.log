@@ -1,0 +1,6 @@
+Dec 24 21:03:44 mn1 xcat[743925]: xcat.updatestatus - cn3: changing status=powering-on
+Dec 24 21:03:47 mn1 dhcpd[1207]: DHCPDISCOVER from 52:54:00:78:01:13 via prov0: network prov0: no free leases
+Dec 24 21:03:48 mn1 dhcpd[1207]: DHCPDISCOVER from 52:54:00:78:01:13 via prov0: network prov0: no free leases
+Dec 24 21:03:50 mn1 dhcpd[1207]: DHCPDISCOVER from 52:54:00:78:01:13 via prov0: network prov0: no free leases
+Dec 24 21:03:54 mn1 dhcpd[1207]: DHCPDISCOVER from 52:54:00:78:01:13 via prov0: network prov0: no free leases
+Dec 24 21:03:44 mn1 xcat[743925]: INFO xcat.updatestatus - cn3: changing status=powering-on

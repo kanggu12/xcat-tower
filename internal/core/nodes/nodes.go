@@ -77,13 +77,18 @@ func step(a, b []string) (at int, ok bool) {
 	return at, at >= 0
 }
 
-// Fold writes names as items of a noderange, in order: n1, n2, n3, n7 gives
-// "n1-n3" and "n7". Each item can be handed to xCAT's own commands as it is.
-func Fold(names []string) []string {
+// run is names in which one part counts up by one. Without such a part it is one name.
+type run struct {
+	first, last string
+	names, part int
+}
+
+// runs puts names in order and into runs, each as long as it can be.
+func runs(names []string) []run {
 	sorted := slices.Clone(names)
 	slices.SortFunc(sorted, Compare)
 	sorted = slices.Compact(sorted)
-	var items []string
+	var all []run
 	for i := 0; i < len(sorted); {
 		// A run is as long as the same part keeps counting: xCAT counts one part only.
 		last, part := i, -1
@@ -95,19 +100,45 @@ func Fold(names []string) []string {
 			}
 			prev, part = cur, at
 		}
-		switch {
-		case last-i < 2: // Two names are as short as the range and easier to read.
-			items = append(items, sorted[i])
+		if last-i < 2 { // Two names are as short as the range and easier to read.
+			all = append(all, run{first: sorted[i], names: 1})
 			i++
+			continue
+		}
+		all = append(all, run{sorted[i], sorted[last], last - i + 1, part})
+		i = last + 1
+	}
+	return all
+}
+
+// Fold writes names as items of a noderange, in order: n1, n2, n3, n7 gives
+// "n1-n3" and "n7". Each item can be handed to xCAT's own commands as it is.
+func Fold(names []string) []string {
+	var items []string
+	for _, r := range runs(names) {
+		switch {
+		case r.names == 1:
+			items = append(items, r.first)
+		// With a dash in the names xCAT cannot tell where a "-" range is cut.
+		case strings.Contains(r.first, "-"):
+			items = append(items, r.first+":"+r.last)
 		default:
-			// With a dash in the names xCAT cannot tell where a "-" range is cut.
-			sep := "-"
-			if strings.Contains(sorted[i], "-") {
-				sep = ":"
-			}
-			items = append(items, sorted[i]+sep+sorted[last])
-			i = last + 1
+			items = append(items, r.first+"-"+r.last)
 		}
 	}
 	return items
+}
+
+// Hosts writes names as Slurm takes them: n1, n2, n3, n7 gives "n[1-3],n7".
+func Hosts(names []string) string {
+	var items []string
+	for _, r := range runs(names) {
+		if r.names == 1 {
+			items = append(items, r.first)
+			continue
+		}
+		a, b := split(r.first), split(r.last)
+		items = append(items, strings.Join(a[:r.part], "")+"["+a[r.part]+"-"+b[r.part]+"]"+strings.Join(a[r.part+1:], ""))
+	}
+	return strings.Join(items, ",")
 }

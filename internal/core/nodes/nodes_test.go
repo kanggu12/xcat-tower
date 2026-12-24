@@ -33,6 +33,16 @@ func TestFold(t *testing.T) {
 	}
 }
 
+func TestHosts(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "", "n1": "n1", "n1 n2 n3 n7": "n[1-3],n7", "n098 n099 n100": "n[098-100]", "n1-ib n2-ib n3-ib": "n[1-3]-ib", "r1n9 r2n9 r3n9": "r[1-3]n9",
+	} {
+		if got := Hosts(strings.Fields(in)); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestTheInputIsLeftAsItWas(t *testing.T) {
 	in := []string{"n3", "n1", "n2"}
 	Fold(in)

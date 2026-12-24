@@ -127,9 +127,12 @@ type View struct {
 
 // Options is how to look.
 type Options struct {
-	Range  string // A noderange that narrows it, or "" for every node.
-	Power  bool   // Ask for the power of every node, not only of those that are silent.
-	Packed bool   // Open every image, not only those that nodes are assigned.
+	Range string // A noderange that narrows it, or "" for every node.
+	// Names narrows it to these nodes, unless it is nil. Those that xCAT does not have are
+	// not in the view.
+	Names  []string
+	Power  bool // Ask for the power of every node, not only of those that are silent.
+	Packed bool // Open every image, not only those that nodes are assigned.
 	// Heard is given what is known so far, each time that more nodes have answered.
 	// It must be quick, and must not change the view.
 	Heard func(*View)
@@ -225,7 +228,7 @@ func (r *reading) database(ctx context.Context, o Options) error {
 		func() { r.nodes, errs[1] = r.src.Nodes(ctx) },
 		func() { images, errs[2] = r.src.Images(ctx) },
 		func() {
-			if o.Range != "" {
+			if only = o.Names; o.Range != "" {
 				only, errs[3] = r.src.Range(ctx, o.Range)
 			}
 		},
@@ -246,7 +249,7 @@ func (r *reading) database(ctx context.Context, o Options) error {
 			r.known = append(r.known, n.Name)
 		}
 	}
-	if o.Range != "" {
+	if o.Range != "" || o.Names != nil {
 		wanted := make(map[string]bool, len(only))
 		for _, n := range only {
 			wanted[n] = true

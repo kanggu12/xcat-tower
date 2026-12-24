@@ -354,8 +354,11 @@ func (m *making) given(ctx context.Context, n look.Node, r *rollout.Node, profil
 		}
 		return nil
 	}
+	q, _ := n.Queue.Get()
 	switch {
-	case m.w.Again, n.State == state.Settings:
+	// Another task has given up on one that it has left out of the scheduler. What it runs
+	// is right, and it still does not work.
+	case m.w.Again, n.State == state.Settings, runs && set && q.Marked() != "":
 		r.Again = true // It has to restart although the build is the same.
 	case runs && set:
 		return reason.New(reason.Already, "")

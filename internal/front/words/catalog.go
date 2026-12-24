@@ -356,6 +356,8 @@ var texts = map[string]string{
 	"roll.left":          "Left as they are",
 	"roll.commands":      "It would run, for some nodes at a time",
 	"roll.within":        "on %s:",
+	"roll.step":          "on %s, where %s does not pass:",
+	"roll.step.here":     "for %s, where %s does not pass:",
 	"roll.none":          "Nothing to do.",
 	"roll.ask":           "Go on? Only yes does it: ",
 	"roll.count":         "Switch them off? Type how many nodes that are: ",

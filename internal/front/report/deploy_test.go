@@ -35,7 +35,8 @@ func TestAPlan(t *testing.T) {
 	var o strings.Builder
 	x := Text{W: &o, ASCII: true}
 	x.Rollout(p)
-	x.Commands([]deploy.Command{{Line: "nodeset n1-n5 osimage=new"}, {Nodes: []string{"n1", "n2"}, Line: "umount /data", Within: true}})
+	x.Commands([]deploy.Command{{Line: "nodeset n1-n5 osimage=new"}, {Nodes: []string{"n1", "n2"}, Line: "umount /data", Within: true},
+		{Nodes: []string{"n1", "n2"}, Line: "mount /data", Within: true, Step: "fs"}, {Nodes: []string{"n1"}, Line: "add n1", Step: "far"}})
 	same(t, o.String(), `
 deploy  new
   Nodes          6 of 9  n0-n5
@@ -56,7 +57,9 @@ Left as they are
   # n7,n8  it runs this already
 It would run, for some nodes at a time
   nodeset n1-n5 osimage=new
-  on n1,n2: umount /data`)
+  on n1,n2: umount /data
+  on n1,n2, where fs does not pass: mount /data
+  for n1, where far does not pass: add n1`)
 }
 
 // What people are told while a rollout runs, and how it stands in the end.

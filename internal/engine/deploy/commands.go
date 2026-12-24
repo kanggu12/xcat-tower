@@ -17,7 +17,8 @@ import (
 type Command struct {
 	Nodes  []string // In the order of xCAT.
 	Line   string
-	Within bool // It is run on the nodes, and not here.
+	Within bool   // It is run on the nodes, and not here.
+	Step   string // The step that it is for. It is run only where the check of that does not pass.
 }
 
 // Commands are those that a plan would run, in the order in which a node gets them. All
@@ -32,7 +33,7 @@ func (p *Plan) Commands(set *settings.Settings, name func(node string) string) [
 			}
 		}
 		if len(some) > 0 {
-			all = append(all, Command{some, line(some), within})
+			all = append(all, Command{Nodes: some, Line: line(some), Within: within})
 		}
 	}
 	noderange := func(some []string) string { return strings.Join(nodes.Fold(some), ",") }
@@ -70,11 +71,15 @@ func (p *Plan) Commands(set *settings.Settings, name func(node string) string) [
 				case len(s.Here) > 0:
 					line = strings.Join(s.Here, " ")
 				}
-				if line == "" {
-					line = s.Check
+				before := len(all)
+				if line == "" { // It is only waited for.
+					line, step = s.Check, ""
 				}
 				add(len(s.Here) == 0, func(some []string) string { return strings.ReplaceAll(line, "{nodes}", noderange(some)) },
 					func(n *rollout.Node) bool { return n.Profile == profile && which(n) })
+				if len(all) > before {
+					all[before].Step = step
+				}
 			}
 		}
 	}

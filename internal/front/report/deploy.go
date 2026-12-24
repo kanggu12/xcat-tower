@@ -189,12 +189,22 @@ func rollRows(p *deploy.Plan) []Row {
 func (t Text) Commands(all []deploy.Command) {
 	fmt.Fprintln(t.W, words.T("roll.commands"))
 	for _, c := range all {
-		line := c.Line
-		if c.Within {
-			line = words.T("roll.within", strings.Join(nodes.Fold(c.Nodes), ",")) + " " + line
-		}
-		fmt.Fprintln(t.W, "  "+line)
+		fmt.Fprintln(t.W, "  "+command(c))
 	}
+}
+
+// command is one line for something that would be run, and where.
+func command(c deploy.Command) string {
+	some := strings.Join(nodes.Fold(c.Nodes), ",")
+	switch {
+	case c.Step != "" && c.Within:
+		return words.T("roll.step", some, c.Step) + " " + c.Line
+	case c.Step != "":
+		return words.T("roll.step.here", some, c.Step) + " " + c.Line
+	case c.Within:
+		return words.T("roll.within", some) + " " + c.Line
+	}
+	return c.Line
 }
 
 // Rollout writes a line for each node that was asked for, and one with the whole of it.
@@ -223,11 +233,7 @@ func (l Lines) Rollout(p *deploy.Plan, commands []deploy.Command) {
 	}
 	run := []string{}
 	for _, c := range commands {
-		line := c.Line
-		if c.Within {
-			line = "on " + strings.Join(nodes.Fold(c.Nodes), ",") + ": " + line
-		}
-		run = append(run, line)
+		run = append(run, command(c))
 	}
 	_ = l.enc.Encode(struct {
 		Type      string   `json:"type"`

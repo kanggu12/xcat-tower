@@ -129,10 +129,11 @@ timeout = "5"
 kind = "pbs"
 hosts = ["-oProxyCommand=x"]
 node_name = "ib"
+ssh_options = "-o 'ProxyCommand=ssh gw'"
 drain_wait = "-1m"
 [build]
 name = "a b"
-env = { p = "a,b", q = "http://me:pw@proxy" }
+env = { p = "a,b", q = "http://me:pw@proxy", r = "me:pw@proxy", "s t" = "1" }
 [rollout]
 canary = 0
 after_canary = "ask"
@@ -161,21 +162,24 @@ config.toml:14 hook[1].timeout no-time 5
 config.toml:16 scheduler.kind one-of slurm, none
 config.toml:17 scheduler.hosts name-chars -oProxyCommand=x
 config.toml:18 scheduler.node_name no-node 
-config.toml:19 scheduler.drain_wait no-time -1m
-config.toml:21 build.name name-chars a b
-config.toml:22 build.env.p env-chars 
-config.toml:22 build.env.q env-secret 
-config.toml:24 rollout.canary too-small 1
-config.toml:25 rollout.after_canary one-of go, stop
-config.toml:28 profile.gpu.steps no-step nope
-config.toml:30 profile.gpu.power.on no-nodes 
-config.toml:30 profile.gpu.power.on no-command no-such-command
-config.toml:31 profile.viz.nodes empty 
-config.toml:33 step.data only-one run, script, here
-config.toml:33 step.data.check empty 
-config.toml:35 step.data.script not-absolute data.sh
-config.toml:35 step.data.script no-file data.sh
-config.toml:36 step.a b name-chars a b
+config.toml:19 scheduler.ssh_options quotes 
+config.toml:20 scheduler.drain_wait no-time -1m
+config.toml:22 build.name name-chars a b
+config.toml:23 build.env.p env-chars 
+config.toml:23 build.env.q env-secret 
+config.toml:23 build.env.r env-secret 
+config.toml:23 build.env.s t name-chars s t
+config.toml:25 rollout.canary too-small 1
+config.toml:26 rollout.after_canary one-of go, stop
+config.toml:29 profile.gpu.steps no-step nope
+config.toml:31 profile.gpu.power.on no-nodes 
+config.toml:31 profile.gpu.power.on no-command no-such-command
+config.toml:32 profile.viz.nodes empty 
+config.toml:34 step.data only-one run, script, here
+config.toml:34 step.data.check empty 
+config.toml:36 step.data.script not-absolute data.sh
+config.toml:36 step.data.script no-file data.sh
+config.toml:37 step.a b name-chars a b
 `
 	if got := problems(t, dir); got != want {
 		t.Errorf("got\n%s", got)
@@ -192,11 +196,54 @@ func TestFilesThatCannotBeRead(t *testing.T) {
 			"config.toml:2 rollout.fan_out unknown-key \nconfig.toml:4 rollout.canaries unknown-key \nconf.d/a.toml:1 x unknown-key \n"},
 		{map[string]string{"config.toml": "[rollout]\ncanary = \"one\"\n"}, "config.toml:2 "},
 		{map[string]string{"config.toml": "[rollout\n"}, "config.toml:1 "},
-		{map[string]string{"config.toml": "[rollout]\ncanary = 1\n", "conf.d/a.toml": "# more\n[rollout]\nfanout = 2\n"}, "conf.d/a.toml:2 "},
-		{map[string]string{"config.toml": steps, "conf.d/a.toml": steps}, "conf.d/a.toml:2 "},
+		// One setting in two files: which one holds would depend on their names.
+		{map[string]string{"config.toml": "[rollout]\ncanary = 1\n", "conf.d/a.toml": "# more\n[rollout]\nfanout = 2\ncanary = 3\n"},
+			"conf.d/a.toml:4 rollout.canary twice DIR/config.toml:2\n"},
+		{map[string]string{"config.toml": steps, "conf.d/a.toml": steps}, "conf.d/a.toml:3 step.data.check twice DIR/config.toml:3\nconf.d/a.toml:4 "},
+		{map[string]string{"config.toml": "[scheduler]\nhosts = [\"a\"]\n", "conf.d/a.toml": "scheduler.hosts = [\"b\"]\n"}, "conf.d/a.toml:1 scheduler.hosts twice DIR/config.toml:2\n"},
 	} {
 		if got := problems(t, write(t, c.files)); !strings.HasPrefix(got, c.want) {
 			t.Errorf("%v: got\n%s", c.files, got)
+		}
+	}
+}
+
+// Each file stands by itself: it does not matter what the one before it ended with.
+func TestFilesJoin(t *testing.T) {
+	dir := write(t, map[string]string{
+		"config.toml":   "[[hook]]\non = \"task.done\"\nrun = [\"true\"]\n[scheduler]\nkind = \"none\"",
+		"conf.d/a.toml": "\xef\xbb\xbfrollout.fanout = 3\nremote = { fanout = 4 }\n",
+		"conf.d/b.toml": "[rollout]\ncanary = 2\n[[hook]]\non = \"task.stopped\"\nrun = [\"/no/such/file\"]\n",
+	})
+	if got, want := problems(t, dir), "conf.d/b.toml:5 hook[1].run no-file /no/such/file\n"; got != want {
+		t.Fatalf("got\n%s", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "conf.d", "b.toml"), []byte("[rollout]\ncanary = 2\n[[hook]]\non = \"task.stopped\"\nrun = [\"true\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Rollout.Fanout != 3 || f.Rollout.Canary != 2 || f.Remote.Fanout != 4 || f.Scheduler.Kind != "none" || len(f.Hook) != 2 || f.Hook[1].On != "task.stopped" {
+		t.Errorf("got %+v", f.Settings)
+	}
+	if got := strings.TrimPrefix(f.Where("hook[1].on"), dir+"/"); got != "conf.d/b.toml:4" {
+		t.Errorf("the second hook is at %s", got)
+	}
+}
+
+// A link that leads nowhere is a site whose settings cannot be read, and not one
+// without settings.
+func TestALinkThatLeadsNowhereIsAnError(t *testing.T) {
+	for _, name := range []string{"config.toml", "conf.d", "conf.d/a.toml"} {
+		dir := write(t, nil)
+		p := filepath.Join(dir, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.Symlink("/no/such/place", p)); err != nil {
+			t.Fatal(err)
+		}
+		if f, err := Read(dir); err == nil {
+			t.Errorf("%s: got %+v", name, f)
 		}
 	}
 }
@@ -225,11 +272,61 @@ func TestAFileThatOthersCanWriteToIsNotRead(t *testing.T) {
 	}
 }
 
+// Who can write to a folder on the way to a file can put another one there.
+func TestEveryFolderOnTheWayCounts(t *testing.T) {
+	open := func(p string, mode os.FileMode) {
+		t.Helper()
+		if err := os.Chmod(p, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := write(t, map[string]string{"etc/conf.d/a.toml": steps, "else/where/config.toml": good})
+	etc, where := filepath.Join(dir, "etc"), filepath.Join(dir, "else", "where")
+	if err := os.Symlink("../else/where/config.toml", filepath.Join(etc, "config.toml")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Read(etc); err != nil {
+		t.Fatalf("a link to a file that is safe: %v", err)
+	}
+	for _, p := range []string{etc, where, filepath.Dir(where), dir} {
+		open(p, 0o777)
+		if got := problems(t, etc); !strings.Contains(got, " exposed ") {
+			t.Errorf("%s open to all: got\n%s", p, got)
+		}
+		open(p, 0o777|os.ModeSticky) // Like /tmp: nobody can touch the files of others.
+		if _, err := Read(etc); err != nil {
+			t.Errorf("%s with the sticky bit: %v", p, err)
+		}
+		open(p, 0o755)
+	}
+}
+
+// A file of somebody else is not read, whoever may write to it. It takes root to
+// make one.
+func TestAFileOfSomebodyElseIsNotRead(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("only root can give a file away")
+	}
+	dir := write(t, map[string]string{"config.toml": good, "conf.d/steps.toml": steps})
+	for _, name := range []string{"config.toml", "conf.d", "conf.d/steps.toml"} {
+		p := filepath.Join(dir, name)
+		if err := os.Chown(p, 1234, 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := problems(t, dir); !strings.Contains(got, " exposed ") {
+			t.Errorf("%s: got\n%s", name, got)
+		}
+		if err := os.Chown(p, 0, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func FuzzIndex(f *testing.F) {
 	f.Add(good + steps)
 	f.Add("a.b.c = {d = {e = 1}}\n[[x.y]]\n[x.y.z]\n[[x.y]]\nq = 1")
 	f.Fuzz(func(t *testing.T, text string) {
 		// It runs on what was read already, and has to do no harm on anything else.
-		index([]byte(text), func(l int) place { return place{"f", l} })
+		index([]byte(text), func(l int) place { return place{"f", l} }, map[string]int{})
 	})
 }

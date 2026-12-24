@@ -7,10 +7,10 @@ import (
 )
 
 // index finds the line of every table and key, under the same paths that the
-// checks use: "hook[1].on".
-func index(text []byte, at func(int) place) map[string]place {
+// checks use: "hook[1].on". count is how many there are of each table that is a
+// list, and goes on from one file to the next.
+func index(text []byte, at func(int) place, count map[string]int) map[string]place {
 	found := map[string]place{}
-	count := map[string]int{} // How many there are of each table that is a list.
 	var p unstable.Parser
 	p.Reset(text)
 	table := ""

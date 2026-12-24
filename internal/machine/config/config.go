@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,7 @@ const Dir = "/etc/xcat-tower"
 const (
 	Syntax    = "syntax"     // About: what the parser says.
 	Exposed   = "exposed"    // Somebody other than root could change the file.
+	Twice     = "twice"      // About: where another file has the same setting.
 	NoFile    = "no-file"    // About: a file that a setting names and that is not there.
 	NotRun    = "not-run"    // About: a file that cannot be executed.
 	NoCommand = "no-command" // About: a command that is in no folder of PATH.
@@ -86,9 +88,13 @@ func Read(dir string) (*Files, error) {
 		return f, nil
 	}
 	var bad []Problem
-	var whole []byte
-	var starts []int // The line at which each file begins in whole.
+	whole := map[string]any{} // What all the files say together.
+	f.lines = map[string]place{}
+	count := map[string]int{}
 	for _, name := range names {
+		if _, err := os.Stat(name); err != nil { // A link that leads nowhere, as a rule.
+			return nil, err
+		}
 		if exposed(name) {
 			bad = append(bad, Problem{Problem: settings.Problem{Code: Exposed}, File: name})
 			continue
@@ -97,25 +103,39 @@ func Read(dir string) (*Files, error) {
 		if err != nil {
 			return nil, err
 		}
-		// Each file by itself first, so that a mistake in one is not taken for part
-		// of the next.
-		bad = append(bad, decode(text, new(settings.Settings), func(line int) place { return place{name, line} })...)
-		starts = append(starts, bytes.Count(whole, []byte("\n")))
-		whole = append(append(whole, text...), '\n')
+		text = bytes.TrimPrefix(text, []byte("\xef\xbb\xbf")) // Some editors on Windows put it there.
+		at := func(line int) place { return place{name, line} }
+		// Each file by itself, so that a mistake in one is not taken for part of the
+		// next, and a file can begin with any setting.
+		wrong := decode(text, new(settings.Settings), at)
+		if bad = append(bad, wrong...); len(wrong) > 0 {
+			continue
+		}
+		var said map[string]any
+		if err := toml.Unmarshal(text, &said); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		lines := index(text, at, count)
+		for _, path := range merge(whole, said, "") {
+			first := f.lines[path]
+			bad = append(bad, Problem{settings.Problem{Path: path, Code: Twice, About: fmt.Sprintf("%s:%d", first.file, first.line)}, name, lines[path].line})
+		}
+		for path, at := range lines {
+			if _, ok := f.lines[path]; !ok { // The table that a mistake is in begins where it is first.
+				f.lines[path] = at
+			}
+		}
 	}
 	if len(bad) > 0 {
 		return nil, &Invalid{bad}
 	}
-	// Put together they are one document, in which a table that two files have is a
-	// mistake like a table that one file has twice.
-	at := func(line int) place {
-		i, _ := slices.BinarySearch(starts, line) // The first that starts at line or later.
-		return place{names[i-1], line - starts[i-1]}
+	text, err := toml.Marshal(whole)
+	if err != nil {
+		return nil, err
 	}
-	if bad = decode(whole, f.Settings, at); len(bad) > 0 {
+	if bad = decode(text, f.Settings, func(int) place { return place{file: names[0]} }); len(bad) > 0 {
 		return nil, &Invalid{bad}
 	}
-	f.lines = index(whole, at)
 	f.Fill()
 	for _, p := range append(f.Check(), f.missing()...) {
 		// What is missing has no line of its own: the table that lacks it does.
@@ -135,19 +155,57 @@ func Read(dir string) (*Files, error) {
 	return f, nil
 }
 
+// merge puts what one file says to what the others said, and returns the settings
+// that two of them have. Tables join, and lists of tables become one list.
+func merge(all, more map[string]any, at string) []string {
+	var twice []string
+	for _, key := range slices.Sorted(maps.Keys(more)) {
+		have, ok := all[key]
+		if !ok {
+			all[key] = more[key]
+			continue
+		}
+		path := strings.TrimPrefix(at+"."+key, ".")
+		if a, ok := have.(map[string]any); ok {
+			if b, ok := more[key].(map[string]any); ok {
+				twice = append(twice, merge(a, b, path)...)
+				continue
+			}
+		}
+		if a, ok := tables(have); ok {
+			if b, ok := tables(more[key]); ok {
+				all[key] = append(a, b...)
+				continue
+			}
+		}
+		twice = append(twice, path)
+	}
+	return twice
+}
+
+// tables returns a value that is a list of tables.
+func tables(value any) ([]any, bool) {
+	l, ok := value.([]any)
+	return l, ok && len(l) > 0 && !slices.ContainsFunc(l, func(v any) bool { _, is := v.(map[string]any); return !is })
+}
+
 // list returns the files there are.
 func list(dir string) ([]string, error) {
 	var names []string
 	main := filepath.Join(dir, "config.toml")
-	switch _, err := os.Stat(main); {
+	// Not where a link leads: one to a disk that is not mounted yet would look like a
+	// site without settings.
+	switch _, err := os.Lstat(main); {
 	case err == nil:
 		names = append(names, main)
 	case !errors.Is(err, fs.ErrNotExist):
 		return nil, err
 	}
 	more, err := os.ReadDir(filepath.Join(dir, "conf.d"))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
+	if err != nil {
+		if _, there := os.Lstat(filepath.Join(dir, "conf.d")); there == nil || !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
 	}
 	for _, e := range more { // Sorted by name.
 		// An editor's backup, "a.toml~" or ".a.toml.swp", is not one of them.
@@ -159,20 +217,64 @@ func list(dir string) ([]string, error) {
 }
 
 // exposed reports whether somebody else could write commands into a file, which
-// root would then run. The folder counts as well: who can write there can put
-// another file in its place.
+// root would then run. Every folder on the way to it counts, and on the way to where
+// a link leads: who can write to one of them can put another file in its place.
 func exposed(name string) bool {
-	for _, p := range []string{name, filepath.Dir(name)} {
-		info, err := os.Stat(p)
+	full, err := filepath.Abs(name)
+	return err != nil || !guarded(full, 0)
+}
+
+func guarded(file string, links int) bool {
+	if links > 40 { // As many as the kernel follows.
+		return false
+	}
+	at := "/"
+	parts := strings.Split(strings.Trim(filepath.Clean(file), "/"), "/")
+	for i, part := range parts {
+		if info, err := os.Stat(at); err != nil || !ours(info) {
+			return false
+		}
+		next := filepath.Join(at, part)
+		info, err := os.Lstat(next)
 		if err != nil {
+			return false
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			at = next
+			continue
+		}
+		to, err := os.Readlink(next)
+		if err != nil {
+			return false
+		}
+		if !filepath.IsAbs(to) {
+			to = filepath.Join(at, to)
+		}
+		return guarded(filepath.Join(append([]string{to}, parts[i+1:]...)...), links+1)
+	}
+	info, err := os.Stat(at)
+	return err == nil && ours(info)
+}
+
+// ours reports whether only root, or the user that runs this, can change a file or
+// what is in a folder.
+func ours(info fs.FileInfo) bool {
+	st := info.Sys().(*syscall.Stat_t)
+	if st.Uid != 0 && int(st.Uid) != os.Geteuid() {
+		return false
+	}
+	writers := info.Mode().Perm() & 0o022
+	if info.IsDir() {
+		// In a folder like /tmp everybody can add files, and nobody can touch those of
+		// others. Some systems let root's group write to root's folders.
+		if info.Mode()&fs.ModeSticky != 0 {
 			return true
 		}
-		owner := info.Sys().(*syscall.Stat_t).Uid
-		if info.Mode().Perm()&0o022 != 0 || owner != 0 && int(owner) != os.Geteuid() {
-			return true
+		if st.Gid == 0 {
+			writers &^= 0o020
 		}
 	}
-	return false
+	return writers == 0
 }
 
 // decode reads a document into s and returns what is wrong with it.

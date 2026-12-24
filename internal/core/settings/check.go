@@ -29,6 +29,7 @@ const (
 	NotHere     = "not-here"     // About: what this setting belongs to.
 	EnvChars    = "env-chars"    // A value that xCAT would cut into pieces.
 	EnvSecret   = "env-secret"   // A value with a password.
+	Quotes      = "quotes"       // Options with quotes, which xCAT does not understand.
 	NameChars   = "name-chars"   // About: a name with characters it cannot have.
 )
 
@@ -51,6 +52,7 @@ func (s *Settings) Check() []Problem {
 	c.oneOf("screen.lang", s.Screen.Lang, "", "en", "ko")
 	c.least("xcat.nodes_per_call", s.XCAT.NodesPerCall, 1)
 	c.time("remote.timeout", s.Remote.Timeout)
+	c.words("remote.ssh_options", s.Remote.SSHOptions)
 	c.least("remote.fanout", s.Remote.Fanout, 1)
 	for i, p := range s.Protect {
 		at := fmt.Sprintf("protect[%d]", i)
@@ -108,6 +110,7 @@ func (s *Settings) checkScheduler(c *checker) {
 			c.add("scheduler.hosts", NameChars, h) // It would be an option of ssh.
 		}
 	}
+	c.words("scheduler.ssh_options", d.SSHOptions)
 	c.time("scheduler.drain_wait", d.DrainWait)
 	c.least("scheduler.drain_fanout", d.DrainFanout, 0)
 }
@@ -118,19 +121,44 @@ func (s *Settings) checkBuild(c *checker) {
 	}
 	for name, value := range s.Build.Env {
 		at := "build.env." + name
+		if !isVariable(name) {
+			c.add(at, NameChars, name)
+		}
 		// genimage cuts the list at every comma and "=", and gives what is left to a
 		// shell without quotes.
 		if strings.ContainsAny(value, ",= \t\n'\"`$&|;<>()*?[]#~\\!{}") {
 			c.add(at, EnvChars, "")
 		}
 		// The value can be seen by everybody who may call lsdef, and is logged.
-		if _, rest, ok := strings.Cut(value, "://"); ok && strings.Contains(rest, "@") {
+		if hasPassword(value) {
 			c.add(at, EnvSecret, "")
 		}
 	}
 	if len(s.Build.After) > 0 && len(s.Build.Before) == 0 {
 		c.add("build.after", NotHere, "build.before")
 	}
+}
+
+// isVariable reports whether a shell takes a name for that of a variable.
+func isVariable(name string) bool {
+	for i, r := range name {
+		letter := r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z'
+		if !letter && (i == 0 || r < '0' || r > '9') {
+			return false
+		}
+	}
+	return name != ""
+}
+
+// hasPassword reports whether an address has somebody's name in it, which is where a
+// password goes: "http://me:secret@proxy", or without the "http://".
+func hasPassword(value string) bool {
+	_, rest, ok := strings.Cut(value, "://")
+	if ok {
+		return strings.Contains(rest, "@")
+	}
+	who, _, ok := strings.Cut(value, "@")
+	return ok && strings.Contains(who, ":")
 }
 
 func (s *Settings) checkProfile(c *checker, name string, p Profile) {
@@ -202,6 +230,14 @@ func (c *checker) command(path string, args []string) {
 func (c *checker) absolute(path, value string) {
 	if !strings.HasPrefix(value, "/") {
 		c.add(path, NotAbsolute, value)
+	}
+}
+
+// words takes options that are cut at their blanks, by xCAT as well. A quote would
+// become part of a word.
+func (c *checker) words(path, value string) {
+	if strings.ContainsAny(value, "'\"\\") {
+		c.add(path, Quotes, "")
 	}
 }
 

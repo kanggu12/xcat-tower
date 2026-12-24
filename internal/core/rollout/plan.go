@@ -21,10 +21,11 @@ const (
 	Checking  State = "checking"  // It is back, and is made ready to work.
 	Returning State = "returning" // It is given back to the scheduler. Then has what comes next.
 	Undoing   State = "undoing"   // It is assigned what it had before. Then has what comes in the end.
+	Halting   State = "halting"   // It is told to switch itself off, and is not off yet.
 	Mending   State = "mending"   // It was made ready to go down and stays up, so it is made ready to work again.
 
 	Held    State = "held"    // It has its image, and somebody has to switch it on.
-	Ready   State = "ready"   // It runs what it should and can work.
+	Ready   State = "ready"   // It runs what it should and can work, or is off when that was asked for.
 	Failed  State = "failed"  // It does not. When it was told to restart, it is still out of the scheduler.
 	Skipped State = "skipped" // Nothing was changed, and nothing will be.
 )
@@ -55,6 +56,7 @@ type Plan struct {
 	Drain  bool `json:"drain"`  // Take it out of the scheduler, and wait for its jobs.
 	Assign bool `json:"assign"` // Give it an image.
 	Boot   bool `json:"boot"`   // Restart it.
+	Off    bool `json:"off"`    // Switch it off in place of all that. It stays out of the scheduler.
 
 	Back       bool `json:"back"`        // Give it back to the scheduler when it is ready.
 	Canary     int  `json:"canary"`      // How many nodes go first. 0: none, all go at once.
@@ -82,6 +84,8 @@ type Node struct {
 	Mgt       string `json:"mgt,omitempty"`        // What xCAT turns it on and off with.
 	UEFI      bool   `json:"uefi,omitempty"`       // It was started by UEFI, and has to be again.
 	ByHand    bool   `json:"by_hand,omitempty"`    // Somebody switches it on.
+	Stay      bool   `json:"stay,omitempty"`       // It runs its image already. It is only assigned that.
+	Disk      bool   `json:"disk,omitempty"`       // It starts from its disk, and has to again.
 	Outside   bool   `json:"outside,omitempty"`    // The scheduler does not have it.
 	Leave     bool   `json:"leave,omitempty"`      // There is something to do before it goes down.
 	LeaveMust bool   `json:"leave_must,omitempty"` // It stays up when that fails.
@@ -101,12 +105,16 @@ type Node struct {
 }
 
 // scheduled reports whether the scheduler has a say about a node.
-func (p *Plan) scheduled(n *Node) bool { return p.Drain && !n.Outside }
+func (p *Plan) scheduled(n *Node) bool { return p.Drain && !n.Outside && !n.Stay }
 
-// byHandOnly reports whether every node waits for somebody to switch it on.
-func (p *Plan) byHandOnly() bool {
+// works reports whether a node keeps working while the task does what it can with it: it is
+// only assigned something, and nothing goes down.
+func (p *Plan) works(n *Node) bool { return n.Stay || n.ByHand && !p.Off }
+
+// allWork reports whether every node does.
+func (p *Plan) allWork() bool {
 	for i := range p.Nodes {
-		if !p.Nodes[i].ByHand {
+		if !p.works(&p.Nodes[i]) {
 			return false
 		}
 	}

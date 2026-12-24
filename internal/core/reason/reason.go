@@ -102,6 +102,7 @@ const (
 	NotUndone       = "not-undone"       // About: the osimage that a node still has, though it does not run it.
 	NoWayBack       = "no-way-back"      // About: the osimage that a node has, where nothing is known to go back to.
 	NotRestarted    = "not-restarted"    // It was told to, and still is in the boot from before.
+	NotOff          = "not-off"          // It was told to switch itself off, and is still on.
 	NotReady        = "not-ready"        // About: the step that did not come to what it checks, and its last words.
 	NotBack         = "not-back"         // About: what xCAT heard last from a node that did not come back.
 	NoNode          = "no-node"          // xCAT does not have the node any more.

@@ -35,6 +35,7 @@ const (
 	Undo     Verb = "unassign" // Assign them what they had.
 	Leave    Verb = "leave"    // Make them ready to go down.
 	Restart  Verb = "boot"
+	Halt     Verb = "off"
 	Prepare  Verb = "ready" // Make them ready to work.
 	RunHooks Verb = "hook"
 )
@@ -219,6 +220,8 @@ func (r *Run) goes(n *Node, at *At, e task.Event) {
 		at.In, at.Left = true, true
 	case Booting:
 		at.In, at.Booted, at.Checks = true, true, 0
+	case Halting:
+		at.In = true
 	case Checking:
 		at.Back = at.Boots != n.Boot
 		at.Checks++

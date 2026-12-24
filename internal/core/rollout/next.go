@@ -364,6 +364,8 @@ func (j *judge) node(n *Node, at *At) {
 		j.leaving(n, at)
 	case Booting:
 		j.booting(n, at)
+	case Halting:
+		j.halting(n, at)
 	case Checking:
 		j.checking(n, at)
 	case Returning:
@@ -418,6 +420,9 @@ func (j *judge) draining(n *Node, at *At) {
 			return
 		}
 		j.empty = append(j.empty, n)
+	case j.now.Sub(at.Since) > j.p.DrainWait && j.p.Off:
+		// Somebody wants it to be off. It is left out, so that it is empty at some time.
+		j.goes(n, Failed, "", task.Why{Code: reason.JobsStay, About: strconv.Itoa(jobs)})
 	case j.now.Sub(at.Since) > j.p.DrainWait:
 		j.goes(n, Returning, Skipped, task.Why{Code: reason.JobsStay, About: strconv.Itoa(jobs)})
 	}
@@ -439,11 +444,17 @@ func latest(a, b time.Time) time.Time {
 func (j *judge) enter(n *Node) bool {
 	at := j.r.Nodes[n.Name]
 	live, _, read := j.live(n, at.Since, often)
-	placed, whole := j.placed(n, at.Since)
-	if !read || !whole {
+	var had string
+	if j.p.Assign { // Or it makes no difference.
+		placed, whole := j.placed(n, at.Since)
+		if !whole {
+			return false
+		}
+		had, _ = placed.Assigned.Get()
+	}
+	if !read {
 		return false
 	}
-	had, _ := placed.Assigned.Get()
 	switch {
 	case j.p.Assign && had != n.Had && had != n.To: // Somebody else wants it to run something else by now.
 		if why := (task.Why{Code: reason.AssignedOther, About: had}); at.State == Waiting {
@@ -451,6 +462,8 @@ func (j *judge) enter(n *Node) bool {
 		} else {
 			j.goes(n, Returning, Skipped, why)
 		}
+	case j.p.Off:
+		j.off(n, at)
 	case !j.p.Assign && !j.p.Boot: // It is up, and only has to be made ready to work.
 		j.from(n, Checking, live.BootID)
 	case !j.p.Assign:
@@ -526,6 +539,20 @@ func (j *judge) loads(image string) bool {
 // to chance: from here on, whatever runs on it ends.
 func (j *judge) down(n *Node, at *At, live state.Running) {
 	switch {
+	case n.Stay && j.p.Boot: // It was said that it runs it already.
+		switch live, up, read := j.live(n, at.Since, often); {
+		case !read:
+		case !up:
+			j.goes(n, Failed, "", task.Why{Code: reason.Silent})
+		case live.ID != n.ToID:
+			j.goes(n, Failed, "", task.Why{Code: reason.Runs, About: live.Image})
+		default:
+			j.goes(n, Ready, "", task.Why{})
+		}
+		return
+	case j.p.Off:
+		j.off(n, at)
+		return
 	case !j.p.Boot: // It keeps running what it runs.
 		j.goes(n, Ready, "", task.Why{})
 		return
@@ -559,6 +586,58 @@ func (j *judge) down(n *Node, at *At, live state.Running) {
 	}
 }
 
+// off takes a node to being switched off.
+func (j *judge) off(n *Node, at *At) {
+	after := latest(at.Since, at.Did[Leave].At)
+	live, up, read := j.live(n, after, often)
+	if !read || !j.clear(n, at, after) {
+		return
+	}
+	power := j.power(n, at.Since.Add(-seldom))
+	switch {
+	case j.w.Nodes[n.Name].PowerAt.IsZero():
+	case !up && fact.Is(power, false):
+		j.goes(n, Ready, "", task.Why{})
+	case !up && !power.Known(): // Nobody can tell, and nobody can do anything about it.
+		j.goes(n, Failed, "", task.Why{Code: reason.NoPower, About: text(power.Why())})
+	case n.Leave && up && !at.Left:
+		j.from(n, Leaving, live.BootID)
+	default:
+		j.from(n, Halting, live.BootID)
+	}
+}
+
+// halting has a node switched off and waits until it is. It is told to do that itself
+// first, and its BMC is asked when that has not helped.
+func (j *judge) halting(n *Node, at *At) {
+	did := at.Did[Halt]
+	if did.Times == 0 && !j.r.OwnerAt.After(at.Since) {
+		j.do(n, together{verb: Halt})
+		return
+	}
+	after := latest(j.began(at), did.At)
+	_, up, read := j.live(n, after, often)
+	power := j.power(n, after)
+	waited := j.now.Sub(after)
+	switch {
+	case !read || j.w.Nodes[n.Name].PowerAt.Before(after):
+	case fact.Is(power, false), !power.Known() && !up && waited > settle: // Without a BMC, silence has to do.
+		j.goes(n, Ready, "", task.Why{})
+	// Whoever had the task before need not have told it. To do that again does no harm,
+	// unless somebody has given the node back since, whether it answers or not.
+	case did.Times == 0, did.Times < 3 && (waited > back || !did.OK() && waited > pause):
+		if j.clear(n, at, after) {
+			j.do(n, together{verb: Halt})
+		}
+	case did.Times >= 3 && waited > back:
+		why := did.Why
+		if why.Code == "" {
+			why = task.Why{Code: reason.NotOff}
+		}
+		j.goes(n, Failed, "", why)
+	}
+}
+
 func text(err error) string {
 	if err == nil {
 		return ""
@@ -569,7 +648,11 @@ func text(err error) string {
 // clear reports whether nothing on a node would be lost by a restart, and whether that
 // would give it its image. If not, the node goes back.
 func (j *judge) clear(n *Node, at *At, after time.Time) bool {
-	placed, whole := j.placed(n, after)
+	var placed Placed
+	whole := true
+	if j.p.Assign {
+		placed, whole = j.placed(n, after)
+	}
 	if why := j.dark(n, mute); why != nil {
 		j.retreat(n, at, Failed, *why)
 		return false
@@ -677,7 +760,7 @@ func (j *judge) booting(n *Node, at *At) {
 	case !read:
 	case up && at.new(live):
 		j.from(n, Checking, live.BootID)
-	case did.Times == 0 && (up || fact.Is(j.power(n), false)) && j.now.Sub(j.r.OwnerAt) > settle:
+	case did.Times == 0 && (up || fact.Is(j.power(n, j.r.OwnerAt), false)) && j.now.Sub(j.r.OwnerAt) > settle:
 		// It is as it was, long after the command would have reached it.
 		if j.clear(n, at, j.r.OwnerAt) {
 			j.do(n, together{verb: Restart})
@@ -691,9 +774,9 @@ func (j *judge) booting(n *Node, at *At) {
 }
 
 // power is what the BMC of a node says.
-func (j *judge) power(n *Node) fact.Of[bool] {
+func (j *judge) power(n *Node, after time.Time) fact.Of[bool] {
 	s := j.w.Nodes[n.Name]
-	if !j.known(Power, n, s.PowerAt, j.r.OwnerAt, seldom) {
+	if !j.known(Power, n, s.PowerAt, after, seldom) {
 		return fact.Unknown[bool](nil)
 	}
 	return s.Power
@@ -871,7 +954,7 @@ func (j *judge) held(n *Node, at *At) {
 func (j *judge) inside() int {
 	c := 0
 	for i := range j.p.Nodes {
-		if n := &j.p.Nodes[i]; !n.ByHand && j.r.Nodes[n.Name].In {
+		if n := &j.p.Nodes[i]; !j.p.works(n) && j.r.Nodes[n.Name].In {
 			c++
 		}
 	}
@@ -934,7 +1017,7 @@ func (j *judge) take(n *Node) bool {
 		j.goes(n, Skipped, "", *why)
 		return false
 	}
-	if !j.p.scheduled(n) || n.ByHand {
+	if !j.p.scheduled(n) || j.p.works(n) {
 		return j.enter(n)
 	}
 	q, ok := j.queue(n, j.r.OwnerAt)
@@ -982,10 +1065,10 @@ func (j *judge) canaries() {
 	var ready, active, left int
 	open := map[string]bool{} // The kinds of nodes of which none is on its way or ready.
 	had := map[string]bool{}
-	hand := j.p.byHandOnly()
+	hand := j.p.allWork()
 	for i := range j.p.Nodes {
 		n := &j.p.Nodes[i]
-		if n.ByHand && !hand {
+		if j.p.works(n) && !hand {
 			continue
 		}
 		switch at := j.r.Nodes[n.Name]; {
@@ -1016,7 +1099,7 @@ func (j *judge) canaries() {
 		found := false
 		for _, kinds := range []bool{true, false} { // One of each kind, and then whoever is left.
 			for _, n := range j.ranked() {
-				if n.ByHand && !hand || named && !n.First || kinds && !open[n.Profile] || !kinds && want <= 0 {
+				if j.p.works(n) && !hand || named && !n.First || kinds && !open[n.Profile] || !kinds && want <= 0 {
 					continue
 				}
 				found = true
@@ -1089,7 +1172,7 @@ func (j *judge) window() {
 		done -= wide
 		wide = min(2*wide, j.p.Fanout)
 	}
-	if !j.p.Boot { // Nothing goes down, so nothing has to be tried out.
+	if !j.p.Boot && !j.p.Off { // Nothing goes down, so nothing has to be tried out.
 		wide = max(j.p.Fanout, 4*j.p.PerCall)
 	}
 	free := wide - j.inside()
@@ -1111,7 +1194,7 @@ func (j *judge) window() {
 		switch {
 		case why != nil:
 			j.goes(n, Skipped, "", *why)
-		case n.ByHand:
+		case j.p.works(n):
 			hands = append(hands, n)
 		case !j.p.scheduled(n):
 			others = append(others, n)
@@ -1192,7 +1275,7 @@ func (j *judge) phase() {
 		j.end(Done, e)
 	case j.r.Phase == Stopping:
 		j.end(Stopped, task.Event{What: task.Turns, To: string(Paused), Code: j.r.Why.Code, About: j.r.Why.About})
-	case held > 0 && (waiting == 0 || j.r.Phase == Canary && j.p.byHandOnly()):
+	case held > 0 && (waiting == 0 || j.r.Phase == Canary && j.p.allWork()):
 		j.end(Stopped, task.Event{What: task.Turns, To: string(Resting)})
 	}
 }

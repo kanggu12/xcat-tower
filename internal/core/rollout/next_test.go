@@ -548,6 +548,15 @@ func rough(t *testing.T, seed uint64) *world {
 	p.Drain = seed%7 != 0
 	p.DrainWait = time.Hour
 	p.Back = seed%11 != 0
+	switch {
+	case seed%17 == 0:
+		p.Off, p.Assign, p.Boot, p.Back, p.Canary = true, false, false, false, 0
+	case seed%19 == 0: // Restarted, with what they have.
+		p.Assign = false
+		for i := range p.Nodes {
+			p.Nodes[i].To, p.Nodes[i].ToID = "old", "id-old"
+		}
+	}
 	w := newWorld(t, seed, p)
 	if seed%13 == 0 {
 		p.Nodes[w.rng.IntN(len(p.Nodes))].First = true
@@ -561,6 +570,9 @@ func rough(t *testing.T, seed uint64) *world {
 		n.Cut = w.rng.IntN(15) == 0
 		n.Profile = []string{"", "gpu"}[w.rng.IntN(2)]
 		n.ByHand = seed%6 == 0 && w.rng.IntN(3) == 0
+		if n.Stay = p.Assign && seed%5 == 1 && w.rng.IntN(4) == 0; n.Stay {
+			m.runs = "new"
+		}
 		m.bmc = w.rng.IntN(20) > 0
 		m.broken = w.rng.IntN(25) == 0
 		m.sick = w.rng.IntN(25) == 0
@@ -570,7 +582,7 @@ func rough(t *testing.T, seed uint64) *world {
 		m.slips = w.rng.IntN(40) == 0
 		m.blind = w.rng.IntN(40) == 0
 		if w.rng.IntN(20) == 0 {
-			m.up, m.power, n.Well, n.Boot = false, false, false, ""
+			m.up, m.power, n.Well, n.Boot, n.Stay = false, false, false, "", false
 		}
 	}
 	if w.rng.IntN(3) == 0 {
@@ -610,4 +622,61 @@ func rough(t *testing.T, seed uint64) *world {
 		w.fail("seed %d: it has not ended: %s %v", seed, w.run.Phase, w.count())
 	}
 	return w
+}
+
+// Nodes are switched off when their jobs have ended, and stay out.
+func TestOff(t *testing.T) {
+	p := plan(6)
+	p.Assign, p.Boot, p.Back, p.Off, p.Canary, p.DrainWait = false, false, false, true, 0, 2*time.Hour
+	w := newWorld(t, 3, p)
+	w.nodes["n001"].jobs, w.nodes["n001"].stuck = 1, true
+	w.nodes["n002"].bmc = false
+	w.nodes["n003"].up, w.nodes["n003"].power = false, false // It is off already.
+	w.nodes["n004"].up, w.nodes["n004"].power, w.nodes["n004"].bmc = false, false, false
+	p.Nodes[4].ByHand, p.Nodes[4].Leave = true, true
+	w.nodes["n005"].bmc = false
+	w.start("")
+	w.till(4 * time.Hour)
+	want := map[string]string{"n001": "failed jobs-stay", "n002": "ready ", "n003": "ready ", "n004": "failed no-power", "n005": "ready ", "n006": "ready "}
+	for name, at := range w.run.Nodes {
+		if got := string(at.State) + " " + at.Why.Code; got != want[name] || !w.nodes[name].drain || w.nodes[name].up != (name == "n001") {
+			w.fail("%s is %s, up %v, out %v", name, got, w.nodes[name].up, w.nodes[name].drain)
+		}
+	}
+	if w.run.Result != task.Broke {
+		w.fail("got %q", w.run.Result)
+	}
+}
+
+// What runs its image already is only assigned it, with its jobs. It says nothing about
+// whether others would come back with it.
+func TestStay(t *testing.T) {
+	p := plan(5)
+	w := newWorld(t, 4, p)
+	for i, name := range []string{"n001", "n002"} {
+		p.Nodes[i].Stay = true
+		w.nodes[name].runs, w.nodes[name].jobs, w.nodes[name].stuck = "new", 1, true
+	}
+	w.nodes["n002"].runs = "other" // It has restarted since somebody looked.
+	w.start("")
+	w.till(time.Hour)
+	for name, at := range w.run.Nodes {
+		m := w.nodes[name]
+		want := map[string]State{"n002": Failed}[name]
+		if want == "" {
+			want = Ready
+		}
+		if at.State != want || m.assigned != "new" || m.drain || (w.restarts[name] > 0) == (name < "n003") {
+			w.fail("%s is %s, assigned %s, out %v, restarted %d times", name, at.State, m.assigned, m.drain, w.restarts[name])
+		}
+	}
+	first := ""
+	for _, e := range w.events {
+		if e.What == task.Goes && State(e.To) == Assigning && first == "" {
+			first = e.Nodes[0]
+		}
+	}
+	if first < "n003" {
+		w.fail("%s goes first", first)
+	}
 }

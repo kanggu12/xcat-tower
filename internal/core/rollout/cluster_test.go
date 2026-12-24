@@ -205,7 +205,13 @@ func (w *world) before(e task.Event) {
 			if w.now.Sub(m.crashed) < recent+10*time.Second {
 				break // Nobody can know that yet.
 			}
-			if m.runs != "new" && w.plan.Boot || !m.up || !m.mounted && (m.ours || !m.crashed.IsZero() && w.plan.Boot) {
+			if w.plan.Off {
+				if m.up || m.power && m.bmc {
+					w.fail("%s is said to be off, and is not", name)
+				}
+				break
+			}
+			if m.runs != n.To && w.plan.Boot || !m.up || !m.mounted && (m.ours || !m.crashed.IsZero() && w.plan.Boot) {
 				w.fail("%s is ready and runs %s, up %v, mounted %v", name, m.runs, m.up, m.mounted)
 			}
 			if w.plan.scheduled(n) && w.plan.Back && m.drain && strings.HasPrefix(m.reason, "xcat-tower t47") {
@@ -236,12 +242,12 @@ func (w *world) after(e task.Event) {
 	for i := range w.plan.Nodes {
 		n := &w.plan.Nodes[i]
 		at := w.run.Nodes[n.Name]
-		if at.In && !n.ByHand {
+		if at.In && !w.plan.works(n) {
 			in++
 		}
 	}
 	w.most = max(w.most, in)
-	if w.plan.Boot && in > w.plan.Fanout {
+	if (w.plan.Boot || w.plan.Off) && in > w.plan.Fanout {
 		w.fail("%d nodes are on their way", in)
 	}
 	kinds := map[string]bool{}
@@ -475,14 +481,14 @@ func (w *world) begin(k Work) {
 func (w *world) allowed(k Work, name string) {
 	at, m, n := w.run.Nodes[name], w.nodes[name], w.run.plan[name]
 	in := map[Verb][]State{Out: {Draining, Checking}, Return: {Returning}, Give: {Assigning}, Undo: {Undoing}, Leave: {Leaving},
-		Restart: {Booting}, Prepare: {Checking, Mending}}[k.Verb]
+		Restart: {Booting}, Halt: {Halting}, Prepare: {Checking, Mending}}[k.Verb]
 	if !slices.Contains(in, at.State) {
 		w.fail("%s to %s, which is %s", k.Verb, name, at.State)
 	}
 	// What happened in the last moments nobody can know.
 	fresh := w.now.Sub(m.freed) < recent+10*time.Second
 	switch k.Verb {
-	case Restart, Leave:
+	case Restart, Leave, Halt:
 		if w.plan.scheduled(n) && !fresh && (!m.drain || m.jobs > 0 && (!n.Cut || w.run.Resumed)) {
 			w.fail("%s to %s with drain=%v and %d jobs", k.Verb, name, m.drain, m.jobs)
 		}
@@ -491,7 +497,7 @@ func (w *world) allowed(k Work, name string) {
 			(m.boots != "new" || !w.kernel["new"]) {
 			w.fail("%s is restarted and would start %s", name, m.boots)
 		}
-		if k.Verb == Restart && m.up && m.runs == "new" && w.restarts[name] > 0 && at.Boots != bootID(name, m.boot) {
+		if k.Verb == Restart && m.up && m.runs == n.To && w.plan.Assign && w.restarts[name] > 0 && at.Boots != bootID(name, m.boot) {
 			w.fail("%s is restarted again", name)
 		}
 	case Return:
@@ -560,6 +566,14 @@ func (w *world) done(k Work, name string, broken bool) task.Why {
 		w.restarts[name]++
 		m.ours = true
 		w.restart(name, m, time.Duration(2+w.rng.IntN(6))*time.Minute)
+	case Halt:
+		if !m.up && (!m.bmc || !w.down.IsZero()) || broken {
+			return no(reason.Refused)
+		}
+		if m.up && w.rng.IntN(4) == 0 { // It hangs on its way down.
+			return task.Why{}
+		}
+		m.up, m.power, m.jobs, m.mounted, m.ours, m.down, m.comes = false, false, 0, false, true, true, time.Time{}
 	case Prepare:
 		if !m.up || m.sick && m.runs == "new" {
 			return no(reason.ScriptFailed)
@@ -722,7 +736,7 @@ func (w *world) rest() {
 		}
 		// One that came back and did not get ready stays out. Nobody can give back a node
 		// that Slurm finds unfit, nor one while Slurm is silent.
-		if ours && !at.Booted && at.Checks == 0 && !m.unfit && !m.lost && at.Why.Code != reason.QueueSilent && at.Why.Code != reason.NotTaken && at.Why.Code != reason.ScriptFailed {
+		if ours && !w.plan.Off && !at.Booted && at.Checks == 0 && !m.unfit && !m.lost && at.Why.Code != reason.QueueSilent && at.Why.Code != reason.NotTaken && at.Why.Code != reason.ScriptFailed {
 			w.fail("%s was never restarted, has failed (%s %s) and is out", name, at.Why.Code, at.Why.About)
 		}
 	}

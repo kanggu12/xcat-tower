@@ -107,7 +107,7 @@ func Judge(f Facts) State {
 		switch {
 		case placed == Misplaced:
 			return Misplaced // Right for now; its next boot gives it something else.
-		case !hasArgs(run.Args, f.KernelArgs):
+		case len(MissingArgs(run.Args, f.KernelArgs)) > 0:
 			return Settings
 		}
 		return Same

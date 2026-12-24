@@ -2,6 +2,7 @@ package state
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,23 +115,23 @@ func TestNothingKnownIsNeverAMatch(t *testing.T) {
 	}
 }
 
-func TestHasArgs(t *testing.T) {
+func TestMissingArgs(t *testing.T) {
 	const line = "imgurl=http://10.0.0.1:80//install/rootimg.cpio.gz XCAT=10.0.0.1:3001 console=tty0 console=ttyS0,115200 quiet dyndbg=\"file a.c +p\"\n"
-	for added, want := range map[string]bool{
-		"":                                     true,
-		"quiet":                                true,
-		"quiet  console=tty0":                  true,
-		"console=ttyS1":                        false,
-		"iommu=pt quiet":                       false,
-		"quiet quiet":                          false, // Given twice, and it runs with one.
-		`dyndbg="file a.c +p"`:                 true,
-		`dyndbg="file b.c +p"`:                 false,
-		"R::crashkernel=512M quiet":            true, // For installed systems only.
-		"ip=#hosts.ip# quiet":                  true, // Filled in for each node.
-		"hugepagesz=1G hugepages=4 console=t0": false,
+	for added, want := range map[string]string{
+		"":                          "",
+		"quiet":                     "",
+		"quiet  console=tty0":       "",
+		"console=ttyS1":             "console=ttyS1",
+		"iommu=pt quiet":            "iommu=pt",
+		"quiet quiet":               "quiet", // Given twice, and it runs with one.
+		`dyndbg="file a.c +p"`:      "",
+		`dyndbg="file b.c +p"`:      `dyndbg="file b.c +p"`,
+		"R::crashkernel=512M quiet": "", // For installed systems only.
+		"ip=#hosts.ip# quiet":       "", // Filled in for each node.
+		"hugepages=4 console=t0":    "hugepages=4 console=t0",
 	} {
-		if got := hasArgs(line, added); got != want {
-			t.Errorf("%q: got %v", added, got)
+		if got := strings.Join(MissingArgs(line, added), " "); got != want {
+			t.Errorf("%q: got %q, want %q", added, got, want)
 		}
 	}
 }

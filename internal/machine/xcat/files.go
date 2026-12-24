@@ -14,6 +14,7 @@ import (
 
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
 )
 
 // maxFile is more than any file read here has. What is larger is not one of them.
@@ -31,7 +32,7 @@ type Boot struct {
 
 // BootFile reads what a node gets at its next boot. tftp is the site table's
 // tftpdir.
-func BootFile(tftp string, n cluster.Node) Boot {
+func (x *XCAT) BootFile(tftp string, n cluster.Node) Boot {
 	var dir string
 	switch {
 	case n.Netboot == "xnba":
@@ -43,18 +44,18 @@ func BootFile(tftp string, n cluster.Node) Boot {
 	case n.Netboot == "pxe":
 		dir = "pxelinux.cfg"
 	default:
-		return Boot{Image: fact.Unknown[string](fmt.Errorf("where boot files for netboot=%q are is not known here", n.Netboot))}
+		return Boot{Image: fact.Unknown[string](reason.New(reason.Netboot, n.Netboot))}
 	}
 	// A name is never a path. xCAT allows none with a slash either.
 	if n.Name != filepath.Base(n.Name) {
-		return Boot{Image: fact.Unknown[string](fmt.Errorf("%q cannot be a file name", n.Name))}
+		return Boot{Image: fact.Unknown[string](reason.New(reason.BootUnread, n.Name))}
 	}
 	text, at, err := read(func() (*os.File, error) { return os.Open(filepath.Join(tftp, dir, n.Name)) })
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return Boot{Image: fact.None[string]()}
 	case err != nil:
-		return Boot{Image: fact.Unknown[string](err)}
+		return Boot{Image: fact.Unknown[string](reason.New(reason.BootUnread, err.Error()))}
 	}
 	names := map[string]bool{}
 	for _, m := range kernelOf.FindAllSubmatch(text, -1) {
@@ -68,7 +69,7 @@ func BootFile(tftp string, n cluster.Node) Boot {
 			return Boot{Image: fact.Some(name), At: at}
 		}
 	}
-	return Boot{Image: fact.Unknown[string](fmt.Errorf("the boot file of %s names more than one osimage", n.Name)), At: at}
+	return Boot{Image: fact.Unknown[string](reason.New(reason.BootsTwo, "")), At: at}
 }
 
 // Packed is a diskless image as packimage left it.
@@ -81,10 +82,10 @@ type Packed struct {
 // packedNames are the files packimage makes, with those of older versions.
 var packedNames = []string{"rootimg.cpio.gz", "rootimg.cpio.xz", "rootimg.tar.gz", "rootimg.tar.xz", "rootimg.sfs", "rootimg.gz"}
 
-// ReadPacked reads what is in a diskless image's folder.
-func ReadPacked(i cluster.Image) Packed {
+// Packed reads what is in a diskless image's folder.
+func (x *XCAT) Packed(i cluster.Image) Packed {
 	if !filepath.IsAbs(i.RootImgDir) {
-		return Packed{ID: fact.Unknown[string](fmt.Errorf("the rootimgdir of %s is %q", i.Name, i.RootImgDir))}
+		return Packed{ID: fact.Unknown[string](reason.New(reason.ImageFolder, i.RootImgDir))}
 	}
 	var p Packed
 	for _, name := range packedNames {
@@ -93,7 +94,7 @@ func ReadPacked(i cluster.Image) Packed {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
-			return Packed{ID: fact.Unknown[string](err)}
+			return Packed{ID: fact.Unknown[string](reason.New(reason.ImageUnread, err.Error()))}
 		}
 		// packimage leaves the other forms from before in place; the newest is in use.
 		if st.ModTime().After(p.At) {
@@ -112,12 +113,12 @@ func ReadPacked(i cluster.Image) Packed {
 	if err != nil {
 		// Packed, and its folder was deleted to save room: which build it is cannot be
 		// told from outside.
-		p.ID = fact.Unknown[string](err)
+		p.ID = fact.Unknown[string](reason.New(reason.ImageUnread, err.Error()))
 		return p
 	}
 	id := variables(strings.Split(string(text), "\n"))["IMAGEUUID"]
 	if id == "" {
-		p.ID = fact.Unknown[string](fmt.Errorf("the xcatinfo of %s has no IMAGEUUID", i.Name))
+		p.ID = fact.Unknown[string](reason.New(reason.ImageNoID, ""))
 		return p
 	}
 	p.ID = fact.Some(id)

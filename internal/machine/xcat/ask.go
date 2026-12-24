@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/machine/run"
 )
@@ -32,9 +33,6 @@ const (
 // sshOptions make a node that hangs give up its place after a few seconds. xdsh's
 // own time limit does not say which node it was or why.
 const sshOptions = "-o ConnectTimeout=5 -o ServerAliveInterval=3 -o ServerAliveCountMax=2 -o BatchMode=yes"
-
-// ErrSilent is a node that xdsh says nothing about.
-var ErrSilent = errors.New("no answer")
 
 // Running asks nodes what they run. heard, when it is not nil, is given the
 // answers of each part as they come in.
@@ -68,7 +66,7 @@ func (x *XCAT) ask(ctx context.Context, names []string) map[string]fact.Of[state
 	// Every round of nodes may take as long as ssh waits for one that hangs.
 	limit := time.Duration(len(names)/atOnce+1)*12*time.Second + answer
 	r, err := x.Run.Run(ctx, run.Cmd{
-		Args: []string{x.Root + "/bin/xdsh", strings.Join(names, ","), "-f", strconv.Itoa(atOnce), "-o", sshOptions, probe},
+		Args: []string{x.path("xdsh"), strings.Join(names, ","), "-f", strconv.Itoa(atOnce), "-o", sshOptions, probe},
 		Env:  x.Env, Timeout: limit,
 	})
 	at := time.Now()
@@ -88,10 +86,37 @@ func (x *XCAT) ask(ctx context.Context, names []string) map[string]fact.Of[state
 		case len(said[n]) > 0:
 			got[n] = fact.Unknown[state.Running](readErr)
 		default:
-			got[n] = fact.Unknown[state.Running](reason(why[n]))
+			got[n] = fact.Unknown[state.Running](complaint(why[n]))
 		}
 	}
 	return got
+}
+
+// Power asks the BMCs of nodes whether they are on.
+func (x *XCAT) Power(ctx context.Context, names []string) map[string]fact.Of[bool] {
+	all := make(map[string]fact.Of[bool], len(names))
+	if len(names) == 0 {
+		return all
+	}
+	r, err := x.Run.Run(ctx, run.Cmd{
+		Args: []string{x.path("rpower"), strings.Join(names, ","), "stat"}, Env: x.Env, Timeout: 2 * answer,
+	})
+	said, why := byNode(r.Stdout, names), byNode(complaints(r.Stderr), names)
+	for _, n := range names {
+		switch {
+		case slices.Equal(said[n], []string{"on"}):
+			all[n] = fact.Some(true)
+		case slices.Equal(said[n], []string{"off"}):
+			all[n] = fact.Some(false)
+		case len(why[n]) > 0:
+			all[n] = fact.Unknown[bool](reason.New(reason.Refused, strings.TrimPrefix(why[n][0], "Error: ")))
+		case err != nil:
+			all[n] = fact.Unknown[bool](err)
+		default: // Some hardware has more words than these two.
+			all[n] = fact.Unknown[bool](reason.New(reason.PowerWord, strings.Join(said[n], " ")))
+		}
+	}
+	return all
 }
 
 // byNode sorts lines of the form "node: text" by node. Other lines, and those
@@ -125,23 +150,23 @@ func complaints(stderr string) string {
 	return b.String()
 }
 
-// reason picks what to say about a node that gave no answer. ssh's own words are
+// complaint picks what to say about a node that gave no answer. ssh's own words are
 // best; its warnings about names and languages come with every node.
-func reason(lines []string) error {
+func complaint(lines []string) error {
 	for _, l := range slices.Backward(lines) {
 		low := strings.ToLower(l)
 		switch {
 		case strings.Contains(l, "REMOTE HOST IDENTIFICATION HAS CHANGED"), strings.Contains(l, "Host key verification failed"):
-			return errors.New("its ssh host key has changed")
+			return reason.New(reason.HostKey, "")
 		case strings.HasPrefix(l, "ssh: "):
 			// "ssh: connect to host n1 port 22: Connection timed out"
-			return errors.New("ssh: " + l[strings.LastIndex(l, ": ")+2:])
+			return reason.New(reason.SSH, l[strings.LastIndex(l, ": ")+2:])
 		case strings.Contains(low, "warning"), strings.TrimSpace(l) == "":
 			continue
 		}
-		return errors.New(strings.TrimSpace(l))
+		return reason.New(reason.Refused, strings.TrimSpace(l))
 	}
-	return ErrSilent
+	return reason.New(reason.Silent, "")
 }
 
 // running reads one node's answer to probe, which came at the time at.
@@ -158,7 +183,7 @@ func running(lines []string, at time.Time) (state.Running, error) {
 		}
 	}
 	if parts["end"] == nil {
-		return state.Running{}, errors.New("its answer was cut short")
+		return state.Running{}, reason.New(reason.CutShort, "")
 	}
 	one := func(mark string) string {
 		if len(parts[mark]) == 0 {
@@ -170,7 +195,7 @@ func running(lines []string, at time.Time) (state.Running, error) {
 	up, _, _ := strings.Cut(one("up"), " ")
 	seconds, err := strconv.ParseFloat(up, 64)
 	if err != nil || r.BootID == "" {
-		return state.Running{}, fmt.Errorf("its answer cannot be read: up %q, boot %q", one("up"), r.BootID)
+		return state.Running{}, reason.New(reason.Unreadable, fmt.Sprintf("up %q, boot %q", one("up"), r.BootID))
 	}
 	// Counted back from here, so that a wrong clock on the node does not matter.
 	r.Since = at.Add(-time.Duration(seconds * float64(time.Second)))

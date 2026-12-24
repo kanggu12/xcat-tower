@@ -164,7 +164,7 @@ func TestACommandThatFailedIsAnError(t *testing.T) {
 }
 
 func TestSite(t *testing.T) {
-	x, _ := with(map[string]string{"tabdump": "#key,value,comments,disable\n" +
+	x, f := with(map[string]string{"tabdump": "#key,value,comments,disable\n" +
 		`"domain","cluster.test",,` + "\n" + `"nodestatus","n","quote "" and , here","1"` + "\n" + `"tftpdir","/tftpboot",,` + "\n"})
 	got, err := x.Site(t.Context())
 	if err != nil || got["domain"] != "cluster.test" || got["tftpdir"] != "/tftpboot" {
@@ -172,6 +172,9 @@ func TestSite(t *testing.T) {
 	}
 	if v, ok := got["nodestatus"]; ok {
 		t.Errorf("a row that is switched off counts: %q", v)
+	}
+	if !slices.Equal(f.calls, []string{"/opt/xcat/sbin/tabdump site"}) {
+		t.Errorf("called %v", f.calls)
 	}
 	for _, bad := range []string{"", "#node,groups\n", "Error: no such table\n"} {
 		x, _ := with(map[string]string{"tabdump": bad})

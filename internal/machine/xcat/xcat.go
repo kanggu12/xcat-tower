@@ -49,10 +49,20 @@ func Environ(root string, own []string) []string {
 	return env
 }
 
+// inSbin are the commands used here that xCAT keeps in sbin. The others are in bin.
+var inSbin = map[string]bool{"tabdump": true}
+
+// path is where a command is.
+func (x *XCAT) path(name string) string {
+	if inSbin[name] {
+		return x.Root + "/sbin/" + name
+	}
+	return x.Root + "/bin/" + name
+}
+
 // call runs one of xCAT's commands and returns what it answered.
 func (x *XCAT) call(ctx context.Context, limit time.Duration, name string, args ...string) (string, error) {
-	path := x.Root + "/bin/" + name
-	r, err := x.Run.Run(ctx, run.Cmd{Args: append([]string{path}, args...), Env: x.Env, Timeout: limit})
+	r, err := x.Run.Run(ctx, run.Cmd{Args: append([]string{x.path(name)}, args...), Env: x.Env, Timeout: limit})
 	return r.Stdout, err
 }
 
@@ -177,6 +187,16 @@ func (x *XCAT) Site(ctx context.Context) (map[string]string, error) {
 		site[r[0]] = r[1]
 	}
 	return site, nil
+}
+
+// Range returns the nodes a noderange stands for.
+func (x *XCAT) Range(ctx context.Context, noderange string) ([]string, error) {
+	// A word that starts with a dash would be an option of nodels.
+	if strings.HasPrefix(noderange, "-") {
+		return nil, fmt.Errorf("%q is no noderange", noderange)
+	}
+	out, err := x.call(ctx, answer, "nodels", noderange)
+	return strings.Fields(out), err
 }
 
 // Version returns xCAT's version, "2.20.1".

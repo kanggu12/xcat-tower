@@ -2,10 +2,11 @@ package state
 
 import "strings"
 
-// hasArgs reports whether a kernel command line has everything that an osimage
-// adds to it. The order does not matter, and what the kernel was given besides
-// comes from xCAT itself.
-func hasArgs(cmdline, added string) bool {
+// MissingArgs returns what an osimage adds to the kernel command line and a node
+// was started without. The order does not matter, and what the kernel was given
+// besides comes from xCAT itself.
+func MissingArgs(cmdline, added string) []string {
+	var missing []string
 	have := map[string]int{}
 	for _, a := range words(cmdline) {
 		have[a]++
@@ -17,11 +18,12 @@ func hasArgs(cmdline, added string) bool {
 			continue
 		}
 		if have[a] == 0 {
-			return false
+			missing = append(missing, a)
+			continue
 		}
 		have[a]--
 	}
-	return true
+	return missing
 }
 
 // words cuts a kernel command line at its blanks, but for those inside quotes.

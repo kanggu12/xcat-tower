@@ -52,13 +52,13 @@ func answered(node string) string {
 func TestANodeThatDidNotAnswerInFullIsUnknown(t *testing.T) {
 	whole := answered("n1")
 	for name, c := range map[string]struct{ out, err, why string }{
-		"cut short":               {whole[:len(whole)-14], "", "its answer was cut short"},
-		"nothing and no reason":   {"", "", ErrSilent.Error()},
-		"no such user":            {"", "[mn1]: n1: Permission denied (publickey).\n", "Permission denied (publickey)."},
-		"another node's answer":   {answered("n10"), "", ErrSilent.Error()},
-		"its host key is new":     {"", "n1: @ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nn1: Host key verification failed.\n", "its ssh host key has changed"},
-		"only warnings":           {"", "n1: Warning: Permanently added 'n1' to the list of known hosts.\n", ErrSilent.Error()},
-		"an answer of other text": {"n1: Authorized use only\nn1: xt-end\n", "", `its answer cannot be read: up "", boot ""`},
+		"cut short":               {whole[:len(whole)-14], "", "cut-short"},
+		"nothing and no reason":   {"", "", "silent"},
+		"no such user":            {"", "[mn1]: n1: Permission denied (publickey).\n", "refused: Permission denied (publickey)."},
+		"another node's answer":   {answered("n10"), "", "silent"},
+		"its host key is new":     {"", "n1: @ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nn1: Host key verification failed.\n", "host-key"},
+		"only warnings":           {"", "n1: Warning: Permanently added 'n1' to the list of known hosts.\n", "silent"},
+		"an answer of other text": {"n1: Authorized use only\nn1: xt-end\n", "", `unreadable: up "", boot ""`},
 	} {
 		x, f := with(map[string]string{"xdsh": c.out})
 		f.stderr = c.err
@@ -92,6 +92,21 @@ func TestManyNodesAreAskedInParts(t *testing.T) {
 	}
 }
 
+func TestPower(t *testing.T) {
+	x, f := with(map[string]string{"rpower": "n1: on\nn2: off\nn4: operating\n"})
+	f.stderr = "n3: [mn01]: Error: ERROR: timeout\n"
+	f.fails["rpower"] = &run.Failed{Name: "rpower", Exit: 1}
+	got := x.Power(t.Context(), []string{"n1", "n2", "n3", "n4", "n5"})
+	if !fact.Is(got["n1"], true) || !fact.Is(got["n2"], false) {
+		t.Errorf("n1 %+v, n2 %+v", got["n1"], got["n2"])
+	}
+	for _, n := range []string{"n3", "n4", "n5"} {
+		if got[n].Known() {
+			t.Errorf("%s: got %+v", n, got[n])
+		}
+	}
+}
+
 func TestOnDisk(t *testing.T) {
 	for mount, want := range map[string]bool{
 		"rootfs / tmpfs rw": false, "tmpfs / tmpfs rw": false, "overlay / overlay rw": false, "10.0.0.1:/nfsroot / nfs ro": false,
@@ -107,15 +122,15 @@ func TestOnDisk(t *testing.T) {
 
 func TestBootFile(t *testing.T) {
 	cn1 := cluster.Node{Name: "cn1", Netboot: "xnba"}
-	b := BootFile("testdata/tftpboot", cn1)
+	b := (&XCAT{}).BootFile("testdata/tftpboot", cn1)
 	if !fact.Is(b.Image, "rocky9.9-x86_64-netboot-compute") || b.At.IsZero() {
 		t.Errorf("got %+v", b)
 	}
-	if b := BootFile("testdata/tftpboot", cluster.Node{Name: "cn2", Netboot: "xnba"}); !b.Image.IsNone() {
+	if b := (&XCAT{}).BootFile("testdata/tftpboot", cluster.Node{Name: "cn2", Netboot: "xnba"}); !b.Image.IsNone() {
 		t.Errorf("no boot file: %+v", b)
 	}
 	for _, n := range []cluster.Node{{Name: "cn1", Netboot: "nimol"}, {Name: "../nodes/cn1", Netboot: "xnba"}} {
-		if b := BootFile("testdata/tftpboot", n); b.Image.Known() {
+		if b := (&XCAT{}).BootFile("testdata/tftpboot", n); b.Image.Known() {
 			t.Errorf("%+v: got %+v", n, b)
 		}
 	}
@@ -125,7 +140,7 @@ func TestBootFile(t *testing.T) {
 	} {
 		dir := t.TempDir()
 		write(t, filepath.Join(dir, "petitboot", "n1"), text)
-		if b := BootFile(dir, cluster.Node{Name: "n1", Netboot: "petitboot"}); !want(b.Image) {
+		if b := (&XCAT{}).BootFile(dir, cluster.Node{Name: "n1", Netboot: "petitboot"}); !want(b.Image) {
 			t.Errorf("%q: got %+v", text, b)
 		}
 	}
@@ -145,26 +160,26 @@ func TestPacked(t *testing.T) {
 	const info = "IMAGENAME='i'\nIMAGEUUID='u-1'\n"
 	dir := t.TempDir()
 	image := cluster.Image{Name: "i", RootImgDir: dir}
-	if p := ReadPacked(image); !p.ID.IsNone() {
+	if p := (&XCAT{}).Packed(image); !p.ID.IsNone() {
 		t.Errorf("an empty folder: %+v", p)
 	}
 	write(t, filepath.Join(dir, "rootimg", "opt", "xcat", "xcatinfo"), info)
 	// genimage ran and packimage did not: no node can load it.
-	if p := ReadPacked(image); !p.ID.IsNone() {
+	if p := (&XCAT{}).Packed(image); !p.ID.IsNone() {
 		t.Errorf("before packimage: %+v", p)
 	}
 	write(t, filepath.Join(dir, "rootimg.cpio.gz"), "packed")
-	if p := ReadPacked(image); !fact.Is(p.ID, "u-1") || p.Size != 6 || p.At.IsZero() {
+	if p := (&XCAT{}).Packed(image); !fact.Is(p.ID, "u-1") || p.Size != 6 || p.At.IsZero() {
 		t.Errorf("got %+v", p)
 	}
-	if p := ReadPacked(cluster.Image{Name: "i", RootImgDir: "relative"}); p.ID.Known() {
+	if p := (&XCAT{}).Packed(cluster.Image{Name: "i", RootImgDir: "relative"}); p.ID.Known() {
 		t.Errorf("a relative folder: %+v", p)
 	}
 	// The folder was deleted after packing.
 	if err := os.Rename(filepath.Join(dir, "rootimg"), filepath.Join(t.TempDir(), "gone")); err != nil {
 		t.Fatal(err)
 	}
-	if p := ReadPacked(image); p.ID.Known() || p.At.IsZero() {
+	if p := (&XCAT{}).Packed(image); p.ID.Known() || p.At.IsZero() {
 		t.Errorf("without its folder: %+v", p)
 	}
 }
@@ -180,7 +195,7 @@ func TestALinkOutOfAnImageIsNotFollowed(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, "rootimg", "opt", "xcat", "xcatinfo")); err != nil {
 		t.Fatal(err)
 	}
-	if p := ReadPacked(cluster.Image{Name: "i", RootImgDir: dir}); p.ID.Known() {
+	if p := (&XCAT{}).Packed(cluster.Image{Name: "i", RootImgDir: dir}); p.ID.Known() {
 		t.Errorf("got %+v", p)
 	}
 }

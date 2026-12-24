@@ -198,6 +198,10 @@ func (d *Duration) UnmarshalText(text []byte) error {
 	return nil
 }
 
+// MarshalText writes it the way UnmarshalText reads it: a task keeps the settings that
+// it goes by.
+func (d Duration) MarshalText() ([]byte, error) { return []byte(d.String()), nil }
+
 // String is the length without parts that are zero: "22m", not "22m0s".
 func (d Duration) String() string {
 	s := d.Duration.String()

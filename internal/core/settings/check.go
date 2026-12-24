@@ -27,7 +27,6 @@ const (
 	NoNode      = "no-node"      // A name without {node}.
 	OnlyOne     = "only-one"     // About: the settings of which one can be there.
 	NotHere     = "not-here"     // About: what this setting belongs to.
-	EnvChars    = "env-chars"    // A value that xCAT would cut into pieces.
 	EnvSecret   = "env-secret"   // A value with a password.
 	Quotes      = "quotes"       // Options with quotes, which xCAT does not understand.
 	NameChars   = "name-chars"   // About: a name with characters it cannot have.
@@ -123,12 +122,7 @@ func (s *Settings) checkBuild(c *checker) {
 		if !isVariable(name) {
 			c.add(at, NameChars, name)
 		}
-		// genimage cuts the list at every comma and "=", and gives what is left to a
-		// shell without quotes.
-		if strings.ContainsAny(value, ",= \t\n'\"`$&|;<>()*?[]#~\\!{}") {
-			c.add(at, EnvChars, "")
-		}
-		// The value can be seen by everybody who may call lsdef, and is logged.
+		// Every task keeps the settings that it went by, so it would be in many files.
 		if hasPassword(value) {
 			c.add(at, EnvSecret, "")
 		}

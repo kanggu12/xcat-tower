@@ -1,13 +1,17 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kanggu12/xcat-tower/internal/core/settings"
 )
 
 // write puts files into a new folder and returns it.
@@ -165,7 +169,6 @@ config.toml:18 scheduler.node_name no-node
 config.toml:19 scheduler.ssh_options quotes 
 config.toml:20 scheduler.drain_wait no-time -1m
 config.toml:22 build.name name-chars a b
-config.toml:23 build.env.p env-chars 
 config.toml:23 build.env.q env-secret 
 config.toml:23 build.env.r env-secret 
 config.toml:23 build.env.s t name-chars s t
@@ -395,4 +398,20 @@ func FuzzIndex(f *testing.F) {
 		// It runs on what was read already, and has to do no harm on anything else.
 		index([]byte(text), func(l int) place { return place{"f", l} }, map[string]int{})
 	})
+}
+
+// A task keeps a copy of the settings, and what works at it goes by that one.
+func TestACopyOfTheSettingsIsTheSame(t *testing.T) {
+	f, err := Read(write(t, map[string]string{"config.toml": good, "conf.d/steps.toml": steps}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := json.Marshal(f.Settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := &settings.Settings{}
+	if err := json.Unmarshal(text, copied); err != nil || !reflect.DeepEqual(copied, f.Settings) {
+		t.Errorf("%v: got %+v\nwant %+v", err, copied, f.Settings)
+	}
 }

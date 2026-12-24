@@ -21,6 +21,7 @@ type Settings struct {
 	Prune     Prune              `toml:"prune"`
 	Rollout   Rollout            `toml:"rollout"`
 	Diagnose  Diagnose           `toml:"diagnose"`
+	Watch     Watch              `toml:"watch"`
 	Profile   map[string]Profile `toml:"profile"`
 	Step      map[string]Step    `toml:"step"`
 }
@@ -104,6 +105,12 @@ type Diagnose struct {
 	Rules      string `toml:"rules"`
 }
 
+// Watch is what is told of what somebody should look at, and how.
+type Watch struct {
+	After      Duration `toml:"after"`      // For how long something has to be so before a hook is told.
+	Prometheus string   `toml:"prometheus"` // The file for node_exporter's textfile collector.
+}
+
 // Profile is a kind of node.
 type Profile struct {
 	Nodes         string   `toml:"nodes"`
@@ -145,6 +152,7 @@ func Default() *Settings {
 		Build:     Build{Name: "{date}-{n}"},
 		Prune:     Prune{Keep: 2},
 		Rollout:   Rollout{Canary: 1, AfterCanary: "go", Fanout: 25, BootTimeout: seconds(1800), PostTimeout: seconds(900)},
+		Watch:     Watch{After: seconds(120)},
 	}
 }
 

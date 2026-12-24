@@ -70,6 +70,9 @@ func (s *Settings) Check() []Problem {
 		for _, t := range h.Tasks {
 			c.oneOf(at+".tasks", t, tasks...)
 		}
+		if len(h.Tasks) > 0 && h.On == "watch.changed" { // No task does that.
+			c.add(at+".tasks", NotHere, strings.Join(times[:len(times)-1], ", "))
+		}
 		if h.MustPass != nil && *h.MustPass && !decides[h.On] {
 			c.add(at+".must_pass", NotHere, strings.Join(slices.Sorted(maps.Keys(decides)), ", "))
 		}
@@ -82,7 +85,8 @@ func (s *Settings) Check() []Problem {
 	c.least("rollout.stop_after_failures", s.Rollout.StopAfterFailures, 0)
 	c.time("rollout.boot_timeout", s.Rollout.BootTimeout)
 	c.time("rollout.post_timeout", s.Rollout.PostTimeout)
-	for at, path := range map[string]string{"diagnose.console_dir": s.Diagnose.ConsoleDir, "diagnose.rules": s.Diagnose.Rules} {
+	c.time("watch.after", s.Watch.After)
+	for at, path := range map[string]string{"diagnose.console_dir": s.Diagnose.ConsoleDir, "diagnose.rules": s.Diagnose.Rules, "watch.prometheus": s.Watch.Prometheus} {
 		if path != "" {
 			c.absolute(at, path)
 		}

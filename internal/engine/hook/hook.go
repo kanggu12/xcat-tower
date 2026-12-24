@@ -12,11 +12,15 @@ import (
 
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/settings"
+	"github.com/kanggu12/xcat-tower/internal/core/watch"
 	"github.com/kanggu12/xcat-tower/internal/machine/run"
 )
 
 // The times. The settings have them by these names.
-const BuildDone = "build.done"
+const (
+	BuildDone    = "build.done"
+	WatchChanged = "watch.changed"
+)
 
 // format is the version of what the commands are given.
 const format = 1
@@ -28,14 +32,18 @@ type Call struct {
 	ID     string   `json:"id"` // The same when it is called again for the same thing.
 	On     string   `json:"on"`
 	Host   string   `json:"host"`
-	Task   string   `json:"task"`
-	Kind   string   `json:"kind"`
-	By     string   `json:"by"`
+	Task   string   `json:"task,omitempty"`
+	Kind   string   `json:"kind,omitempty"`
+	By     string   `json:"by,omitempty"`
 	Image  string   `json:"image,omitempty"`
 	Nodes  []string `json:"nodes,omitempty"`
 	Result string   `json:"result,omitempty"`
 	Code   string   `json:"code,omitempty"` // Why, as the events of a task have it.
 	About  string   `json:"about,omitempty"`
+
+	// For watch.changed: what somebody should look at now, and what is over.
+	New  []watch.Group `json:"new,omitempty"`
+	Gone []watch.Group `json:"gone,omitempty"`
 }
 
 // Set returns the hooks for a time and a kind of task.

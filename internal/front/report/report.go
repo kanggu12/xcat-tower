@@ -25,15 +25,15 @@ type Text struct {
 	ASCII bool // For a terminal that cannot draw the signs.
 }
 
-// group is nodes that are in one state for one reason.
-type group struct {
-	state state.State
-	why   string
-	names []string
+// Group is nodes that are in one state for one reason.
+type Group struct {
+	State state.State
+	Why   string
+	Names []string
 }
 
-// groups gathers the nodes that somebody should look at, the worst state first.
-func groups(v *look.View) []group {
+// Look gathers the nodes that somebody should look at, the worst state first.
+func Look(v *look.View) []Group {
 	type key struct {
 		state state.State
 		why   string
@@ -45,13 +45,13 @@ func groups(v *look.View) []group {
 			found[k] = append(found[k], n.Name)
 		}
 	}
-	all := make([]group, 0, len(found))
+	all := make([]Group, 0, len(found))
 	for k, names := range found {
 		slices.SortFunc(names, nodes.Compare)
-		all = append(all, group{k.state, k.why, names})
+		all = append(all, Group{k.state, k.why, names})
 	}
-	slices.SortFunc(all, func(a, b group) int {
-		return cmp.Or(cmp.Compare(a.state, b.state), cmp.Compare(a.why, b.why))
+	slices.SortFunc(all, func(a, b Group) int {
+		return cmp.Or(cmp.Compare(a.State, b.State), cmp.Compare(a.Why, b.Why))
 	})
 	return all
 }
@@ -84,7 +84,7 @@ func (t Text) Status(v *look.View) {
 		return
 	}
 	fmt.Fprintln(t.W)
-	if look := groups(v); len(look) == 0 {
+	if look := Look(v); len(look) == 0 {
 		fmt.Fprintln(t.W, i18n.T("look.none"))
 	} else {
 		fmt.Fprintln(t.W, i18n.T("look.title"))
@@ -138,14 +138,14 @@ func Jobs(n look.Node) string {
 	return "?"
 }
 
-func (t Text) groups(all []group) {
+func (t Text) groups(all []Group) {
 	var rows [][]string
 	width := 0
 	for _, g := range all {
-		for i, l := range lines(g.names, 40) {
+		for i, l := range lines(g.Names, 40) {
 			row := []string{" ", l, "", ""}
 			if i == 0 {
-				row = []string{mark.Of(g.state, t.ASCII), l, i18n.State(g.state), g.why}
+				row = []string{mark.Of(g.State, t.ASCII), l, i18n.State(g.State), g.Why}
 			}
 			rows, width = append(rows, row), max(width, ansi.StringWidth(l))
 		}

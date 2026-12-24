@@ -1,0 +1,496 @@
+package tui
+
+import (
+	"slices"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/kanggu12/xcat-tower/internal/core/nodes"
+	"github.com/kanggu12/xcat-tower/internal/core/state"
+	"github.com/kanggu12/xcat-tower/internal/engine/look"
+	"github.com/kanggu12/xcat-tower/internal/front/i18n"
+	"github.com/kanggu12/xcat-tower/internal/front/report"
+	"github.com/kanggu12/xcat-tower/internal/version"
+)
+
+// smallestW and smallestH are the least size that anything but a word about the
+// size fits on.
+const smallestW, smallestH = 60, 16
+
+// View draws the screen.
+func (m model) View() tea.View {
+	v := tea.NewView(m.draw())
+	v.AltScreen, v.MouseMode, v.WindowTitle = true, tea.MouseModeCellMotion, "xcat-tower "+m.o.Host
+	return v
+}
+
+// draw returns the whole screen: every line as wide as it, and as many as it has.
+func (m model) draw() string {
+	if m.w < smallestW || m.h < smallestH {
+		return m.frame([]string{" " + i18n.T("small", smallestW, smallestH)})
+	}
+	var body []string
+	switch {
+	case m.shown:
+		body = m.failed()
+	case m.page == help:
+		all := m.helpLines()
+		body = all[min(m.scroll, len(all)):]
+	case m.page == checks:
+		body = m.checkLines()
+	case m.view == nil:
+		body = []string{"   " + fg(m.th.Muted, i18n.T("reading.first"))}
+	case len(m.view.Nodes) == 0:
+		body = m.emptyLines()
+	case m.page == single:
+		body = m.nodeLines(m.node, m.w-4)
+	default:
+		body = m.panes()
+	}
+	lines := append([]string{m.header(), m.rule(body)}, body...)
+	for len(lines) < m.h {
+		lines = append(lines, "")
+	}
+	lines = lines[:m.h-4]
+	return m.frame(append(lines, "", m.about(), m.totals(), m.keys()))
+}
+
+func (m model) frame(lines []string) string {
+	out := make([]string, m.h)
+	for i := range out {
+		if i < len(lines) {
+			out[i] = fit(lines[i], m.w)
+		} else {
+			out[i] = strings.Repeat(" ", m.w)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// dot is what stands between two pieces of a line.
+func (m model) dot() string {
+	if m.o.ASCII {
+		return "  " + fg(m.th.Faint, "-") + "  "
+	}
+	return "  " + fg(m.th.Faint, "·") + "  "
+}
+
+func (m model) sign(sign, plain string) string {
+	if m.o.ASCII {
+		return plain
+	}
+	return sign
+}
+
+// header is the first line: the name and the page on the left, how much and how old
+// it is on the right.
+func (m model) header() string {
+	l := " " + fg(m.th.Ink, m.sign("▤", "#")) + " " + bold(m.th.Ink, "xcat-tower") + " " + fg(m.th.Muted, version.Short())
+	where := m.o.Host
+	switch m.page {
+	case list:
+		where = i18n.T("head.list")
+		if m.pick.name != "" {
+			where = m.pick.name
+		}
+	case single:
+		where = m.node
+	case checks:
+		where = i18n.T("key.checks")
+	case help:
+		where = i18n.T("key.help")
+	}
+	var r []string
+	switch {
+	case m.reading && !m.whole && m.view != nil:
+		read := 0
+		for _, n := range m.view.Nodes {
+			if n.State != state.Unread {
+				read++
+			}
+		}
+		r = append(r, fg(m.th.Move, i18n.T("reading.of", i18n.Count(read), i18n.Count(len(m.view.Nodes)))))
+	case m.reading:
+		r = append(r, fg(m.th.Move, i18n.T("reading.again")))
+	case m.err != nil && m.view != nil:
+		r = append(r, fg(m.th.Bad, i18n.T("reading.old", report.Age(m.now().Sub(m.view.At)))))
+	case m.view != nil:
+		r = append(r, fg(m.th.Muted, ago(m.now().Sub(m.view.At))))
+	}
+	if m.whole {
+		n := len(m.view.Nodes)
+		if m.page == list {
+			n = len(m.ids())
+		}
+		if m.page == home || m.page == list {
+			r = append([]string{fg(m.th.Muted, i18n.N("count.nodes", n))}, r...)
+		}
+		if m.page == list {
+			r = slices.Insert(r, 1, fg(m.th.Muted, i18n.T([]string{"sort.look", "sort.name", "sort.up", "sort.jobs"}[m.order])))
+		}
+	}
+	rest := strings.Join(r, m.dot())
+	room := m.w - 2 - ansi.StringWidth(l) - ansi.StringWidth(m.dot()) - ansi.StringWidth(rest) - 4
+	if where != "" && room > 6 {
+		l += m.dot() + fg(m.th.Ink, ansi.Truncate(where, room, "…"))
+	}
+	return fit(l, m.w-1-ansi.StringWidth(rest)) + rest
+}
+
+// ago is how long ago something was, to the second in the first minute: there it
+// tells that the screen is alive.
+func ago(d time.Duration) string {
+	if d < 2*time.Second {
+		return i18n.T("age.now")
+	}
+	if d < time.Minute {
+		return i18n.T("node.ago", i18n.T("age.seconds", int(d.Seconds())))
+	}
+	return i18n.T("node.ago", report.Age(d))
+}
+
+// between is the line between two panes.
+func (m model) between() string { return fg(m.th.Rule, m.sign("│", "|")) }
+
+// rule is the line under the header, with a joint where the panes meet it.
+func (m model) rule(body []string) string {
+	line := []rune(strings.Repeat(m.sign("─", "-"), m.w-2))
+	if len(body) > 0 {
+		if i := strings.Index(body[0], m.between()); i >= 0 {
+			line[ansi.StringWidth(body[0][:i])-1] = []rune(m.sign("┬", "+"))[0]
+		}
+	}
+	return " " + fg(m.th.Rule, string(line))
+}
+
+// panes draws the list on the left and what is selected on the right.
+func (m model) panes() []string {
+	rows, w, id := m.rows(), m.left(), m.selected()
+	two := w < m.w
+	var side []string
+	if two {
+		side = m.side(id, m.w-w-4)
+	}
+	out := make([]string, m.body())
+	for i := range out {
+		l := ""
+		if i < len(rows) {
+			l = "   " + rows[i].text
+			if rows[i].id != "" && rows[i].id == id {
+				l = " " + highlight(fg(m.th.Ink, m.sign("▌", ">"))+" "+rows[i].text, m.th.Selected, w-2)
+			}
+		}
+		if two {
+			r := ""
+			if i < len(side) {
+				r = side[i]
+			}
+			l = fit(l, w) + m.between() + "  " + r
+		}
+		out[i] = l
+	}
+	return out
+}
+
+// side is what the selected row is about.
+func (m model) side(id string, w int) []string {
+	if m.page == list {
+		return m.nodeLines(id, w)
+	}
+	for _, r := range m.homeAll() {
+		switch {
+		case r.id != id || id == "":
+		case r.node != "":
+			return m.nodeLines(r.node, w)
+		case r.pick.kind == "image":
+			return m.imageLines(r.pick, w)
+		default:
+			return m.groupLines(r.pick, w)
+		}
+	}
+	return nil
+}
+
+// pairs draws names with their values, and a note after the value or, where it does
+// not fit, below it.
+func (m model) pairs(rows []report.Row, w int) []string {
+	name := 0
+	for _, r := range rows {
+		if r.Value+r.Note != "" {
+			name = max(name, ansi.StringWidth(r.Name))
+		}
+	}
+	name = min(name+2, w/2)
+	var out []string
+	for _, r := range rows {
+		if r.Value+r.Note == "" {
+			continue
+		}
+		head := fg(m.th.Muted, fit(r.Name, name))
+		if r.Value != "" && r.Note != "" && ansi.StringWidth(r.Value)+2+ansi.StringWidth(r.Note) <= w-name {
+			out = append(out, head+fg(m.th.Ink, r.Value)+"  "+fg(m.th.Muted, r.Note))
+			continue
+		}
+		for _, part := range []struct {
+			text string
+			ink  bool
+		}{{r.Value, true}, {r.Note, false}} {
+			if part.text == "" {
+				continue
+			}
+			for _, l := range strings.Split(ansi.Wrap(part.text, w-name, "-./,"), "\n") {
+				c := m.th.Muted
+				if part.ink {
+					c = m.th.Ink
+				}
+				out = append(out, head+fg(c, l))
+				head = strings.Repeat(" ", name)
+			}
+		}
+	}
+	return out
+}
+
+// nodeLines is everything about a node.
+func (m model) nodeLines(name string, w int) []string {
+	i := slices.IndexFunc(m.view.Nodes, func(n look.Node) bool { return n.Name == name })
+	if i < 0 { // It was there before the last reading.
+		return []string{fg(m.th.Muted, i18n.T("node.gone", name))}
+	}
+	n := m.view.Nodes[i]
+	head := bold(m.th.Ink, n.Name) + "  " + fg(m.th.Of(n.State), strings.TrimSpace(m.mark(n.State)+" "+i18n.State(n.State)))
+	out := append([]string{head, ""}, m.pairs(report.NodeRows(m.view, n), w)...)
+	if m.page == single {
+		for i := range out {
+			out[i] = "   " + out[i]
+		}
+	}
+	return out
+}
+
+// imageLines is an osimage, how its nodes are and which they are.
+func (m model) imageLines(p pick, w int) []string {
+	i, ok := m.view.Images[p.name]
+	title := p.name
+	switch {
+	case p.name == "":
+		title = i18n.T("images.nobody")
+	case !ok:
+		return append([]string{bold(m.th.Ink, title), "", fg(m.th.Bad, i18n.T("why.undefined", p.name))}, m.nodeMap(p, w)...)
+	}
+	out := []string{bold(m.th.Ink, title), ""}
+	if ok {
+		out = append(append(out, m.pairs(report.ImageRows(m.view, i), w)...), "")
+	}
+	return append(out, m.nodeMap(p, w)...)
+}
+
+// groupLines is some nodes that have something in common.
+func (m model) groupLines(p pick, w int) []string {
+	out := []string{bold(m.th.Ink, p.name), ""}
+	if p.kind == "some" {
+		// Their names, and what is the same for all of them.
+		out = append(out, m.pairs([]report.Row{{Name: i18n.T("head.list"), Value: some(p.some, 1<<10), Note: ""}}, w)...)
+		for _, g := range report.Look(m.view) {
+			if slices.Equal(g.Names, p.some) && g.Why != "" {
+				out = append(out, m.pairs([]report.Row{{Name: i18n.T("node.why"), Value: g.Why}}, w)...)
+			}
+		}
+		out = append(out, "")
+	}
+	return append(out, m.nodeMap(p, w)...)
+}
+
+// nodeMap draws every node as one sign, ten to a group. Where there are too many
+// for the pane, a sign is several nodes and shows the worst of them.
+func (m model) nodeMap(p pick, w int) []string {
+	var all []look.Node
+	for _, n := range m.view.Nodes {
+		if p.has(n) {
+			all = append(all, n)
+		}
+	}
+	slices.SortStableFunc(all, func(a, b look.Node) int { return nodes.Compare(a.Name, b.Name) })
+	tens := max(1, (w+1)/11)
+	room := max(1, m.body()-14) * tens * 10
+	each := (len(all) + room - 1) / room
+	if each < 1 {
+		return nil
+	}
+	title := bold(m.th.Ink, i18n.T("map.title")) + "  " + fg(m.th.Muted, i18n.Count(len(all)))
+	if each > 1 {
+		title += "  " + fg(m.th.Faint, i18n.T("map.each", each))
+	}
+	out := []string{title}
+	var b strings.Builder
+	cells := 0
+	for part := range slices.Chunk(all, each) {
+		s := slices.MinFunc(part, func(a, b look.Node) int { return worst(a.State) - worst(b.State) }).State
+		b.WriteString(fg(m.th.Of(s), m.cell(s)))
+		cells++
+		switch {
+		case cells%(tens*10) == 0:
+			out = append(out, b.String())
+			b.Reset()
+		case cells%10 == 0:
+			b.WriteString(" ")
+		}
+	}
+	if b.Len() > 0 {
+		out = append(out, b.String())
+	}
+	return out
+}
+
+// about is the line above the totals: what the selected row is about, where there is
+// no second pane, and the words that are looked for.
+func (m model) about() string {
+	if m.page == list && (m.finding || m.find != "") {
+		cursor := ""
+		if m.finding {
+			cursor = m.sign("▏", "_")
+		}
+		return " " + fg(m.th.Muted, i18n.T("key.find")) + "  " + fg(m.th.Ink, m.find+cursor)
+	}
+	if m.view == nil || m.shown || m.left() < m.w || m.page != home && m.page != list {
+		return ""
+	}
+	id := m.selected()
+	for _, r := range m.rows() {
+		if r.id != id || id == "" {
+			continue
+		}
+		if r.pick.kind == "image" || r.pick.kind == "group" {
+			return " " + fg(m.th.Ink, ansi.Truncate(m.summary(r.pick), m.w-3, "…"))
+		}
+		who, why, _ := strings.Cut(r.why, " \x00 ")
+		if why == "" {
+			return ""
+		}
+		return " " + fg(m.th.Ink, who) + m.dot() + fg(m.th.Muted, ansi.Truncate(why, max(8, m.w-ansi.StringWidth(who)-8), "…"))
+	}
+	return ""
+}
+
+// summary is one line about how the nodes of an image or a group are.
+func (m model) summary(p pick) string {
+	counts := map[state.State]int{}
+	for _, n := range m.view.Nodes {
+		if p.has(n) {
+			counts[n.State]++
+		}
+	}
+	var parts []string
+	for _, s := range barOrder {
+		if counts[s] > 0 {
+			parts = append(parts, i18n.T("images.count", i18n.Count(counts[s]), i18n.State(s)))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+// totals counts the nodes by state, and shows what the signs mean by it.
+func (m model) totals() string {
+	if m.view == nil || m.page == help || m.page == checks {
+		return ""
+	}
+	counts := map[state.State]int{}
+	for _, n := range m.view.Nodes {
+		counts[n.State]++
+	}
+	var parts []string
+	add := func(s state.State, label string, n int) {
+		if n > 0 {
+			parts = append(parts, fg(m.th.Of(s), strings.TrimSpace(m.mark(s)+" "+label))+" "+fg(m.th.Ink, i18n.Count(n)))
+		}
+	}
+	// With little room, what went wrong is one number, and then what waits.
+	for _, join := range []int{0, 1, 2} {
+		parts = nil
+		bad := []state.State{state.Different, state.Misplaced, state.NoAnswer}
+		wait := []state.State{state.Reboot, state.Settings}
+		for _, s := range barOrder {
+			switch {
+			case join > 0 && slices.Contains(bad, s):
+				if s == bad[0] {
+					add(s, i18n.T("look.title"), counts[bad[0]]+counts[bad[1]]+counts[bad[2]])
+				}
+			case join > 1 && slices.Contains(wait, s):
+				if s == wait[0] {
+					add(s, i18n.T("total.wait"), counts[wait[0]]+counts[wait[1]])
+				}
+			default:
+				add(s, i18n.State(s), counts[s])
+			}
+		}
+		if ansi.StringWidth(strings.Join(parts, "   ")) <= m.w-2 {
+			break
+		}
+	}
+	line := " " + strings.Join(parts, "   ")
+	if s := report.Scheduler(m.view); s != "" && m.page == home && ansi.StringWidth(line)+ansi.StringWidth(s)+6 <= m.w {
+		c := m.th.Muted
+		if m.view.QueueErr != nil {
+			c = m.th.Wait
+		}
+		line = fit(line, m.w-1-ansi.StringWidth(s)) + fg(c, s)
+	}
+	return line
+}
+
+// keys are the keys that do something here.
+func (m model) keys() string {
+	type k struct{ key, label string }
+	var all []k
+	add := func(key, label string) { all = append(all, k{key, i18n.T(label)}) }
+	switch {
+	case m.finding:
+		add("enter", "key.done")
+		add("esc", "key.clear")
+	case m.shown:
+		add("r", "key.again")
+		add("esc", "key.close")
+	case m.page == home && m.view != nil && len(m.view.Nodes) > 0:
+		add("enter", "key.open")
+		add("n", "key.nodes")
+		if m.groups {
+			add("g", "key.images")
+		} else {
+			add("g", "key.groups")
+		}
+		add("/", "key.find")
+		add("c", "key.checks")
+		add("r", "key.again")
+	case m.page == home:
+		add("r", "key.again")
+		add("c", "key.checks")
+	case m.page == list:
+		add("enter", "key.open")
+		add("s", "key.sort")
+		add("/", "key.find")
+		add("r", "key.again")
+		add("esc", "key.back")
+	case m.page == single, m.page == checks:
+		add("r", "key.again")
+		add("esc", "key.back")
+	case m.page == help:
+		add("esc", "key.back")
+	}
+	if !m.finding && m.page != help {
+		add("?", "key.help")
+		add("q", "key.quit")
+	}
+	for { // The help and the way out are the last to go.
+		parts := make([]string, len(all))
+		for i, k := range all {
+			parts[i] = m.th.key(k.key, k.label)
+		}
+		if line := " " + strings.Join(parts, "  "); ansi.StringWidth(line) <= m.w || len(all) < 3 {
+			return line
+		}
+		all = slices.Delete(all, len(all)-3, len(all)-2)
+	}
+}

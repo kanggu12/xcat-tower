@@ -51,12 +51,13 @@ func TestEveryTextIsUsed(t *testing.T) {
 		}
 	}
 	call := regexp.MustCompile(`i18n\.[TN]\(\s*"([^"]+)"`)
+	table := regexp.MustCompile(`"((?:key|help|sort)\.[a-z-]+)"`) // The screen has these in tables.
 	err := filepath.WalkDir("..", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 			return err
 		}
 		b, err := os.ReadFile(p)
-		for _, m := range call.FindAllSubmatch(b, -1) {
+		for _, m := range append(call.FindAllSubmatch(b, -1), table.FindAllSubmatch(b, -1)...) {
 			if k := string(m[1]); !strings.HasSuffix(k, ".") { // The rest of that one is a code.
 				used[k] = true
 			}

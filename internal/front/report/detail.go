@@ -155,32 +155,32 @@ func (t Text) Images(v *look.View) {
 		{i18n.T("col.running.count"), true}, {i18n.T("col.packed"), true}, {i18n.T("col.size"), true}, {"", false}}, rows)
 }
 
+// ImageRows is what there is to say about an osimage, without its nodes.
+func ImageRows(v *look.View, i look.Image) []Row {
+	rows := []Row{{i18n.T("image.kind"), i.Provmethod, ""}, {i18n.T("image.os"), strings.TrimSpace(i.OS + " " + i.Arch), ""}}
+	if i.Diskless() {
+		id, _ := i.Packed.ID.Get()
+		switch {
+		case i.Packed.At.IsZero():
+			rows = append(rows, Row{i18n.T("image.packed"), i18n.T("images.unpacked"), ""})
+		default:
+			rows = append(rows, Row{i18n.T("image.packed"), i.Packed.At.Local().Format("2006-01-02 15:04"), i18n.T("node.ago", Age(v.At.Sub(i.Packed.At)))},
+				Row{i18n.T("image.size"), Size(i.Packed.Size), ""})
+		}
+		if i.Packed.ID.Known() {
+			rows = append(rows, Row{i18n.T("image.id"), id, ""})
+		} else {
+			rows = append(rows, Row{i18n.T("image.id"), "", i18n.Why(i.Packed.ID.Why())})
+		}
+	}
+	return append(rows, Row{i18n.T("image.args"), i.KernelArgs, ""}, Row{i18n.T("image.folder"), i.RootImgDir, ""})
+}
+
 // Image writes everything about one osimage.
 func (t Text) Image(v *look.View, i look.Image) {
 	u := Used(v)[i.Name]
 	fmt.Fprintln(t.W, i.Name)
-	packed := ""
-	if !i.Packed.At.IsZero() {
-		packed = i.Packed.At.Local().Format("2006-01-02 15:04")
-	} else if i.Diskless() {
-		packed = i18n.T("images.unpacked")
-	}
-	id, _ := i.Packed.ID.Get()
-	why := ""
-	if i.Diskless() && !i.Packed.ID.Known() {
-		why = i18n.Why(i.Packed.ID.Why())
-	}
-	rows := []Row{
-		{i18n.T("image.kind"), i.Provmethod, ""},
-		{i18n.T("image.os"), strings.TrimSpace(i.OS + " " + i.Arch), ""},
-		{i18n.T("image.packed"), packed, ""},
-		{i18n.T("image.id"), id, why},
-		{i18n.T("image.args"), i.KernelArgs, ""},
-		{i18n.T("image.folder"), i.RootImgDir, ""},
-	}
-	if i.Packed.Size > 0 {
-		rows = slices.Insert(rows, 3, Row{i18n.T("image.size"), Size(i.Packed.Size), ""})
-	}
+	rows := ImageRows(v, i)
 	for _, g := range []struct {
 		title string
 		names []string
@@ -222,7 +222,7 @@ func (t Text) Doctor(all []doctor.Check) {
 		width = max(width, ansi.StringWidth(i18n.T("doctor."+c.Name)))
 	}
 	for _, c := range all {
-		sign, text := mark.Of(CheckState(c), t.ASCII), checked(c)
+		sign, text := mark.Of(CheckState(c), t.ASCII), Checked(c)
 		fmt.Fprintln(t.W, strings.TrimRight(sign+" "+pad(i18n.T("doctor."+c.Name), width)+"  "+text, " "))
 	}
 }
@@ -238,8 +238,8 @@ func CheckState(c doctor.Check) state.State {
 	return state.Same
 }
 
-// checked says what a check found.
-func checked(c doctor.Check) string {
+// Checked says what a check found.
+func Checked(c doctor.Check) string {
 	if c.Err != nil {
 		return i18n.Why(c.Err)
 	}

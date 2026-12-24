@@ -15,6 +15,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/engine/demo"
 	"github.com/kanggu12/xcat-tower/internal/engine/doctor"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
+	"github.com/kanggu12/xcat-tower/internal/front/tui"
 	"github.com/kanggu12/xcat-tower/internal/machine/config"
 )
 
@@ -245,5 +246,41 @@ func TestTwoThousandNodesTakeNoTime(t *testing.T) {
 	// Our own part of it, on a slow machine and with the race detector.
 	if took := time.Since(began); took > time.Second {
 		t.Errorf("took %s", took)
+	}
+}
+
+func TestTheScreenOpensOnlyOnATerminal(t *testing.T) {
+	if exit, out, _ := call(t, demo.New(time.Now(), 20)); exit != exitDone || !strings.Contains(out, "Usage:") {
+		t.Errorf("without one: exit %d\n%s", exit, out)
+	}
+	var o, e bytes.Buffer
+	opened := false
+	a := &app{out: &o, err: &e, host: "here", settings: t.TempDir(), lookup: func(string) (string, bool) { return "", false },
+		screen: func(_ context.Context, _ doctor.Source, o tui.Options) error { opened = o.Host == "mn01"; return nil }}
+	if exit := a.run(t.Context(), []string{"--demo"}); exit != exitDone || !opened || o.Len()+e.Len() > 0 {
+		t.Errorf("with one: exit %d, opened %v, %q, %q", exit, opened, o.String(), e.String())
+	}
+}
+
+func TestWhereTheSignsCannotBeShown(t *testing.T) {
+	for _, c := range []struct {
+		env   string
+		plain bool
+	}{
+		{"LANG=ko_KR.UTF-8 TERM=xterm-256color", false},
+		{"LANG=en_US.utf8 TERM=screen", false},
+		{"LANG=en_US.UTF-8 TERM=linux", true},
+		{"LANG=en_US.UTF-8 LC_ALL=C", true},
+		{"LANG=ko_KR.eucKR", true},
+		{"", true},
+	} {
+		env := map[string]string{}
+		for _, e := range strings.Fields(c.env) {
+			k, v, _ := strings.Cut(e, "=")
+			env[k] = v
+		}
+		if got := plain(func(k string) (string, bool) { v, ok := env[k]; return v, ok }); got != c.plain {
+			t.Errorf("%s: got %v", c.env, got)
+		}
 	}
 }

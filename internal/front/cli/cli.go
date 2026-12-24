@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
 
 	"github.com/kanggu12/xcat-tower/internal/engine/demo"
@@ -19,6 +20,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/engine/site"
 	"github.com/kanggu12/xcat-tower/internal/front/i18n"
 	"github.com/kanggu12/xcat-tower/internal/front/report"
+	"github.com/kanggu12/xcat-tower/internal/front/tui"
 	"github.com/kanggu12/xcat-tower/internal/machine/config"
 	"github.com/kanggu12/xcat-tower/internal/version"
 )
@@ -38,6 +40,8 @@ type app struct {
 	open     func(*config.Files) (doctor.Source, error) // xCAT, once it is needed.
 	settings string                                     // The folder of the settings.
 	host     string
+	// screen opens the screen. nil: there is no terminal to open it on.
+	screen func(context.Context, doctor.Source, tui.Options) error
 
 	json, ascii, demo bool
 	lang              string
@@ -47,10 +51,14 @@ type app struct {
 }
 
 // Execute runs the command line and returns the exit status.
-func Execute(args []string, _ io.Reader, out, errOut io.Writer) int {
+func Execute(args []string, in io.Reader, out, errOut io.Writer) int {
 	host, _ := os.Hostname()
 	host, _, _ = strings.Cut(host, ".")
 	a := &app{out: out, err: errOut, lookup: os.LookupEnv, host: host, settings: config.Dir}
+	if terminal(in) && terminal(out) {
+		a.screen = tui.Run
+	}
+	a.ascii = plain(a.lookup)
 	a.open = func(f *config.Files) (doctor.Source, error) {
 		s, err := site.Open(f, os.Environ())
 		if err != nil {
@@ -61,6 +69,27 @@ func Execute(args []string, _ io.Reader, out, errOut io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	return a.run(ctx, args)
+}
+
+// terminal reports whether a stream is one.
+func terminal(stream any) bool {
+	f, ok := stream.(*os.File)
+	return ok && term.IsTerminal(f.Fd())
+}
+
+// plain reports whether the signs could not be shown: the text console has no
+// letters for them, and in a locale without UTF-8 each would be three others.
+func plain(lookup func(string) (string, bool)) bool {
+	if t, _ := lookup("TERM"); t == "linux" || t == "dumb" {
+		return true
+	}
+	for _, k := range []string{"LC_ALL", "LC_CTYPE", "LANG"} {
+		if v, _ := lookup(k); v != "" { // The first one that is set decides.
+			v = strings.ToLower(v)
+			return !strings.Contains(v, "utf-8") && !strings.Contains(v, "utf8")
+		}
+	}
+	return true // The C locale.
 }
 
 func (a *app) run(ctx context.Context, args []string) int {
@@ -116,11 +145,20 @@ func (a *app) root() *cobra.Command {
 			a.began = true
 			return nil
 		},
-		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
+		RunE: func(c *cobra.Command, _ []string) error {
+			if a.screen == nil || a.json { // Its output goes to a file or another program.
+				return c.Help()
+			}
+			src, err := a.source()
+			if err != nil {
+				return err
+			}
+			return a.screen(c.Context(), src, tui.Options{Host: a.host, ASCII: a.ascii})
+		},
 	}
 	root.SetVersionTemplate("xcat-tower {{.Version}}\n")
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "one JSON object to a line, the last one with the result")
-	root.PersistentFlags().BoolVar(&a.ascii, "ascii", false, "signs that every terminal can draw")
+	root.PersistentFlags().BoolVar(&a.ascii, "ascii", a.ascii, "signs that every terminal can draw")
 	root.PersistentFlags().BoolVar(&a.demo, "demo", false, "a cluster that does not exist, to look around in")
 	root.PersistentFlags().StringVar(&a.lang, "lang", "", "en or ko (default: the settings', or the locale's)")
 	root.AddCommand(a.status(), a.nodes(), a.node(), a.images(), a.image(), a.doctor(), a.config())

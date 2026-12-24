@@ -1,0 +1,340 @@
+// Package tui is the screen of xcat-tower: what needs a look, which images the
+// nodes have, and every node.
+package tui
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
+
+	"github.com/kanggu12/xcat-tower/internal/engine/doctor"
+	"github.com/kanggu12/xcat-tower/internal/engine/look"
+)
+
+// page is one of the screens.
+type page int
+
+const (
+	home   page = iota // What needs a look, and the images.
+	list               // Nodes.
+	single             // One node.
+	checks             // What doctor says.
+	help
+)
+
+// sortBy is the order of the list of nodes.
+type sortBy int
+
+const (
+	byLook sortBy = iota // What needs a look first.
+	byName
+	byUp   // What started last first.
+	byJobs // The most jobs first.
+	orders
+)
+
+// Messages.
+type (
+	// viewMsg is what is known of the cluster so far, or at the end of a reading.
+	viewMsg struct {
+		round int // The reading it is from.
+		view  *look.View
+		err   error
+		done  bool
+		next  <-chan viewMsg
+	}
+	checksMsg struct{ all []doctor.Check }
+	// tickMsg moves the ages on the screen.
+	tickMsg struct{}
+)
+
+// Options is how the screen is opened.
+type Options struct {
+	Host  string
+	ASCII bool
+	Theme string // "dark", "light", or "" to ask the terminal.
+}
+
+// model is the state of the screen.
+type model struct {
+	ctx     context.Context
+	src     doctor.Source
+	o       Options
+	th      Theme
+	profile colorprofile.Profile
+	w, h    int
+	now     func() time.Time
+
+	page page
+	back []page // The pages below this one, for esc.
+	sel  map[page]string
+	at   map[page]int // Where the selected row was, for when it is gone.
+
+	view    *look.View // The last whole one, or the first one so far.
+	whole   bool       // It is a whole one.
+	reading bool
+	round   int
+	stop    context.CancelFunc
+	err     error // Why the last reading gave nothing.
+	shown   bool  // The error is on the screen.
+
+	groups  bool // The first page is by group, not by image.
+	pick    pick
+	order   sortBy
+	find    string
+	finding bool // The keys go to find.
+	node    string
+	kept    *picks
+
+	all      []doctor.Check
+	checking bool
+	scroll   int // Of the help.
+}
+
+func newModel(ctx context.Context, src doctor.Source, o Options) model {
+	return model{ctx: ctx, src: src, o: o, th: NewTheme(o.Theme != "light"), w: 120, h: 32, now: time.Now,
+		sel: map[page]string{}, at: map[page]int{}, kept: &picks{}}
+}
+
+// Run opens the screen and returns when it is closed.
+func Run(ctx context.Context, src doctor.Source, o Options) error {
+	p := tea.NewProgram(newModel(ctx, src, o), tea.WithContext(ctx))
+	// A terminal that is closed ends the screen as q does.
+	closed := make(chan os.Signal, 1)
+	signal.Notify(closed, syscall.SIGHUP)
+	defer signal.Stop(closed)
+	go func() {
+		if _, ok := <-closed; ok {
+			p.Quit()
+		}
+	}()
+	_, err := p.Run()
+	if errors.Is(err, tea.ErrInterrupted) || ctx.Err() != nil {
+		return nil // Asked to end, by a signal.
+	}
+	return err
+}
+
+// Init asks for the background's color and starts reading.
+func (m model) Init() tea.Cmd {
+	return tea.Batch(tea.RequestBackgroundColor, func() tea.Msg { return tea.KeyPressMsg{Text: "r", Code: 'r'} }, tick())
+}
+
+func tick() tea.Cmd { return tea.Tick(time.Second, func(time.Time) tea.Msg { return tickMsg{} }) }
+
+// read reads the cluster in the background. Its messages come one after the other
+// through a channel, each asking for the next.
+func (m *model) read() tea.Cmd {
+	if m.stop != nil {
+		m.stop() // What an older reading still says has another number, and is dropped.
+	}
+	m.round++
+	ctx, stop := context.WithCancel(m.ctx)
+	m.stop, m.reading = stop, true
+	src, round := m.src, m.round
+	return func() tea.Msg {
+		ch := make(chan viewMsg, 1)
+		send := func(v viewMsg) {
+			select { // Only the newest is of use to a screen that is slower than the nodes.
+			case <-ch:
+			default:
+			}
+			ch <- v
+		}
+		go func() {
+			defer stop()
+			v, err := look.Look(ctx, src, look.Options{Packed: true, Heard: func(v *look.View) {
+				send(viewMsg{round: round, view: v, next: ch})
+			}})
+			send(viewMsg{round: round, view: v, err: err, done: true})
+		}()
+		return <-ch
+	}
+}
+
+// check runs doctor in the background.
+func (m *model) check() tea.Cmd {
+	m.checking = true
+	ctx, src := m.ctx, m.src
+	return func() tea.Msg { return checksMsg{doctor.Run(ctx, src)} }
+}
+
+// Update takes a message.
+func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.w, m.h = msg.Width, msg.Height
+	case tea.BackgroundColorMsg:
+		if m.o.Theme == "" {
+			m.th = NewTheme(msg.IsDark()).In(m.profile)
+		}
+	case tea.ColorProfileMsg:
+		m.profile = msg.Profile
+		m.th = NewTheme(m.th.Dark).In(m.profile)
+	case tickMsg:
+		return m, tick()
+	case checksMsg:
+		m.all, m.checking = msg.all, false
+	case viewMsg:
+		return m.heard(msg)
+	case tea.KeyPressMsg:
+		return m.press(msg)
+	case tea.MouseClickMsg:
+		return m.click(msg.Mouse())
+	case tea.MouseWheelMsg:
+		switch msg.Mouse().Button {
+		case tea.MouseWheelUp:
+			return m.move(-3), nil
+		case tea.MouseWheelDown:
+			return m.move(3), nil
+		}
+	}
+	return m, nil
+}
+
+// heard takes what a reading says.
+func (m model) heard(msg viewMsg) (tea.Model, tea.Cmd) {
+	if msg.round != m.round {
+		return m, nil
+	}
+	if !msg.done {
+		// Reading again leaves what was there until all of it is new: nodes would turn
+		// blank and back otherwise.
+		if !m.whole {
+			m.view = msg.view
+		}
+		next := msg.next
+		return m, func() tea.Msg { return <-next }
+	}
+	m.reading = false
+	m.err, m.shown = msg.err, msg.err != nil
+	if msg.err == nil {
+		m.view, m.whole = msg.view, true
+	}
+	return m, nil
+}
+
+// press takes a key.
+func (m model) press(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	k := msg.String()
+	if m.finding {
+		switch k {
+		case "enter", "down":
+			m.finding = false
+		case "esc":
+			m.finding, m.find = false, ""
+		case "backspace":
+			if r := []rune(m.find); len(r) > 0 {
+				m.find = string(r[:len(r)-1])
+			}
+		case "ctrl+c":
+			return m, tea.Quit
+		default:
+			m.find += msg.Text
+		}
+		return m, nil
+	}
+	switch k {
+	case "q", "ctrl+c":
+		return m, tea.Quit
+	case "r":
+		if m.page == checks {
+			return m, m.check()
+		}
+		return m, m.read()
+	case "?":
+		if m.page != help {
+			m.scroll = 0
+			m.open(help)
+		}
+	case "esc", "left":
+		m.up()
+	case "up", "k":
+		return m.move(-1), nil
+	case "down", "j":
+		return m.move(1), nil
+	case "pgup", "ctrl+b":
+		return m.move(-max(1, m.body()-2)), nil
+	case "pgdown", "ctrl+f":
+		return m.move(max(1, m.body()-2)), nil
+	case "home":
+		return m.move(-1 << 20), nil
+	case "end", "G":
+		return m.move(1 << 20), nil
+	case "enter", "right":
+		m.enter()
+	case "n":
+		if m.page == home {
+			m.nodes(pick{})
+		}
+	case "g":
+		if m.page == home {
+			m.groups = !m.groups
+		}
+	case "c":
+		if m.page == home {
+			m.open(checks)
+			return m, m.check()
+		}
+	case "s":
+		if m.page == list {
+			m.order = (m.order + 1) % orders
+		}
+	case "/":
+		if m.page == home {
+			m.nodes(pick{})
+		}
+		if m.page == list {
+			m.finding = true
+		}
+	}
+	return m, nil
+}
+
+// open puts a page on top of this one.
+func (m *model) open(p page) { m.back, m.page = append(m.back[:len(m.back):len(m.back)], m.page), p }
+
+// up goes back a page. An error is closed first, and words that were looked for
+// are given up.
+func (m *model) up() {
+	switch {
+	case m.shown:
+		m.shown = false
+	case m.page == list && m.find != "":
+		m.find = ""
+	case len(m.back) > 0:
+		m.page, m.back = m.back[len(m.back)-1], m.back[:len(m.back)-1]
+	}
+}
+
+// nodes opens the list of some nodes.
+func (m *model) nodes(p pick) {
+	m.pick, m.find, m.kept = p, "", &picks{}
+	delete(m.sel, list)
+	delete(m.at, list)
+	m.open(list)
+}
+
+// click selects the row that was clicked, and opens it when it was selected.
+func (m model) click(e tea.Mouse) (tea.Model, tea.Cmd) {
+	if e.Button != tea.MouseLeft || m.shown || m.view == nil || e.X >= m.left() {
+		return m, nil
+	}
+	rows := m.rows()
+	at := e.Y - 2 // Below the header and its rule.
+	if at < 0 || at >= len(rows) || rows[at].id == "" {
+		return m, nil
+	}
+	if rows[at].id == m.selected() {
+		m.enter()
+		return m, nil
+	}
+	m.sel[m.page] = rows[at].id
+	return m, nil
+}

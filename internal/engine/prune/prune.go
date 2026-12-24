@@ -1,0 +1,443 @@
+//go:build linux
+
+// Package prune deletes images that nobody needs.
+//
+// xCAT's own rmimage deletes the files, and this package decides whether it is called.
+// All that it decides from is read twice, and compared with what somebody was shown
+// before they said yes.
+package prune
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/kanggu12/xcat-tower/internal/core/cluster"
+	"github.com/kanggu12/xcat-tower/internal/core/fact"
+	"github.com/kanggu12/xcat-tower/internal/core/image"
+	"github.com/kanggu12/xcat-tower/internal/core/nodes"
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/settings"
+	"github.com/kanggu12/xcat-tower/internal/core/spare"
+	"github.com/kanggu12/xcat-tower/internal/core/state"
+	"github.com/kanggu12/xcat-tower/internal/core/task"
+	"github.com/kanggu12/xcat-tower/internal/machine/disk"
+	"github.com/kanggu12/xcat-tower/internal/machine/store"
+	"github.com/kanggu12/xcat-tower/internal/machine/xcat"
+)
+
+// Machine is xCAT.
+type Machine interface {
+	Rmimage() error
+	Site(ctx context.Context) (map[string]string, error)
+	Images(ctx context.Context) ([]cluster.Image, error)
+	Others(ctx context.Context, site map[string]string) ([]spare.Other, error)
+	Definition(ctx context.Context, name string) (map[string]string, error)
+	Given(ctx context.Context) ([]spare.Given, error)
+	Nodes(ctx context.Context) ([]cluster.Node, error)
+	BootFiles(tftp string, nodes map[string]bool) ([]spare.Boot, error)
+	Running(ctx context.Context, names []string, heard func(map[string]fact.Of[state.Running])) map[string]fact.Of[state.Running]
+	Power(ctx context.Context, nodes []cluster.Node) map[string]fact.Of[bool]
+	Here(ctx context.Context, host string) bool
+	Packed(i cluster.Image) xcat.Packed
+	Remove(ctx context.Context, name string, out io.Writer) (refused bool, err error)
+	Undefine(ctx context.Context, name string, out io.Writer) error
+}
+
+// Pruner deletes images.
+type Pruner struct {
+	Machine  Machine
+	Store    *store.Store
+	Settings *settings.Settings
+	Host     string // The name of this machine.
+	Task     string // The task that this process works at, or "".
+	Out      io.Writer
+	Now      func() time.Time
+	// Users returns who uses folders of this machine.
+	Users func(ctx context.Context, folders ...string) ([]string, error)
+	// Stay are folders that have more in them than an image, beside those of xCAT's.
+	Stay []string
+}
+
+// Order is what somebody wants to have deleted, as they were shown it.
+type Order struct {
+	Images  []*Item         `json:"images"`
+	Without map[string]bool `json:"without,omitempty"` // Nodes that somebody vouches for.
+	Stale   bool            `json:"stale,omitempty"`   // Boot files of nodes that are gone do not count.
+}
+
+// Item is an image that is deleted, or the reason why it is not.
+type Item struct {
+	image.Deletion
+	Named bool      `json:"named,omitempty"` // Somebody has said its name.
+	Rest  bool      `json:"rest,omitempty"`  // A part of it is gone already.
+	Root  bool      `json:"root,omitempty"`  // Its rootimg is there.
+	Size  int64     `json:"size,omitempty"`
+	Made  time.Time `json:"made,omitzero"`
+
+	Record *image.Record `json:"-"` // What is kept about it, when it was made here.
+	Why    error         `json:"-"` // Why it stays, or nil.
+}
+
+// Plan is what can be deleted, and what stays.
+type Plan struct {
+	Images []*Item
+	Served bool // Some nodes get their images from service nodes, which can have copies.
+}
+
+// Plan finds out what can be deleted: of the images with these names, or of all that
+// this program has made when there are none. An error means that nothing can be.
+func (p *Pruner) Plan(ctx context.Context, names []string, o Order) (*Plan, error) {
+	w, err := p.read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := w.ask(ctx); err != nil {
+		return nil, err
+	}
+	if err := w.uses.Unknown(o.Without); err != nil {
+		return nil, err
+	}
+	chosen := map[string]bool{}
+	for _, n := range names {
+		chosen[n] = true
+	}
+	of := names
+	if len(names) == 0 {
+		for name, r := range w.made {
+			_, there := w.images[name]
+			if half := w.deletions[name].Half(); half || there && (r.Kind == task.Build || r.Kind == task.Commit) {
+				of = append(of, name)
+			}
+		}
+		for name, d := range w.deletions {
+			if d.Half() && w.made[name] == nil {
+				of = append(of, name)
+			}
+		}
+		slices.SortFunc(of, nodes.Compare)
+	}
+	all := &Plan{Served: slices.ContainsFunc(w.nodes, func(n cluster.Node) bool { return n.ServiceNode != "" })}
+	for _, name := range of {
+		i, err := w.judge(name, chosen, o.Stale)
+		if err != nil {
+			return nil, err
+		}
+		if i.Why == nil && i.Size == 0 && i.Root { // Nobody has kept how much room it takes.
+			if i.Size, err = disk.Size(ctx, i.Folder); err != nil {
+				return nil, err
+			}
+		}
+		all.Images = append(all.Images, i)
+	}
+	return all, w.busy(ctx, all.Images...)
+}
+
+// world is everything that decides whether an image can go, as it was read at one time.
+type world struct {
+	*Pruner
+	site      map[string]string
+	images    map[string]cluster.Image
+	others    []spare.Other
+	nodes     []cluster.Node
+	made      map[string]*image.Record
+	deletions map[string]*image.Deletion
+	uses      spare.Uses
+	places    *disk.Places
+}
+
+// read reads all but what the nodes say.
+func (p *Pruner) read(ctx context.Context) (*world, error) {
+	w := &world{Pruner: p, images: map[string]cluster.Image{}}
+	// Each time: somebody can have brought xCAT up to date since.
+	err := p.Machine.Rmimage()
+	if err != nil {
+		return nil, err
+	}
+	if w.site, err = p.Machine.Site(ctx); err != nil {
+		return nil, err
+	}
+	w.places = &disk.Places{Install: xcat.InstallDir(w.site)}
+	if w.nodes, err = p.Machine.Nodes(ctx); err != nil {
+		return nil, err
+	}
+	if w.uses.Given, err = p.Machine.Given(ctx); err != nil {
+		return nil, err
+	}
+	known, tftp := map[string]bool{}, map[string]bool{xcat.TFTPDir(w.site): true}
+	for _, n := range w.nodes {
+		known[n.Name] = true
+		if n.TFTPDir != "" {
+			tftp[n.TFTPDir] = true
+		}
+		if n.ServiceNode != "" && !xcat.SharedTFTP(w.site) && n.ServiceNode != w.site["master"] && !p.Machine.Here(ctx, n.ServiceNode) {
+			return nil, reason.New(reason.OnServiceN, n.ServiceNode)
+		}
+	}
+	for _, dir := range slices.Sorted(maps.Keys(tftp)) {
+		boots, err := p.Machine.BootFiles(dir, known)
+		if err != nil {
+			return nil, err
+		}
+		w.uses.Boots = append(w.uses.Boots, boots...)
+	}
+	tasks, err := p.Store.Tasks()
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range tasks {
+		// These are not gone on with once their process has ended. What it has left running
+		// shows by itself.
+		over := !t.Running && (t.Kind == task.Build || t.Kind == task.Commit || t.Kind == task.Prune)
+		if t.Alive() && !over && t.ID != p.Task {
+			w.uses.Tasks = append(w.uses.Tasks, spare.Task{ID: t.ID, Images: append(slices.Clone(t.Images), t.From)})
+		}
+	}
+	if w.made, err = p.Store.Images(); err != nil {
+		return nil, err
+	}
+	if w.deletions, err = p.Store.Deletions(); err != nil {
+		return nil, err
+	}
+	// What a definition says is read last, since rmimage goes by that.
+	if w.others, err = p.Machine.Others(ctx, w.site); err != nil {
+		return nil, err
+	}
+	images, err := p.Machine.Images(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, i := range images {
+		w.images[i.Name] = i
+	}
+	return w, nil
+}
+
+// ask asks the nodes what they run.
+func (w *world) ask(ctx context.Context) error {
+	var names []string
+	var nodes []cluster.Node
+	for _, n := range w.nodes {
+		if !n.Device() { // A switch starts no image.
+			names, nodes = append(names, n.Name), append(nodes, n)
+		}
+	}
+	running := w.Machine.Running(ctx, names, nil)
+	var silent []cluster.Node
+	for _, n := range nodes {
+		if !running[n.Name].Known() {
+			silent = append(silent, n)
+		}
+	}
+	power := w.Machine.Power(ctx, silent)
+	if ctx.Err() != nil { // All of them would look silent.
+		return ctx.Err()
+	}
+	here := map[string]bool{"": true, w.site["master"]: true}
+	for _, n := range nodes {
+		r, _ := running[n.Name].Get()
+		on := r.Root.Server
+		if _, ok := here[on]; !ok {
+			here[on] = w.Machine.Here(ctx, on)
+		}
+		w.uses.Nodes = append(w.uses.Nodes, spare.Node{Name: n.Name, Running: running[n.Name], Power: power[n.Name], Away: !here[on]})
+	}
+	return nil
+}
+
+// busy finds out who works in the folders of images that could go.
+func (w *world) busy(ctx context.Context, all ...*Item) error {
+	of := map[*Item][]string{}
+	var folders []string
+	for _, i := range all {
+		if i.Why == nil {
+			of[i] = []string{i.Folder, xcat.Copies(w.site, i.Name)}
+			folders = append(folders, of[i]...)
+		}
+	}
+	if len(folders) == 0 {
+		return nil
+	}
+	// To look through all processes takes long, and mostly there is nobody.
+	users, err := w.Users(ctx, folders...)
+	if err != nil || len(users) == 0 {
+		return err
+	}
+	for i, own := range of {
+		if len(of) > 1 {
+			if users, err = w.Users(ctx, own...); err != nil {
+				return err
+			}
+		}
+		if len(users) > 0 {
+			i.Why = reason.New(reason.StillUsed, strings.Join(users, ", "))
+		}
+	}
+	return nil
+}
+
+// judge finds out whether an image can go, but for who works in its folder. An error
+// means that something is not known.
+func (w *world) judge(name string, chosen map[string]bool, stale bool) (*Item, error) {
+	d := w.deletions[name]
+	i, defined := w.images[name]
+	it := &Item{Deletion: image.Deletion{Name: name, Folder: i.RootImgDir}, Named: chosen[name], Rest: d.Half()}
+	if r := w.made[name]; r != nil {
+		it.Record, it.Made = r, r.At
+		if r.Unpacked > 0 {
+			it.Size = r.Unpacked + r.Packed()
+		}
+	}
+	stays := func(code, about string) (*Item, error) { it.Why = reason.New(code, about); return it, nil }
+	if !defined && !it.Rest {
+		return stays(reason.Undefined, name)
+	}
+	if !defined { // It was the last thing to go but for the folder.
+		it.Deletion = *d
+		i.Name, i.RootImgDir = name, d.Folder
+	} else if why := removable(i); why != nil {
+		it.Why = why
+		return it, nil
+	}
+	copies := xcat.Copies(w.site, name)
+
+	files, err := disk.Look(it.Folder, xcat.Stage(w.Host))
+	var why *reason.Reason
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// Its folder is gone. If the one around it is, too, a disk may just not be there.
+		if _, err := os.ReadDir(filepath.Dir(it.Folder)); err != nil {
+			it.Why = err
+			return it, nil
+		}
+		files = &disk.Files{}
+	case errors.As(err, &why):
+		it.Why = why
+		return it, nil
+	case err != nil:
+		return nil, err
+	default:
+		above, err := w.above(files.Real)
+		if err != nil {
+			return nil, err
+		}
+		if above {
+			return stays(reason.WideFolder, files.Real)
+		}
+	}
+	it.Ident, it.Files, it.In, it.Root = files.Ident, files.Loads, files.In, files.Root
+	packed := w.Machine.Packed(i)
+	it.ID, _ = packed.ID.Get()
+	if it.Made.IsZero() {
+		it.Made = packed.At
+	}
+	if it.Rest {
+		// It goes on with what was begun, and with nothing else.
+		if it.Folder != d.Folder || files.Real != "" && !files.Ident.Same(d.Ident) {
+			return stays(reason.Replaced, name)
+		}
+		it.ID = d.ID
+	}
+	if !defined && (files.Root || len(files.Loads) > 0) {
+		return stays(reason.Orphan, it.Folder) // rmimage would make another folder from its name.
+	}
+	if !files.Root {
+		// rmimage would take away every mount of this machine. What is left has to be nothing
+		// that nodes load, and then only the definition goes.
+		left := slices.Clone(files.Loads)
+		if there, err := disk.There(copies); err != nil {
+			return nil, err
+		} else if there {
+			left = append(left, copies)
+		}
+		if len(left) > 0 {
+			return stays(reason.NoRootimg, left[0])
+		}
+	}
+
+	use, err := w.uses.Of(spare.Image{Image: i, Folder: it.Folder, ID: it.ID}, stale, w.places.In)
+	if err != nil {
+		return nil, err
+	}
+	if use == nil {
+		use, err = spare.Shares(spare.Image{Image: i, Folder: it.Folder}, w.others, w.places.In)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if use != nil {
+		it.Why = use
+		return it, nil
+	}
+	if !it.Named && !it.Rest {
+		now := spare.Found{Folder: it.Folder, Ident: files.Ident, ID: it.ID, Packed: !packed.ID.IsNone(), Files: files.Loads}
+		if !spare.Ours(w.made[name], now) {
+			return stays(reason.Touched, "")
+		}
+		if spare.Goes(w.made[name]) {
+			return stays(reason.Continues, "")
+		}
+		if spare.Newest(w.made, w.Settings.Prune.Keep, w.there, chosen)[name] {
+			return stays(reason.IsNewest, "")
+		}
+	}
+	return it, nil
+}
+
+// removable tells whether rmimage does what it should with an osimage.
+func removable(i cluster.Image) error {
+	switch {
+	case i.Provmethod != "netboot" && i.Provmethod != "statelite":
+		return reason.New(reason.NotLoaded, i.Provmethod)
+	case i.Arch == "" || i.Arch == "s390x": // It deletes the whole folder then, with whatever is in it.
+		return reason.New(reason.OtherArch, i.Arch)
+	case i.RootImgDir == "": // It would make one from other things.
+		return reason.New(reason.NoFolder, i.Name)
+	case !image.Plain(i.Name) || i.Name[0] == '.' || strings.ContainsAny(i.Name, "/+@%:"):
+		return reason.New(reason.NotPlain, i.Name)
+	case !image.Plain(i.RootImgDir) || !filepath.IsAbs(i.RootImgDir) || slices.Contains(strings.Split(i.RootImgDir, "/"), ".."):
+		return reason.New(reason.NotPlain, i.RootImgDir)
+	}
+	return nil
+}
+
+// above reports whether a folder has more in it than an image.
+func (w *world) above(real string) (bool, error) {
+	install := xcat.InstallDir(w.site)
+	stay := append([]string{"/", install, filepath.Join(install, "netboot"), xcat.TFTPDir(w.site), cmp.Or(w.site["xcatconfdir"], "/etc/xcat"), "/opt/xcat"}, w.Stay...)
+	for _, i := range w.images {
+		if i.OS != "" {
+			stay = append(stay, filepath.Join(install, "netboot", i.OS), filepath.Join(install, "netboot", i.OS, i.Arch))
+		}
+	}
+	var all []string
+	for _, dir := range stay {
+		at, err := filepath.EvalSymlinks(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		all = append(all, at)
+	}
+	return spare.Above(real, all), nil
+}
+
+// there reports whether an image is still what its record says, so that it can be what
+// somebody falls back on.
+func (w *world) there(r *image.Record) bool {
+	i, ok := w.images[r.Name]
+	if !ok || i.RootImgDir != r.Folder || w.deletions[r.Name] != nil && w.deletions[r.Name].Gone.IsZero() {
+		return false
+	}
+	return fact.Is(w.Machine.Packed(i).ID, r.ID)
+}

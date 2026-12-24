@@ -18,6 +18,7 @@ type Settings struct {
 	Hook      []Hook             `toml:"hook"`
 	Scheduler Scheduler          `toml:"scheduler"`
 	Build     Build              `toml:"build"`
+	Prune     Prune              `toml:"prune"`
 	Rollout   Rollout            `toml:"rollout"`
 	Diagnose  Diagnose           `toml:"diagnose"`
 	Profile   map[string]Profile `toml:"profile"`
@@ -82,6 +83,11 @@ type Build struct {
 	After  []string          `toml:"after"`
 }
 
+// Prune is what stays when images are deleted that nobody uses.
+type Prune struct {
+	Keep int `toml:"keep"` // How many of the last ones of each osimage that was built.
+}
+
 // Rollout is how fast an image goes out, and when that stops.
 type Rollout struct {
 	Canary            int      `toml:"canary"`
@@ -137,6 +143,7 @@ func Default() *Settings {
 		Remote:    Remote{Timeout: seconds(15), Fanout: 64},
 		Scheduler: Scheduler{NodeName: "{node}", DrainWait: seconds(24 * 3600)},
 		Build:     Build{Name: "{date}-{n}"},
+		Prune:     Prune{Keep: 2},
 		Rollout:   Rollout{Canary: 1, AfterCanary: "go", Fanout: 25, BootTimeout: seconds(1800), PostTimeout: seconds(900)},
 	}
 }

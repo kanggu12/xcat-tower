@@ -23,6 +23,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/front/tui"
 	"github.com/kanggu12/xcat-tower/internal/front/words"
 	"github.com/kanggu12/xcat-tower/internal/machine/config"
+	"github.com/kanggu12/xcat-tower/internal/machine/inside"
 	"github.com/kanggu12/xcat-tower/internal/version"
 )
 
@@ -48,6 +49,7 @@ type app struct {
 	screen func(context.Context, doctor.Source, tui.Options) error
 
 	args []string // What was typed.
+	asks bool     // Somebody sits at a terminal, and can be asked.
 	live int      // How wide the terminal is that lines can be written again on, or 0.
 
 	json, ascii, demo bool
@@ -58,11 +60,14 @@ type app struct {
 
 // Execute runs the command line and returns the exit status.
 func Execute(args []string, in io.Reader, out, errOut io.Writer) int {
+	if len(args) == 2 && args[0] == inside.Command { // This program has started itself, in an image.
+		return inside.Main(args[1])
+	}
 	host, _ := os.Hostname()
 	host, _, _ = strings.Cut(host, ".")
 	a := &app{out: out, err: errOut, lookup: os.LookupEnv, host: host, settings: config.Dir}
 	if terminal(in) && terminal(out) {
-		a.screen = tui.Run
+		a.screen, a.asks = tui.Run, true
 	}
 	a.ascii = plain(a.lookup)
 	if f, ok := out.(*os.File); ok && terminal(out) && os.Getenv("TERM") != "dumb" {
@@ -208,7 +213,7 @@ func (a *app) root() *cobra.Command {
 	root.PersistentFlags().BoolVar(&a.ascii, "ascii", a.ascii, "signs that every terminal can draw")
 	root.PersistentFlags().BoolVar(&a.demo, "demo", false, "a cluster that does not exist, to look around in")
 	root.AddCommand(a.status(), a.nodes(), a.node(), a.images(), a.image(), a.doctor(), a.config(),
-		a.build(), a.history(), a.diff(), a.imports(), a.tasks(), a.attach(), a.abort(), a.audit(), a.work())
+		a.build(), a.commit(), a.history(), a.diff(), a.imports(), a.tasks(), a.attach(), a.abort(), a.audit(), a.work())
 	return root
 }
 

@@ -323,6 +323,7 @@ func (l Lines) Build(r *image.Record) {
 		Type     string     `json:"type"`
 		Name     string     `json:"name"`
 		Recipe   string     `json:"recipe"`
+		From     string     `json:"from,omitempty"` // The image that it is a changed copy of.
 		State    string     `json:"state"`
 		Kind     string     `json:"kind"`
 		Task     string     `json:"task"`
@@ -336,7 +337,7 @@ func (l Lines) Build(r *image.Record) {
 		Folder   string     `json:"folder"`
 		Size     int64      `json:"size"`
 		Unpacked int64      `json:"unpacked"`
-	}{"build", r.Name, r.Recipe, Fitness(r), r.Kind, r.Task, r.At, moment(r.Whole), r.By, r.Note, r.Rejected, r.ID, r.Kernel, r.Folder, r.Packed(), r.Unpacked})
+	}{"build", r.Name, r.Recipe, r.From, Fitness(r), r.Kind, r.Task, r.At, moment(r.Whole), r.By, r.Note, r.Rejected, r.ID, r.Kernel, r.Folder, r.Packed(), r.Unpacked})
 }
 
 // Diff writes the line of a comparison.

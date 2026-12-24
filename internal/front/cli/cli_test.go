@@ -421,6 +421,14 @@ func TestMistakesOnTheCommandLine(t *testing.T) {
 		"config check /no/such/folder":  "xcat-tower: /no/such/folder: there is no such folder\n",
 		"config check /etc/hosts":       "xcat-tower: /etc/hosts: there is no such folder\n",
 		"--json config check /no/thing": `"about":"/no/thing: there is no such folder"`,
+		"commit":                        "name the osimage to make a copy of",
+		"commit a --continue b":         "name the osimage to make a copy of",
+		"commit a -e true --script /x":  "two ways to say the same",
+		"commit a":                      "without a terminal it takes",
+		"commit a --copy /etc/hosts":    "/etc/hosts is not FROM:TO",
+		"commit a --copy /etc/hosts:x":  "/etc/hosts:x is not FROM:TO",
+		"commit a --copy /no/such:/x":   "/no/such: no such file",
+		"commit a --script /no/such":    "/no/such: no such file",
 	} {
 		if exit, out, errOut := call(t, nil, strings.Fields(args)...); exit != exitUsage || !strings.Contains(out+errOut, say) {
 			t.Errorf("%s: exit %d, %q, %q", args, exit, out, errOut)

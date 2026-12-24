@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -11,11 +12,17 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
@@ -27,6 +34,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/front/report"
 	"github.com/kanggu12/xcat-tower/internal/front/words"
 	"github.com/kanggu12/xcat-tower/internal/machine/config"
+	"github.com/kanggu12/xcat-tower/internal/machine/inside"
 	"github.com/kanggu12/xcat-tower/internal/machine/run"
 	"github.com/kanggu12/xcat-tower/internal/machine/store"
 	"github.com/kanggu12/xcat-tower/internal/machine/xcat"
@@ -92,6 +100,7 @@ type request struct {
 	plan    task.Plan
 	order   build.Order
 	script  []byte // nil: there is none.
+	runs    string // What it is called.
 	detach  bool
 }
 
@@ -176,6 +185,211 @@ func (a *app) build() *cobra.Command {
 	return c
 }
 
+func (a *app) commit() *cobra.Command {
+	var note, script, line, resume string
+	var install, copies []string
+	var initrd, detach, dry bool
+	c := &cobra.Command{
+		Use: "commit OSIMAGE", Args: cobra.MaximumNArgs(1),
+		Short: "Make a new image from another one, with changes",
+		Long: `The image is copied, and the changes are made in the copy. The image itself stays as it is.
+
+Without --install, --copy, --script and -e a shell is opened in the copy. What runs there
+sees the files of the copy and none of this machine. The packages of the osimage can be
+installed there with its own package manager. The kernel is that of this machine, so no
+driver can be loaded there, and no kernel parameter set.`,
+		RunE: func(c *cobra.Command, args []string) error {
+			hands := script == "" && line == "" && len(install)+len(copies) == 0
+			usage := func(text string) error {
+				a.began = false
+				return errors.New(text)
+			}
+			switch {
+			case (len(args) == 0) == (resume == ""):
+				return usage(words.T("commit.what"))
+			case script != "" && line != "":
+				return usage(words.T("commit.both"))
+			case hands && !dry && (a.json || detach || !a.asks):
+				return usage(words.T("commit.terminal"))
+			}
+			files, err := copying(copies)
+			if err != nil {
+				return usage(err.Error())
+			}
+			var text []byte
+			if script != "" {
+				if text, err = os.ReadFile(script); err != nil {
+					return usage(err.Error())
+				}
+			}
+			q, err := a.request(c, task.Commit, note, dry)
+			if err != nil {
+				return err
+			}
+			q.detach, q.order.Initrd, q.order.Install, q.order.Copy = detach, initrd, install, files
+			q.script, q.runs = text, script
+			if line != "" {
+				q.script, q.runs = []byte(line+"\n"), line
+			}
+			var r *image.Record
+			if resume != "" {
+				if r, err = q.known(resume); err != nil {
+					return err
+				}
+				switch {
+				case !r.Whole.IsZero():
+					return reason.New(reason.Finished, resume)
+				case r.Copied.IsZero():
+					return reason.New(reason.NotCopied, resume)
+				}
+				q.order.Steps = q.m.Change(true)
+			} else {
+				plan := func() (*build.Plan, error) { return q.m.PlanCopy(c.Context(), args[0], !hands) }
+				if dry {
+					return a.plan(q, plan)
+				}
+				if r, err = q.reserve(plan); err != nil {
+					return err
+				}
+			}
+			if !hands || resume == "" {
+				if err := a.start(q, r); err != nil {
+					return err
+				}
+				// Its process has written more about it since.
+				if r, err = q.known(r.Name); err != nil {
+					return err
+				}
+				if !hands || a.exit != exitDone {
+					if a.exit == exitSome && r.Whole.IsZero() && !r.Copied.IsZero() && !a.json {
+						fmt.Fprintln(a.out, words.T("commit.left", r.Name))
+					}
+					return nil
+				}
+			}
+			return a.hands(q, r)
+		},
+	}
+	c.Flags().StringVar(&script, "script", "", "a file to run in the copy")
+	c.Flags().StringVarP(&line, "exec", "e", "", "a line to run in the copy, as in a script")
+	c.Flags().StringSliceVar(&install, "install", nil, "packages to install in the copy")
+	c.Flags().StringArrayVar(&copies, "copy", nil, "a file or folder to put into the copy, as FROM:TO")
+	c.Flags().StringVar(&resume, "continue", "", "go on with an image that is not finished")
+	c.Flags().BoolVar(&initrd, "initrd", false, "make the initrd anew, also when the kernel stays as it is")
+	c.Flags().StringVar(&note, "note", "", "a line about it that is kept with the image")
+	c.Flags().BoolVar(&detach, "detach", false, "return as soon as it has begun")
+	c.Flags().BoolVar(&dry, "dry-run", false, "show what would be done, and do nothing")
+	return c
+}
+
+// copying reads what is to be copied. What is not there is found out before anything is
+// made.
+func copying(all []string) ([]inside.Copy, error) {
+	var out []inside.Copy
+	for _, c := range all {
+		i := strings.LastIndexByte(c, ':')
+		if i <= 0 || !strings.HasPrefix(c[i+1:], "/") {
+			return nil, errors.New(words.T("commit.copy", c))
+		}
+		from, err := filepath.Abs(c[:i])
+		if err != nil {
+			return nil, err
+		}
+		if _, err := os.Stat(from); err != nil {
+			return nil, err
+		}
+		out = append(out, inside.Copy{From: from, To: c[i+1:]})
+	}
+	return out, nil
+}
+
+// hands has somebody change a copy by hand, and finishes it when they say so.
+func (a *app) hands(q *request, r *image.Record) error {
+	ctx := q.c.Context()
+	lock, err := q.records.Alone(r.Name)
+	if errors.Is(err, store.ErrHeld) {
+		return reason.New(reason.Busy, r.Name)
+	}
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	q.m.Out = a.out
+	if err := q.m.Open(ctx, r.Name); err != nil {
+		return err
+	}
+	defer func() { _ = q.m.Close() }()
+	in := bufio.NewReader(os.Stdin)
+	left := func() error {
+		fmt.Fprintln(a.out, words.T("commit.left", r.Name))
+		a.exit = exitGoing
+		return nil
+	}
+	for {
+		room, err := q.m.Room(ctx, r)
+		if err != nil {
+			return err
+		}
+		room.Shell = true
+		fmt.Fprintln(a.out, words.T("commit.shell", r.Name))
+		if err := a.enter(room, q.m.Environ(os.Environ())); err != nil {
+			return err
+		}
+		fmt.Fprint(a.out, words.T("commit.pack"))
+		said := make(chan string, 1)
+		go func() {
+			line, err := in.ReadString('\n')
+			if err != nil { // Ctrl-D, or nobody is there any more.
+				fmt.Fprintln(a.out)
+				line = "no"
+			}
+			said <- strings.TrimSpace(line)
+		}()
+		var word string
+		select {
+		case word = <-said:
+		case <-ctx.Done(): // Ctrl-C is a no.
+			fmt.Fprintln(a.out)
+			return left()
+		}
+		switch word {
+		case "yes":
+			if err := q.m.Close(); err != nil {
+				return err
+			}
+			lock.Release()
+			q.order.Steps = q.m.Change(false)
+			q.plan.At = time.Now().UTC()
+			return a.start(q, r)
+		case "no":
+			return left()
+		}
+	}
+}
+
+// enter opens a shell in an image, and comes back when it has ended.
+func (a *app) enter(room *inside.Room, env []string) error {
+	args, err := room.Args()
+	if err != nil {
+		return err
+	}
+	runtime.LockOSThread() // The system ends the shell with the thread that started it.
+	defer runtime.UnlockOSThread()
+	p := exec.Command(args[0], args[1:]...)
+	p.Env, p.Stdin, p.Stdout, p.Stderr = env, os.Stdin, os.Stdout, os.Stderr
+	p.SysProcAttr = run.Apart(true, true)
+	err = p.Run()
+	// The shell had the terminal for itself, and nobody else gives it back.
+	signal.Ignore(syscall.SIGTTOU)
+	defer signal.Reset(syscall.SIGTTOU)
+	_ = unix.IoctlSetPointerInt(int(os.Stdin.Fd()), unix.TIOCSPGRP, unix.Getpgrp())
+	var ended *exec.ExitError
+	if errors.As(err, &ended) && ended.ExitCode() != 125 { // It is that of the last command there.
+		return nil
+	}
+	return err
+}
+
 // plan shows what would be done.
 func (a *app) plan(q *request, make func() (*build.Plan, error)) error {
 	p, err := make()
@@ -194,12 +408,26 @@ func (a *app) plan(q *request, make func() (*build.Plan, error)) error {
 		case build.Define:
 			line("mkdir", i.Folder)
 			line(append([]string{"mkdef"}, xcat.DefineArgs(i.Name, cmp.Or(i.From, i.Recipe), i.Folder)...)...)
+		case build.CopyStep:
+			line("cp", "-ax", words.T("plan.root", i.From), i.Folder)
 		case build.Before:
 			line(s.Build.Before...)
 		case build.After:
 			line(s.Build.After...)
+		case build.Edit:
+			for _, c := range q.order.Copy {
+				line(words.T("plan.inside"), "cp", c.From, c.To)
+			}
+			if len(q.order.Install) > 0 {
+				line(append([]string{words.T("plan.inside"), "install"}, q.order.Install...)...)
+			}
+			if q.runs != "" {
+				line(words.T("plan.inside"), q.runs)
+			}
 		case build.Generate, build.Pack:
 			line(step, i.Name)
+		case build.Initrd:
+			line("genimage", "--onlyinitrd", i.Name, words.T("plan.initrd"))
 		case build.Hooks:
 			for _, h := range s.Hook {
 				if h.On == build.Hooks {

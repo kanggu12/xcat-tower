@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/settings"
 	"github.com/kanggu12/xcat-tower/internal/engine/doctor"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
+	"github.com/kanggu12/xcat-tower/internal/engine/ready"
 	"github.com/kanggu12/xcat-tower/internal/front/report"
 	"github.com/kanggu12/xcat-tower/internal/front/words"
 	"github.com/kanggu12/xcat-tower/internal/machine/config"
@@ -219,6 +222,55 @@ func (a *app) config() *cobra.Command {
 			return nil
 		},
 	})
+	return group
+}
+
+// profile is about the kinds of nodes that the settings have.
+func (a *app) profile() *cobra.Command {
+	group := &cobra.Command{Use: "profile", Short: "What is set for a kind of nodes"}
+	spread := 30 * time.Second
+	c := &cobra.Command{
+		Use: "export NAME", Args: cobra.ExactArgs(1),
+		Short: "Write a script with which nodes take themselves through the steps of a profile",
+		Long: `The script is for xCAT's postbootscripts. A node that is restarted by whatever means is
+ready then, too. It does the same as a rollout does with these steps, and both keep out of
+each other's way.`,
+		Example: `  xcat-tower profile export compute > /install/postscripts/ready-compute
+  chmod 755 /install/postscripts/ready-compute
+  chdef -t osimage -o rocky9-compute -p postbootscripts=ready-compute`,
+		RunE: func(c *cobra.Command, args []string) error {
+			files, err := config.Read(a.settings)
+			if err != nil {
+				return err
+			}
+			p, ok := files.Profile[args[0]]
+			switch {
+			case !ok:
+				a.began = false
+				return errors.New(words.T("profile.none", args[0]))
+			case len(p.Steps) == 0:
+				a.began = false
+				return errors.New(words.T("profile.bare", args[0]))
+			case spread < 0:
+				a.began = false
+				return errors.New(words.T("profile.spread"))
+			}
+			text, err := ready.Export(args[0], p.Steps, files.Step, func(step string) ([]byte, error) { return os.ReadFile(files.Step[step].Script) }, spread)
+			if err != nil {
+				return err
+			}
+			if a.json {
+				l := report.NewLines(a.out)
+				l.Script(args[0], text)
+				l.Result(name(c), a.exit, nil, nil)
+				return nil
+			}
+			_, err = io.WriteString(a.out, text)
+			return err
+		},
+	}
+	c.Flags().DurationVar(&spread, "spread", spread, "over how long nodes that boot together begin with what they have to do")
+	group.AddCommand(c)
 	return group
 }
 

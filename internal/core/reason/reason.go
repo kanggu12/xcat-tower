@@ -133,6 +133,7 @@ const (
 	IsOff           = "is-off"           // It is off already.
 	Works           = "works"            // The scheduler gives it jobs.
 	KeptOut         = "kept-out"         // About: why somebody has taken a node out of the scheduler.
+	HereSteps       = "here-steps"       // About: steps that this machine does for the nodes.
 	NoSteps         = "no-steps"         // Nothing is set that would make it ready.
 	NoStart         = "no-start"         // About: the mgt of a node that cannot be started from here.
 	HandStart       = "by-hand"          // Somebody has to switch it on.

@@ -383,6 +383,15 @@ func (r *Rolling) Rolled(k *store.Task) {
 	}
 }
 
+// Script is one that was made of a profile.
+func (l Lines) Script(profile, text string) {
+	_ = l.enc.Encode(struct {
+		Type    string `json:"type"`
+		Profile string `json:"profile"`
+		Text    string `json:"text"`
+	}{"script", profile, text})
+}
+
 // Locks lists who has which nodes.
 func (t Text) Locks(all map[string]store.Hold, now time.Time) {
 	if len(all) == 0 {

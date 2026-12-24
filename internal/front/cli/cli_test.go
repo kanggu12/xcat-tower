@@ -201,6 +201,45 @@ func TestConfig(t *testing.T) {
 	}
 }
 
+func TestProfileExport(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	text := `[profile.compute]
+nodes = "all"
+steps = ["up"]
+[profile.far]
+nodes = "far"
+steps = ["fs"]
+[profile.bare]
+nodes = "bare"
+[step.up]
+check = "true"
+[step.fs]
+check = "true"
+here = ["true"]
+`
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		args string
+		exit int
+		out  string
+	}{
+		{"compute", exitDone, "#!/bin/sh\n"}, {"compute --json", exitDone, `{"type":"script","profile":"compute","text":"#!/bin/sh`},
+		{"compute --spread=0s", exitDone, "#!/bin/sh\n"}, {"compute --spread=-1s", exitUsage, "--spread takes"},
+		{"far", exitRefused, "cannot do that by themselves: fs"}, {"bare", exitUsage, "[profile.bare] has no steps"}, {"none", exitUsage, "there is no [profile.none]"},
+	} {
+		var o strings.Builder
+		a := &app{out: &o, err: &o, lookup: func(string) (string, bool) { return "", false }, settings: dir}
+		if exit := a.run(t.Context(), append([]string{"profile", "export"}, strings.Fields(c.args)...)); exit != c.exit || !strings.Contains(o.String(), c.out) {
+			t.Errorf("%s: exit %d\n%s", c.args, exit, o.String())
+		}
+	}
+}
+
 // With settings that are wrong nothing is read, let alone done.
 func TestWrongSettingsStopEveryCommand(t *testing.T) {
 	var o, e bytes.Buffer

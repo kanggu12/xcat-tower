@@ -141,7 +141,7 @@ var refusals = map[string]bool{
 	reason.Demo: true, reason.NotRoot: true, reason.NotOurs: true, reason.Finished: true, reason.NotCopied: true, reason.NotPacked: true, reason.NotAtWork: true, reason.NewerRecords: true,
 	reason.OtherRmimage: true, reason.OtherDaemon: true, reason.BeingDeleted: true,
 	reason.NotLoaded: true, reason.Rejected: true, reason.Unfinished: true, reason.NotFirst: true, reason.Count: true, reason.NotEnded: true,
-	reason.OneGo: true, reason.AtWork: true, reason.GoesBack: true, reason.GaveNone: true,
+	reason.HereSteps: true, reason.OneGo: true, reason.AtWork: true, reason.GoesBack: true, reason.GaveNone: true,
 }
 
 func (a *app) command(ctx context.Context, args []string) int {
@@ -218,7 +218,7 @@ func (a *app) root() *cobra.Command {
 	root.PersistentFlags().BoolVar(&a.demo, "demo", false, "a cluster that does not exist, to look around in")
 	root.AddCommand(a.status(), a.nodes(), a.node(), a.images(), a.image(), a.doctor(), a.config(),
 		a.build(), a.commit(), a.prune(), a.history(), a.diff(), a.imports(),
-		a.assign(), a.deploy(), a.pause(), a.resume(), a.retry(), a.rollback(), a.power(), a.ready(), a.recover(), a.locks(), a.tasks(), a.attach(), a.abort(), a.audit(), a.work())
+		a.assign(), a.deploy(), a.pause(), a.resume(), a.retry(), a.rollback(), a.power(), a.ready(), a.recover(), a.locks(), a.profile(), a.tasks(), a.attach(), a.abort(), a.audit(), a.work())
 	return root
 }
 

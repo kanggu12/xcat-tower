@@ -10,6 +10,7 @@ import (
 
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
+	"github.com/kanggu12/xcat-tower/internal/front/mark"
 )
 
 // Every text the program asks for is there, and nothing else is.
@@ -17,6 +18,12 @@ func TestEveryTextIsUsed(t *testing.T) {
 	used := map[string]bool{}
 	for s := state.Unread; s <= state.Unassigned; s++ {
 		used["state."+s.String()] = true
+	}
+	for w := mark.Going; w <= mark.Cut; w++ {
+		used["task."+w.String()] = true
+	}
+	for _, fit := range []string{"ready", "rejected", "unchecked", "unfinished"} { // As report.Fitness has them.
+		used["build."+fit] = true
 	}
 	for file, prefix := range map[string]string{ // The texts for the codes that these have.
 		"../../core/reason/reason.go": "why.", "../../core/settings/check.go": "setting.",
@@ -64,9 +71,10 @@ func TestEveryTextIsUsed(t *testing.T) {
 
 func TestWhy(t *testing.T) {
 	for err, want := range map[error]string{
-		reason.New(reason.BootsOther, "a.1"): "its boot file starts a.1",
-		reason.New(reason.HostKey, ""):       "its ssh host key has changed",
-		os.ErrNotExist:                       "file does not exist",
+		reason.New(reason.BootsOther, "a.1"):            "its boot file starts a.1",
+		reason.New(reason.HostKey, ""):                  "its ssh host key has changed",
+		os.ErrNotExist:                                  "file does not exist",
+		reason.New(reason.NoRoom, "5368709120/1048576"): "it needs 5.0G, and there is 1.0M",
 	} {
 		if got := Why(err); got != want {
 			t.Errorf("got %q, want %q", got, want)

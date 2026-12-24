@@ -103,6 +103,11 @@ func TestTheLastLineOfJSONIsTheResult(t *testing.T) {
 		{nil, "config check", exitDone, false},
 		{nil, "config show", exitDone, false},
 		{nil, "config show n1", exitUnknown, false},
+		{demo.New(time.Now(), 20), "build r", exitRefused, false},
+		{demo.New(time.Now(), 20), "tasks", exitRefused, false},
+		{demo.New(time.Now(), 20), "build", exitUsage, false},
+		{demo.New(time.Now(), 20), "build r --check r.1", exitUsage, false},
+		{nil, "history", exitUnknown, false},
 		{demo.New(time.Now(), 20), "nodes a b", exitUsage, false},
 		{demo.New(time.Now(), 20), "node", exitUsage, false},
 		{demo.New(time.Now(), 20), "nosuch", exitUsage, false},
@@ -419,6 +424,29 @@ func TestMistakesOnTheCommandLine(t *testing.T) {
 	} {
 		if exit, out, errOut := call(t, nil, strings.Fields(args)...); exit != exitUsage || !strings.Contains(out+errOut, say) {
 			t.Errorf("%s: exit %d, %q, %q", args, exit, out, errOut)
+		}
+	}
+}
+
+// The last thing that a program said is shown on one line, whatever it was.
+func TestTheLineThatIsWrittenAgain(t *testing.T) {
+	for in, want := range map[string]string{
+		"one\ntwo\nthr":                    "two",
+		"one\n\n  \n":                      "one",
+		"10%\r20%\r30%\n":                  "30%",
+		"\x1b[31mred\x1b[0m\n":             "red",
+		"a\tb\n":                           "a b",
+		"half":                             "",
+		"\x1b]0;a title\x07in it\x1b[2J\n": "in it",
+	} {
+		s := &screenLine{}
+		for _, b := range []byte(in) { // It comes in pieces.
+			if _, err := s.Write([]byte{b}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if s.said != want {
+			t.Errorf("%q: got %q, want %q", in, s.said, want)
 		}
 	}
 }

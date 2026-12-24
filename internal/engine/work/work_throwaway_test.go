@@ -164,13 +164,13 @@ func TestAbortEndsTheProgram(t *testing.T) {
 
 func TestStart(t *testing.T) {
 	s, dir := records(t)
-	p, err := Start(s, task.Plan{Kind: task.Build}, map[string][]byte{"settings.json": []byte("{}")}, []string{"STORE=" + dir, "XCAT_TOWER_THROWAWAY=1"})
+	p, err := Start(s, task.Plan{Kind: task.Build}, map[string][]byte{"settings.json": []byte("{}")}, []string{"STORE=" + dir, "XCAT_TOWER_THROWAWAY=1"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var seen []string
 	var out strings.Builder
-	got, err := Follow(t.Context(), s, p.ID, 0, func(e task.Event) { seen = append(seen, e.What) }, &out)
+	got, err := Follow(t.Context(), s, p.ID, View{Event: func(e task.Event) { seen = append(seen, e.What) }, Output: &out})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestStart(t *testing.T) {
 
 func TestStartOfWhatCannotStart(t *testing.T) {
 	s, dir := records(t)
-	p, err := Start(s, task.Plan{Kind: task.Build}, nil, []string{"STORE=" + dir, "WORK=refuse"})
+	p, err := Start(s, task.Plan{Kind: task.Build}, nil, []string{"STORE=" + dir, "WORK=refuse"}, nil)
 	var r *reason.Reason
 	if !errors.As(err, &r) || r.Code != reason.NotStarted || r.About != "it cannot" {
 		t.Errorf("got %v", err)

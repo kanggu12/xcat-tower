@@ -123,7 +123,7 @@ func pointer[T any](o fact.Of[T]) *T {
 	return nil
 }
 
-type image struct {
+type osimage struct {
 	Type     string         `json:"type"`
 	Name     string         `json:"name"` // "" for the nodes that are assigned none.
 	Kind     string         `json:"kind,omitempty"`
@@ -139,7 +139,7 @@ type image struct {
 
 func (l Lines) image(v *look.View, name string, counts map[string]map[state.State]int, used map[string]*Uses) {
 	i := v.Images[name]
-	o := image{Type: "image", Name: name, Kind: i.Provmethod, States: map[string]int{}, Folder: i.RootImgDir}
+	o := osimage{Type: "image", Name: name, Kind: i.Provmethod, States: map[string]int{}, Folder: i.RootImgDir}
 	for s, n := range counts[name] {
 		o.States[s.String()] = n
 		o.Nodes += n
@@ -225,6 +225,8 @@ type Result struct {
 	States  map[string]int `json:"states,omitempty"`
 	Queue   string         `json:"scheduler,omitempty"`
 	QueueNo *why           `json:"scheduler_why,omitempty"`
+	Task    string         `json:"task,omitempty"`
+	Changed *bool          `json:"changed,omitempty"`     // For a command that can change something.
 	BootNo  int            `json:"boot_unread,omitempty"` // How many nodes have a boot file that was not read.
 }
 

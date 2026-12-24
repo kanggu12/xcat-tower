@@ -1,0 +1,304 @@
+//go:build linux
+
+package report
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/kanggu12/xcat-tower/internal/core/image"
+	"github.com/kanggu12/xcat-tower/internal/core/nodes"
+	"github.com/kanggu12/xcat-tower/internal/core/task"
+	"github.com/kanggu12/xcat-tower/internal/engine/build"
+	"github.com/kanggu12/xcat-tower/internal/front/mark"
+	"github.com/kanggu12/xcat-tower/internal/front/words"
+	"github.com/kanggu12/xcat-tower/internal/machine/store"
+)
+
+// Went is how far a task has come.
+func Went(t *store.Task) mark.Went {
+	switch {
+	case t.Result == task.OK:
+		return mark.Done
+	case t.Result == task.Broke:
+		return mark.Failed
+	case t.Result == task.Stopped:
+		return mark.Stopped
+	case t.Running:
+		return mark.Going
+	}
+	return mark.Cut // Nobody works at it, and it has not ended.
+}
+
+// took writes how long something took: "3 min 15 s".
+func took(d time.Duration) string {
+	d = max(0, d)
+	switch {
+	case d < 10*time.Second:
+		return words.T("took.short", d.Seconds())
+	case d < time.Minute:
+		return words.T("age.seconds", int(d.Seconds()))
+	case d < time.Hour:
+		return words.T("took.minutes", int(d.Minutes()), int(d.Seconds())%60)
+	}
+	return words.T("took.hours", int(d.Hours()), int(d.Minutes())%60)
+}
+
+// step is how wide the names of steps are written.
+const step = 12
+
+// Step is one line about a step of a task. now is for one that is being done.
+func (t Text) Step(s task.Step, going bool, now time.Time) string {
+	went := mark.Done
+	end := s.Ended
+	switch {
+	case s.Err != nil:
+		went = mark.Failed
+	case s.Ended.IsZero() && going:
+		went, end = mark.Going, now
+	case s.Ended.IsZero():
+		went = mark.Cut
+	}
+	line := mark.OfTask(went, t.ASCII) + " " + pad(s.Name, step)
+	if !end.IsZero() {
+		line += " " + pad(took(end.Sub(s.Began)), 13)
+	}
+	switch {
+	case s.Err != nil:
+		line += " " + words.Why(s.Err)
+	case s.Says != "":
+		line += " " + s.Says
+	}
+	return "  " + strings.TrimRight(line, " ")
+}
+
+// Task is the first line about a task.
+func (t Text) Task(p task.Plan) {
+	fmt.Fprintln(t.W, strings.Join(append([]string{p.ID, p.Kind}, p.Images...), "  "))
+}
+
+// Ended is the last line about a task, once nobody works at it any more.
+func (t Text) Ended(k *store.Task) {
+	went := Went(k)
+	line := words.T("task." + went.String())
+	if !k.Ended.IsZero() && len(k.Steps) > 0 { // Without a step nothing took any time.
+		line += "  " + took(k.Ended.Sub(k.Began))
+	}
+	if k.Result == task.Stopped && k.Err != nil {
+		line += "  " + words.Why(k.Err)
+	}
+	fmt.Fprintln(t.W, mark.OfTask(went, t.ASCII)+" "+line)
+}
+
+// Made tells what a build came to.
+func (t Text) Made(r *image.Record) {
+	if !r.Whole.IsZero() {
+		fmt.Fprintln(t.W, "  "+words.T("build.made", Size(r.Packed()), Size(r.Unpacked), words.N("packages", len(r.Packages))))
+	}
+}
+
+// Tasks lists tasks.
+func (t Text) Tasks(all []*store.Task, now time.Time) {
+	if len(all) == 0 {
+		fmt.Fprintln(t.W, words.T("tasks.none"))
+		return
+	}
+	var rows [][]string
+	for _, k := range all {
+		what := ""
+		if n := len(k.Steps); n > 0 && k.Result != task.OK {
+			what = k.Steps[n-1].Name
+		}
+		if k.Err != nil {
+			what = strings.TrimPrefix(what+": "+words.Why(k.Err), ": ")
+		}
+		rows = append(rows, []string{mark.OfTask(Went(k), t.ASCII) + " " + k.ID, k.Kind, strings.Join(k.Images, " "),
+			words.T("task." + Went(k).String()), Ago(now.Sub(k.At)), k.By, what})
+	}
+	table(t.W, "", []column{{"  " + words.T("col.task"), false}, {words.T("col.does"), false}, {words.T("col.image"), false},
+		{words.T("col.state"), false}, {words.T("col.began"), true}, {words.T("col.by"), false}, {words.T("col.at"), false}}, rows)
+}
+
+// Builds returns the builds of a recipe, or of every one, the newest first.
+func Builds(all map[string]*image.Record, recipe string) []*image.Record {
+	some := slices.Collect(maps.Values(all))
+	some = slices.DeleteFunc(some, func(r *image.Record) bool { return recipe != "" && r.Recipe != recipe })
+	slices.SortFunc(some, func(a, b *image.Record) int {
+		return cmp.Or(nodes.Compare(a.Recipe, b.Recipe), b.At.Compare(a.At), nodes.Compare(b.Name, a.Name))
+	})
+	return some
+}
+
+// Fitness is what can be done with a build, for people and programs.
+func Fitness(r *image.Record) string {
+	switch {
+	case r.Fit():
+		return "ready"
+	case r.Rejected != "":
+		return "rejected"
+	case !r.Whole.IsZero():
+		return "unchecked"
+	}
+	return "unfinished"
+}
+
+// History lists builds.
+func (t Text) History(all []*image.Record, now time.Time) {
+	if len(all) == 0 {
+		fmt.Fprintln(t.W, words.T("history.none"))
+		return
+	}
+	var rows [][]string
+	last := ""
+	for _, r := range all {
+		if last != "" && last != r.Recipe {
+			rows = append(rows, make([]string, 7)) // Room between two recipes.
+		}
+		last = r.Recipe
+		went := map[string]mark.Went{"ready": mark.Done, "rejected": mark.Failed, "unchecked": mark.Stopped, "unfinished": mark.Cut}[Fitness(r)]
+		size := ""
+		if n := r.Packed(); n > 0 {
+			size = Size(n)
+		}
+		say := r.Note
+		if r.Rejected != "" {
+			say = r.Rejected
+		}
+		rows = append(rows, []string{mark.OfTask(went, t.ASCII) + " " + r.Name, words.T("build." + Fitness(r)), Ago(now.Sub(r.At)), size, r.Kernel, r.By, say})
+	}
+	table(t.W, "", []column{{"  " + words.T("col.image"), false}, {words.T("col.state"), false}, {words.T("col.made"), true},
+		{words.T("col.size"), true}, {words.T("col.kernel"), false}, {words.T("col.by"), false}, {words.T("col.note"), false}}, rows)
+}
+
+// Audit lists who did what.
+func (t Text) Audit(all []store.Entry) {
+	if len(all) == 0 {
+		fmt.Fprintln(t.W, words.T("audit.none"))
+		return
+	}
+	var rows [][]string
+	for _, e := range all {
+		what := strings.Join(e.Command, " ")
+		if e.Result != "" {
+			what = words.T("task."+e.Result) + "  " + strings.Join(e.Images, " ")
+		}
+		rows = append(rows, []string{e.At.Local().Format("2006-01-02 15:04:05"), e.By, e.Task, what})
+	}
+	table(t.W, "", []column{{words.T("col.when"), false}, {words.T("col.by"), false}, {words.T("col.task"), false}, {words.T("col.what"), false}}, rows)
+}
+
+// Plan shows what a build would do. commands are the lines that would run.
+func (t Text) Plan(p *build.Plan, commands []string) {
+	rows := []Row{{Name: words.T("plan.image"), Value: p.Image.Name}, {Name: words.T("image.folder"), Value: p.Image.Folder}}
+	need := words.T("plan.need.unknown")
+	if p.Need > 0 {
+		need = Size(p.Need)
+	}
+	rows = append(rows, Row{Name: words.T("plan.room"), Value: words.T("plan.need", need, Size(p.Free))})
+	t.Rows(rows)
+	fmt.Fprintln(t.W)
+	for _, c := range commands {
+		fmt.Fprintln(t.W, "  "+c)
+	}
+}
+
+// Event writes the line of something that happened in a task.
+func (l Lines) Event(id string, e task.Event) {
+	_ = l.enc.Encode(struct {
+		Type string `json:"type"`
+		Task string `json:"task"`
+		task.Event
+	}{"event", id, e})
+}
+
+// Task writes the line of a task.
+func (l Lines) Task(k *store.Task) {
+	type part struct {
+		Name  string     `json:"name"`
+		Began time.Time  `json:"began"`
+		Ended *time.Time `json:"ended"`
+		Why   *why       `json:"why"`
+		Says  string     `json:"says,omitempty"`
+	}
+	steps := []part{}
+	for _, s := range k.Steps {
+		steps = append(steps, part{s.Name, s.Began, moment(s.Ended), whyOf(s.Err), s.Says})
+	}
+	_ = l.enc.Encode(struct {
+		Type   string     `json:"type"`
+		ID     string     `json:"id"`
+		Kind   string     `json:"kind"`
+		State  string     `json:"state"`
+		Images []string   `json:"images"`
+		By     string     `json:"by"`
+		Host   string     `json:"host"`
+		At     time.Time  `json:"at"`
+		Ended  *time.Time `json:"ended"`
+		Why    *why       `json:"why"`
+		Note   string     `json:"note,omitempty"`
+		Steps  []part     `json:"steps"`
+	}{"task", k.ID, k.Kind, Went(k).String(), k.Images, k.By, k.Host, k.At, moment(k.Ended), whyOf(k.Err), k.Note, steps})
+}
+
+// moment is null for a time that has not come.
+func moment(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
+// Build writes the line of a build. What is long is left out.
+func (l Lines) Build(r *image.Record) {
+	_ = l.enc.Encode(struct {
+		Type     string     `json:"type"`
+		Name     string     `json:"name"`
+		Recipe   string     `json:"recipe"`
+		State    string     `json:"state"`
+		Kind     string     `json:"kind"`
+		Task     string     `json:"task"`
+		At       time.Time  `json:"at"`
+		Whole    *time.Time `json:"whole_at"`
+		By       string     `json:"by"`
+		Note     string     `json:"note,omitempty"`
+		Rejected string     `json:"rejected,omitempty"`
+		ID       string     `json:"id,omitempty"`
+		Kernel   string     `json:"kernel,omitempty"`
+		Folder   string     `json:"folder"`
+		Size     int64      `json:"size"`
+		Unpacked int64      `json:"unpacked"`
+	}{"build", r.Name, r.Recipe, Fitness(r), r.Kind, r.Task, r.At, moment(r.Whole), r.By, r.Note, r.Rejected, r.ID, r.Kernel, r.Folder, r.Packed(), r.Unpacked})
+}
+
+// Audit writes a line for each entry.
+func (l Lines) Audit(all []store.Entry) {
+	for _, e := range all {
+		_ = l.enc.Encode(struct {
+			Type string `json:"type"`
+			store.Entry
+		}{"entry", e})
+	}
+}
+
+// Plan writes the line of what a build would do.
+func (l Lines) Plan(p *build.Plan, commands []string) {
+	_ = l.enc.Encode(struct {
+		Type     string   `json:"type"`
+		Image    string   `json:"image"`
+		Recipe   string   `json:"recipe"`
+		Folder   string   `json:"folder"`
+		Need     int64    `json:"need"` // 0 when nobody knows.
+		Free     int64    `json:"free"`
+		Steps    []string `json:"steps"`
+		Commands []string `json:"commands"`
+	}{"plan", p.Image.Name, p.Image.Recipe, p.Image.Folder, p.Need, p.Free, p.Steps, commands})
+}
+
+// Done writes the last line of a command that worked at a task, or would have.
+func (l Lines) Done(command string, exit int, id string, changed bool, err error) {
+	_ = l.enc.Encode(Result{Type: "result", Format: Format, Command: command, Exit: exit, Error: whyOf(err), Task: id, Changed: &changed})
+}

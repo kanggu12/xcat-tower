@@ -3,9 +3,11 @@
 package site
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/machine/config"
 	"github.com/kanggu12/xcat-tower/internal/machine/run"
 	"github.com/kanggu12/xcat-tower/internal/machine/slurm"
+	"github.com/kanggu12/xcat-tower/internal/machine/store"
 	"github.com/kanggu12/xcat-tower/internal/machine/xcat"
 )
 
@@ -163,4 +166,19 @@ func (s *Site) profiles(ctx context.Context) (map[string]string, error) {
 		}
 	}
 	return of, nil
+}
+
+// Records opens the records of this program: in the folder of the settings, or beside
+// the other files of xCAT, which a management node that takes over has too. With read
+// nothing is made or changed.
+func (s *Site) Records(ctx context.Context, read bool) (*store.Store, error) {
+	dir := s.Files.State.Dir
+	if dir == "" {
+		site, err := s.Site(ctx)
+		if err != nil {
+			return nil, err
+		}
+		dir = filepath.Join(cmp.Or(site["xcatconfdir"], "/etc/xcat"), "xcat-tower")
+	}
+	return store.Open(dir, read)
 }

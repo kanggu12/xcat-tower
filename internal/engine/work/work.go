@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"slices"
 	"time"
@@ -43,8 +44,12 @@ type Step struct {
 
 // Start writes a task down and starts the process that works at it. It returns when
 // that process has it: a task that nobody works at must not look as if it had begun.
-func Start(s *store.Store, p task.Plan, files map[string][]byte, env []string) (task.Plan, error) {
+// ready is called in between, when the task has its number. It may be nil.
+func Start(s *store.Store, p task.Plan, files map[string][]byte, env []string, ready func(task.Plan) error) (task.Plan, error) {
 	p, err := s.New(p, files)
+	if err == nil && ready != nil {
+		err = ready(p)
+	}
 	if err != nil {
 		return p, err
 	}
@@ -194,11 +199,18 @@ func parts(err error) (code, about string) {
 	return reason.Other, err.Error()
 }
 
-// Follow gives take every event of a task from after a number on, and out what its
-// programs say, until the task has ended or nobody works at it any more. It returns
-// the task as it is then.
-func Follow(ctx context.Context, s *store.Store, id string, after int, take func(task.Event), out io.Writer) (*store.Task, error) {
+// View is somebody who follows a task. Each part can be nil.
+type View struct {
+	Event  func(task.Event)
+	Output io.Writer // Gets what the programs of the task say.
+	Tick   func()    // Is called about twice a second.
+}
+
+// Follow shows a task from its beginning until it has ended or nobody works at it any
+// more. It returns the task as it is then.
+func Follow(ctx context.Context, s *store.Store, id string, v View) (*store.Task, error) {
 	var from int64
+	after := 0
 	for {
 		// First whether it runs, then its events: the other way round the last ones would
 		// be missed.
@@ -210,16 +222,19 @@ func Follow(ctx context.Context, s *store.Store, id string, after int, take func
 		if err != nil {
 			return nil, err
 		}
-		if out != nil {
-			if from, err = more(s.Path(id, Output), from, out); err != nil {
+		if v.Output != nil {
+			if from, err = more(s.Path(id, Output), from, v.Output); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return nil, err
 			}
 		}
 		for _, e := range events {
-			if e.Seq > after {
-				after = e.Seq
-				take(e)
+			if e.Seq > after && v.Event != nil {
+				v.Event(e)
 			}
+			after = max(after, e.Seq)
+		}
+		if v.Tick != nil {
+			v.Tick()
 		}
 		if !t.Alive() || !t.Running {
 			return t, nil

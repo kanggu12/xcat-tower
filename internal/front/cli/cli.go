@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
 
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/engine/demo"
 	"github.com/kanggu12/xcat-tower/internal/engine/doctor"
 	"github.com/kanggu12/xcat-tower/internal/engine/site"
@@ -30,7 +31,9 @@ const (
 	exitDone    = 0
 	exitSome    = 1 // Part of it failed. For a command that shows something: there is something to look at.
 	exitUsage   = 2 // The command line is wrong.
+	exitRefused = 3 // It is not safe, or cannot be done here.
 	exitUnknown = 4 // Something that has to be known could not be read.
+	exitGoing   = 6 // It has begun, and goes on.
 )
 
 // app is one run of the program.
@@ -42,6 +45,9 @@ type app struct {
 	host     string
 	// screen opens the screen. nil: there is no terminal to open it on.
 	screen func(context.Context, doctor.Source, tui.Options) error
+
+	args []string // What was typed.
+	live int      // How wide the terminal is that lines can be written again on, or 0.
 
 	json, ascii, demo bool
 	files             *config.Files // What the settings say, once they are read.
@@ -58,6 +64,11 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) int {
 		a.screen = tui.Run
 	}
 	a.ascii = plain(a.lookup)
+	if f, ok := out.(*os.File); ok && terminal(out) && os.Getenv("TERM") != "dumb" {
+		if w, _, err := term.GetSize(f.Fd()); err == nil {
+			a.live = w
+		}
+	}
 	a.open = func(f *config.Files) (doctor.Source, error) {
 		s, err := site.Open(f, os.Environ())
 		if err != nil {
@@ -117,9 +128,16 @@ func (a *app) run(ctx context.Context, args []string) int {
 	return exit
 }
 
+// refusals are the reasons for which nothing is done, and trying again does not help.
+var refusals = map[string]bool{
+	reason.IsBuild: true, reason.NotDiskless: true, reason.OtherArch: true, reason.NotPlain: true, reason.NoRoom: true,
+	reason.Demo: true, reason.NotRoot: true, reason.NotOurs: true, reason.NotAtWork: true, reason.NewerRecords: true,
+}
+
 func (a *app) command(ctx context.Context, args []string) int {
 	root := a.root()
 	root.SetArgs(args)
+	a.args = args
 	root.SetOut(a.out)
 	root.SetErr(a.err)
 	c, err := root.ExecuteContextC(ctx)
@@ -131,6 +149,10 @@ func (a *app) command(ctx context.Context, args []string) int {
 	exit := exitUsage
 	if a.began {
 		exit = exitUnknown
+		var r *reason.Reason
+		if errors.As(err, &r) && refusals[r.Code] {
+			exit = exitRefused
+		}
 	}
 	if a.json {
 		report.NewLines(a.out).Result(name(c), exit, nil, err)
@@ -181,7 +203,8 @@ func (a *app) root() *cobra.Command {
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "one JSON object to a line, the last one with the result")
 	root.PersistentFlags().BoolVar(&a.ascii, "ascii", a.ascii, "signs that every terminal can draw")
 	root.PersistentFlags().BoolVar(&a.demo, "demo", false, "a cluster that does not exist, to look around in")
-	root.AddCommand(a.status(), a.nodes(), a.node(), a.images(), a.image(), a.doctor(), a.config())
+	root.AddCommand(a.status(), a.nodes(), a.node(), a.images(), a.image(), a.doctor(), a.config(),
+		a.build(), a.history(), a.tasks(), a.attach(), a.abort(), a.audit(), a.work())
 	return root
 }
 

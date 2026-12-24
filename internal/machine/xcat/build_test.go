@@ -101,6 +101,23 @@ func TestGenerate(t *testing.T) {
 	}
 }
 
+// An image that somebody has changed must not go through the script for new ones again.
+func TestInitrd(t *testing.T) {
+	said := strings.Replace(recorded(t, "dryrun.txt"), " "+recipe+"\n", ` --onlyinitrd -k 5.14.0-1 --postinstall "/install/custom/a b.postinstall" `+recipe+"\n", 1)
+	x, f := with(map[string]string{"genimage": said})
+	s := &shells{told: f}
+	x.Run = s
+	if err := x.Initrd(t.Context(), recipe, folder, "5.14.0-1", map[string]string{"a": "1"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if want := "genimage --dryrun --onlyinitrd -k 5.14.0-1 " + recipe; !strings.HasSuffix(f.calls[0], want) {
+		t.Errorf("asked %q", f.calls)
+	}
+	if c := s.ran[0]; strings.Contains(c.Args[2], "postinstall") || !strings.Contains(c.Args[2], "-k 5.14.0-1 "+recipe) || !c.Mounts {
+		t.Errorf("got %+v", c)
+	}
+}
+
 // What does not say clearly that it makes this image in this folder is not run.
 func TestALineThatIsNotTheRightOneIsNotRun(t *testing.T) {
 	right := recorded(t, "dryrun.txt")

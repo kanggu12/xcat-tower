@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -91,33 +92,61 @@ func DefineArgs(name, from, folder string) []string {
 // folder is where the image has to go. A line for another one is not run: somebody has
 // changed the definition, and there may be an image that nodes use.
 func (x *XCAT) Generate(ctx context.Context, name, folder string, env map[string]string, out io.Writer) error {
-	said, err := x.call(ctx, answer, "genimage", "--dryrun", name)
+	line, err := x.line(ctx, folder, name)
 	if err != nil {
 		return err
+	}
+	return x.generate(ctx, line, env, out)
+}
+
+// Initrd makes the kernel file and the initrd of an image anew, for one of the kernels
+// that are installed in it.
+func (x *XCAT) Initrd(ctx context.Context, name, folder, kernel string, env map[string]string, out io.Writer) error {
+	line, err := x.line(ctx, folder, "--onlyinitrd", "-k", kernel, name)
+	if err != nil {
+		return err
+	}
+	// Also this one would run the script for new images again, over what somebody has
+	// changed since.
+	return x.generate(ctx, postinstall.ReplaceAllString(line, ""), env, out)
+}
+
+var postinstall = regexp.MustCompile(` --postinstall "[^"]*"`)
+
+// line asks for what the daemon would run.
+func (x *XCAT) line(ctx context.Context, folder string, args ...string) (string, error) {
+	said, err := x.call(ctx, answer, "genimage", append([]string{"--dryrun"}, args...)...)
+	if err != nil {
+		return "", err
 	}
 	line := ""
 	for l := range strings.Lines(said) {
 		if l = strings.TrimSpace(l); strings.HasPrefix(l, "cd ") && strings.Contains(l, "; ./genimage ") {
 			if line != "" {
-				return reason.New(reason.Unreadable, "genimage --dryrun")
+				return "", reason.New(reason.Unreadable, "genimage --dryrun")
 			}
 			line = l
 		}
 	}
 	if line == "" {
 		if last := strings.TrimSpace(said); last != "" { // It says what is missing, and ends with 0.
-			return errors.New(last[strings.LastIndexByte(last, '\n')+1:])
+			return "", errors.New(last[strings.LastIndexByte(last, '\n')+1:])
 		}
-		return reason.New(reason.Unreadable, "genimage --dryrun")
+		return "", reason.New(reason.Unreadable, "genimage --dryrun")
 	}
 	if _, after, ok := strings.Cut(line, " --rootimgdir "); !ok || !strings.HasPrefix(after+" ", folder+" ") {
-		return reason.New(reason.Replaced, name)
+		return "", reason.New(reason.Replaced, args[len(args)-1])
 	}
+	return line, nil
+}
+
+// generate runs such a line.
+func (x *XCAT) generate(ctx context.Context, line string, env map[string]string, out io.Writer) error {
 	all := slices.Clone(x.Env)
 	for _, k := range slices.Sorted(maps.Keys(env)) {
 		all = append(all, k+"="+env[k])
 	}
-	_, err = x.Run.Run(ctx, run.Cmd{Args: []string{"/bin/sh", "-c", line}, Env: all, Timeout: making, Also: out, Mounts: true, Alone: true})
+	_, err := x.Run.Run(ctx, run.Cmd{Args: []string{"/bin/sh", "-c", line}, Env: all, Timeout: making, Also: out, Mounts: true, Alone: true})
 	return named(err, "genimage")
 }
 

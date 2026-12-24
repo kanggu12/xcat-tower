@@ -52,6 +52,15 @@ type passed struct{ why error }
 func (p *passed) Error() string { return p.why.Error() }
 func (p *passed) Unwrap() error { return p.why }
 
+// Stands is an error of a step that is not cut off, whoever asks for it. What it has come
+// to is worth more than who wanted to stop it, and is what the record has.
+func Stands(why error) error { return &standing{why} }
+
+type standing struct{ why error }
+
+func (s *standing) Error() string { return s.why.Error() }
+func (s *standing) Unwrap() error { return s.why }
+
 // Start writes a task down and starts the process that works at it. It returns when
 // that process has it: a task that nobody works at must not look as if it had begun.
 // ready is called in between, when the task has its number. It may be nil.
@@ -132,7 +141,11 @@ func Run(ctx context.Context, r *store.Record, steps []Step) error {
 				})
 				var pass *passed
 				goes := errors.As(did, &pass)
-				err := stopped(ctx, did)
+				var stands *standing
+				err := did
+				if !errors.As(did, &stands) {
+					err = stopped(ctx, did)
+				}
 				e := task.Event{What: task.Done, Step: step.Name}
 				if err != nil {
 					e.What = task.Failed

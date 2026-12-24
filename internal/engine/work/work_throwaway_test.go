@@ -144,6 +144,33 @@ func TestAStepThatOthersCanDoWithout(t *testing.T) {
 	}
 }
 
+// What a step has come to that is not cut off is on record, and not who wanted to stop it.
+func TestAnErrorThatStands(t *testing.T) {
+	for _, c := range []struct {
+		err          error
+		result, want string
+	}{
+		{errors.New("cut off"), task.Stopped, reason.Aborted},
+		{Stands(reason.New(reason.Busy, "i")), task.Broke, reason.Busy},
+		{Pass(Stands(reason.New(reason.Busy, "i"))), task.Broke, reason.Busy},
+		{Pass(reason.New(reason.Busy, "i")), task.Stopped, reason.Aborted},
+	} {
+		s, _ := records(t)
+		id := make(chan string, 1) // The step learns its task from here.
+		got := do(t, s, func(of string) { id <- of }, Step{Name: "a", Do: func(ctx context.Context, _ func(string) error) error {
+			if err := s.Ask(<-id, store.Request{What: Abort, By: "me", At: time.Now()}); err != nil {
+				t.Error(err)
+			}
+			<-ctx.Done()
+			return c.err
+		}}, sleep("b", 0))
+		var why *reason.Reason
+		if got.Result != c.result || !errors.As(got.Err, &why) || why.Code != c.want || names(got) != "a" {
+			t.Errorf("%v: got %+v, %v", c.err, got, got.Err)
+		}
+	}
+}
+
 func TestAbort(t *testing.T) {
 	s, _ := records(t)
 	got := do(t, s, func(id string) {

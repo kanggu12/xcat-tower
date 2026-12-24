@@ -12,6 +12,7 @@ import (
 
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/task"
 )
 
 func TestImport(t *testing.T) {
@@ -78,6 +79,26 @@ func TestImport(t *testing.T) {
 	if fresh, _ := bring(false); fresh != 1 {
 		t.Errorf("gone: %d", fresh)
 	}
+	// What was made here keeps its name for ever.
+	own := *r
+	own.Kind = task.Build
+	if err := m.Store.SaveImage(&own); err != nil {
+		t.Fatal(err)
+	}
+	if fresh, _ := bring(true); fresh != 0 {
+		t.Errorf("gone, and made here: %d", fresh)
+	}
+	if err := m.Store.SaveImage(r); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := m.Store.Alone("old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh, bad := bring(true); fresh != 0 || bad != 2 {
+		t.Errorf("gone, and somebody works at it: %d, %d", fresh, bad)
+	}
+	lock.Release()
 	if fresh, _ := bring(true); fresh != 1 {
 		t.Errorf("gone: %d", fresh)
 	}

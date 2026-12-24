@@ -17,6 +17,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/machine/store"
 	"github.com/kanggu12/xcat-tower/internal/machine/xcat"
 )
 
@@ -100,13 +101,8 @@ func (m *Maker) Import(ctx context.Context, from io.Reader, write bool) ([]Broug
 				return out, err
 			}
 			if !b.New {
-				if b.New, err = m.over(k.Image); err != nil {
+				if b.New, b.Err, err = m.instead(r); err != nil {
 					return out, err
-				}
-				if b.New {
-					if err := errors.Join(m.Store.SaveImage(r), m.Store.DropDeletion(k.Image)); err != nil {
-						return out, err
-					}
 				}
 			}
 		default:
@@ -123,6 +119,23 @@ func (m *Maker) Import(ctx context.Context, from io.Reader, write bool) ([]Broug
 		out = append(out, b)
 	}
 	return out, nil
+}
+
+// instead keeps a record in the place of an earlier one, if that one is over. busy is why
+// it did not, when somebody works at the image.
+func (m *Maker) instead(r *image.Record) (done bool, busy, err error) {
+	lock, err := m.Store.Alone(r.Name) // Whoever deletes it writes in the same place.
+	if errors.Is(err, store.ErrHeld) {
+		return false, reason.New(reason.Busy, r.Name), nil
+	}
+	if err != nil {
+		return false, nil, err
+	}
+	defer lock.Release()
+	if done, err = m.over(r.Name); err != nil || !done {
+		return false, nil, err
+	}
+	return true, nil, errors.Join(m.Store.SaveImage(r), m.Store.DropDeletion(r.Name))
 }
 
 // over reports whether the record of a name is of an earlier image that was brought, too,

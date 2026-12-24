@@ -48,8 +48,8 @@ func args(text []byte) string {
 		return ""
 	}
 	line := strings.TrimSpace(string(m[1]))
-	if strings.HasPrefix(line, `"`) && strings.HasSuffix(line, `"`) { // All of it in quotes, by petitboot's file.
-		line = strings.Trim(line, `"`)
+	if len(line) > 1 && line[0] == '"' && line[len(line)-1] == '"' { // All of it in quotes, by petitboot's file.
+		line = line[1 : len(line)-1] // The last argument can end in a quote of its own.
 	}
 	if strings.Contains(line, `\`) {
 		return "" // Written for GRUB's own shell, which reads it in another way.
@@ -121,18 +121,20 @@ func (x *XCAT) Loads(tftp string, i cluster.Image, packed time.Time) error {
 		if err != nil {
 			return loadErr(err, i)
 		}
+		again := !packed.IsZero() && from.ModTime().After(packed) // Made again, and not packed yet.
+		if again && to.ModTime().Before(from.ModTime()) {
+			// genimage copies what it made, so this is the kernel from before, which was
+			// packed. An osimage that shares its folder with another is often like that.
+			continue
+		}
 		same, err := sameFile(made, copied, from, to)
 		switch {
 		case err != nil:
 			return err
-		case !packed.IsZero() && from.ModTime().After(packed):
-			// Made again, and not packed yet. All is well while nodes load what was copied
-			// before that.
-			if same || !to.ModTime().After(packed) {
-				return reason.New(reason.NewKernel, i.Name)
-			}
 		case !same:
 			return reason.New(reason.OldKernel, i.Name)
+		case again:
+			return reason.New(reason.NewKernel, i.Name)
 		}
 	}
 	return nil
@@ -189,7 +191,8 @@ type Packed struct {
 	Size int64           // Of the packed file, which every node loads.
 }
 
-// packedNames are the files packimage makes, with those of older versions.
+// packedNames are the files packimage makes, in the order that xCAT looks for them.
+// It takes the first that is there, also when one of the others is newer.
 var packedNames = []string{"rootimg.cpio.gz", "rootimg.cpio.xz", "rootimg.tar.gz", "rootimg.tar.xz", "rootimg.sfs", "rootimg.gz"}
 
 // info is where an image has its number.
@@ -228,6 +231,7 @@ func (x *XCAT) Packed(i cluster.Image) Packed {
 		names = []string{"rootimg-statelite.gz"}
 	}
 	var p Packed
+	open := false // Whether the web server can read it.
 	for _, name := range names {
 		st, err := os.Stat(filepath.Join(i.RootImgDir, name))
 		if err != nil {
@@ -236,23 +240,27 @@ func (x *XCAT) Packed(i cluster.Image) Packed {
 			}
 			return Packed{ID: fact.Unknown[string](reason.New(reason.ImageUnread, err.Error()))}
 		}
-		// packimage leaves the other forms from before in place; the newest is in use.
-		if st.ModTime().After(p.At) {
-			p.At, p.Size = st.ModTime(), st.Size()
-		}
+		p.At, p.Size, open = st.ModTime(), st.Size(), st.Mode()&0o004 != 0
+		break
 	}
-	if p.At.IsZero() {
+	switch {
+	case p.At.IsZero():
 		p.ID = fact.None[string]()
+		return p
+	case !open:
+		// Up to xCAT 2.18 packimage writes the file in its place, and lets others read it
+		// when it is whole. Nodes get it from the web server, which is one of them.
+		p.ID = fact.Unknown[string](reason.New(reason.Packing, ""))
 		return p
 	}
 	// The files of the image come from anywhere, and a link in them may point out of
 	// it, to a file of this machine. OpenInRoot does not follow such a link.
-	open := func(name string) func() (*os.File, error) {
+	inside := func(name string) func() (*os.File, error) {
 		return func() (*os.File, error) { return os.OpenInRoot(filepath.Join(i.RootImgDir, "rootimg"), name) }
 	}
 	name, written := info, fs.FileInfo.ModTime
 	if i.Statelite() {
-		list, _, err := read(open(".statelite/litefile.save"))
+		list, _, err := read(inside(".statelite/litefile.save"))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			p.ID = fact.Unknown[string](reason.New(reason.ImageUnread, err.Error()))
 			return p
@@ -261,7 +269,7 @@ func (x *XCAT) Packed(i cluster.Image) Packed {
 			name, written = ".default/"+info, changed
 		}
 	}
-	text, st, err := read(open(name))
+	text, st, err := read(inside(name))
 	if err != nil {
 		// Packed, and its folder was deleted to save room: which build it is cannot be
 		// told from outside.

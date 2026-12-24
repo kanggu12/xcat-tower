@@ -194,8 +194,9 @@ func TestArgs(t *testing.T) {
 		"default xCAT\nlabel xCAT\n\tkernel http://x/kernel\n\tappend \"a=1 b=\"c d\" quiet\"\n":         `a=1 b="c d" quiet`,
 		"DEFAULT xCAT\nLABEL xCAT\n KERNEL x/kernel\n APPEND initrd=x/initrd a=1 quiet\n":                "initrd=x/initrd a=1 quiet",
 		"menuentry \"x\" {\n    linux /x/kernel a=1 quiet BOOTIF=$net_default_mac\n    initrd /x/i\n}\n": "a=1 quiet BOOTIF=$net_default_mac",
-		"    linuxefi /x/kernel a=\\\"b\\\"\n":                                                           "",
-		"#boot\nexit\n":                                                                                  "",
+		"\tappend \"a=1 b=\"c d\"\"\n":         `a=1 b="c d"`, // The last one has a quote of its own.
+		"    linuxefi /x/kernel a=\\\"b\\\"\n": "",
+		"#boot\nexit\n":                        "",
 	} {
 		if got := args([]byte(text)); got != want {
 			t.Errorf("%q: got %q", text, got)
@@ -233,7 +234,12 @@ func TestLoads(t *testing.T) {
 		// genimage copies what it has made to where nodes load it, and packs nothing.
 		{"made again, and not packed", file{"2", 20}, file{"2", 19}, 50, "new-kernel: i"},
 		{"the same, and the copy is from before", file{"2", 20}, file{"1", 40}, 50, "same"},
-		{"the same, and the copy is older than what is packed", file{"2", 20}, file{"1", 55}, 50, "new-kernel: i"},
+		{"the same, and the copy is older than what is packed", file{"2", 20}, file{"1", 55}, 50, "same"},
+		// Two osimages in one folder, and the other one was made again: the kernel can be
+		// the very same one.
+		{"made again with nothing new in it, not copied", file{"1", 20}, file{"1", 55}, 50, "same"},
+		{"made again with nothing new in it, and copied", file{"1", 20}, file{"1", 19}, 50, "new-kernel: i"},
+		{"made again, and something else was copied since", file{"22", 20}, file{"1", 10}, 50, "old-kernel: i"},
 		{"an image that is not packed at all", file{"2", 20}, file{"2", 19}, 0, "same"},
 	} {
 		// Once for each of the two files, with the other one as it should be.
@@ -263,6 +269,20 @@ func TestLoads(t *testing.T) {
 				t.Errorf("%s, the %s: got %s, want %s", c.what, odd, got, c.want)
 			}
 		}
+	}
+	// A node that mounts its image loads another initrd, and the kernel is the same.
+	dir, tftp := t.TempDir(), t.TempDir()
+	for _, name := range []string{"kernel", "initrd-statelite.gz"} {
+		write(t, filepath.Join(dir, name), "1")
+		write(t, filepath.Join(tftp, "xcat", "osimage", "i", name), "1")
+	}
+	nfs := cluster.Image{Name: "i", Provmethod: "statelite", RootFS: "nfs", RootImgDir: dir}
+	if err := (&XCAT{}).Loads(tftp, nfs, time.Time{}); err != nil {
+		t.Errorf("mounted: %v", err)
+	}
+	nfs.RootFS = "ramdisk"
+	if err := (&XCAT{}).Loads(tftp, nfs, time.Time{}); err == nil || err.Error() != "no-kernel: i" {
+		t.Errorf("a statelite image in memory: %v", err)
 	}
 	// A folder that this user may not read, as far as root knows such folders.
 	if err := (&XCAT{}).Loads("/dev/null", cluster.Image{Name: "i", RootImgDir: "/dev/null"}, now); err == nil || strings.Contains(err.Error(), "-kernel") {
@@ -297,6 +317,22 @@ func TestPacked(t *testing.T) {
 	touch(t, time.Now().Add(-time.Minute), info1)
 	if p := (&XCAT{}).Packed(image); !fact.Is(p.ID, "u-1") || p.Size != 6 || p.At.IsZero() {
 		t.Errorf("got %+v", p)
+	}
+	// xCAT up to 2.18 writes the file in its place, and opens it to others at the end.
+	if err := os.Chmod(filepath.Join(dir, "rootimg.cpio.gz"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if p := (&XCAT{}).Packed(image); p.ID.Known() || p.ID.Why().Error() != "packing" || p.At.IsZero() {
+		t.Errorf("while it is written: %+v", p)
+	}
+	if err := os.Chmod(filepath.Join(dir, "rootimg.cpio.gz"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// xCAT looks for one form after the other, and does not care which is newer.
+	write(t, filepath.Join(dir, "rootimg.tar.gz"), "another form")
+	touch(t, time.Now().Add(time.Hour), dir, "rootimg.tar.gz")
+	if p := (&XCAT{}).Packed(image); !fact.Is(p.ID, "u-1") || p.Size != 6 || p.At.After(time.Now()) {
+		t.Errorf("with another form beside it: %+v", p)
 	}
 	// packimage is at work: the number is new, and what nodes load is not.
 	touch(t, time.Now().Add(time.Minute), info1)

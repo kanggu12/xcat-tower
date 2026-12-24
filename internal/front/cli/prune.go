@@ -41,7 +41,7 @@ func (a *app) pruner(s *site.Site, records *store.Store, id string, out io.Write
 
 func (a *app) prune() *cobra.Command {
 	var without string
-	var stale, yes, all, detach, dry bool
+	var stale, back, yes, all, detach, dry bool
 	c := &cobra.Command{
 		Use:   "prune [OSIMAGE...]",
 		Short: "Delete images that nobody needs",
@@ -65,7 +65,7 @@ runs. --without leaves out nodes that do not answer.`,
 			} else if at && !dry {
 				return reason.New(reason.Pruning, "")
 			}
-			o := prune.Order{Stale: stale}
+			o := prune.Order{Stale: stale, NoWay: back}
 			if without != "" {
 				silent, err := q.s.Range(c.Context(), without)
 				if err != nil {
@@ -121,6 +121,7 @@ runs. --without leaves out nodes that do not answer.`,
 	}
 	c.Flags().StringVar(&without, "without", "", "nodes that may stay silent, as a noderange")
 	c.Flags().BoolVar(&stale, "ignore-stale-boot-files", false, "boot files of nodes that xCAT does not have any more keep nothing")
+	c.Flags().BoolVar(&back, "no-way-back", false, "nodes need not be able to go back to what they ran before")
 	c.Flags().BoolVar(&yes, "yes", false, "do not ask")
 	c.Flags().BoolVar(&all, "all", false, "show each image that stays, and why")
 	c.Flags().BoolVar(&detach, "detach", false, "return as soon as it has begun")

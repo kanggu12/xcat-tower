@@ -72,7 +72,10 @@ type Order struct {
 	Images  []*Item         `json:"images"`
 	Without map[string]bool `json:"without,omitempty"` // Nodes that somebody vouches for.
 	Stale   bool            `json:"stale,omitempty"`   // Boot files of nodes that are gone do not count.
+	NoWay   bool            `json:"no_way,omitempty"`  // Nor does what nodes could go back to.
 }
+
+func (o Order) ignore() spare.Ignore { return spare.Ignore{Stale: o.Stale, Ways: o.NoWay} }
 
 // Item is an image that is deleted, or the reason why it is not.
 type Item struct {
@@ -129,7 +132,7 @@ func (p *Pruner) Plan(ctx context.Context, names []string, o Order) (*Plan, erro
 	}
 	all := &Plan{Served: slices.ContainsFunc(w.nodes, func(n cluster.Node) bool { return n.ServiceNode != "" })}
 	for _, name := range of {
-		i, err := w.judge(name, chosen, o.Stale)
+		i, err := w.judge(name, chosen, o.ignore())
 		if err != nil {
 			return nil, err
 		}
@@ -203,7 +206,27 @@ func (p *Pruner) read(ctx context.Context) (*world, error) {
 		// shows by itself.
 		over := !t.Running && (t.Kind == task.Build || t.Kind == task.Commit || t.Kind == task.Prune)
 		if t.Alive() && !over && t.ID != p.Task {
-			w.uses.Tasks = append(w.uses.Tasks, spare.Task{ID: t.ID, Images: append(slices.Clone(t.Images), t.From)})
+			images := append(slices.Clone(t.Images), t.From)
+			nodes, err := p.Store.Nodes(t.ID)
+			if err != nil {
+				return nil, err
+			}
+			if nodes != nil {
+				for i := range nodes.Nodes { // It may still give a node back what it had.
+					images = append(images, nodes.Nodes[i].To, nodes.Nodes[i].Had, nodes.Nodes[i].Ran)
+				}
+			}
+			slices.Sort(images)
+			w.uses.Tasks = append(w.uses.Tasks, spare.Task{ID: t.ID, Images: slices.Compact(images)})
+		}
+	}
+	past, err := p.Store.Past()
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range w.nodes {
+		if b := past[n.Name]; b.Task != "" {
+			w.uses.Ways = append(w.uses.Ways, spare.Way{Node: n.Name, Task: b.Task, Image: cmp.Or(b.Ran, b.Had)})
 		}
 	}
 	if w.made, err = p.Store.Images(); err != nil {
@@ -297,7 +320,7 @@ func (w *world) here(name string) bool {
 
 // judge finds out whether an image can go, but for who works in its folder. An error
 // means that something is not known.
-func (w *world) judge(name string, chosen map[string]bool, stale bool) (*Item, error) {
+func (w *world) judge(name string, chosen map[string]bool, not spare.Ignore) (*Item, error) {
 	d := w.deletions[name]
 	i, defined := w.images[name]
 	it := &Item{Deletion: image.Deletion{Name: name, Folder: i.RootImgDir}, Named: chosen[name]}
@@ -379,7 +402,7 @@ func (w *world) judge(name string, chosen map[string]bool, stale bool) (*Item, e
 		}
 	}
 
-	use, err := w.uses.Of(spare.Image{Image: i, Folder: it.Folder, ID: it.ID}, stale, w.places.In)
+	use, err := w.uses.Of(spare.Image{Image: i, Folder: it.Folder, ID: it.ID}, not, w.places.In)
 	if err != nil {
 		return nil, err
 	}

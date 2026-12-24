@@ -141,6 +141,7 @@ const (
 	Rejected        = "rejected"         // About: what a build.done hook said about an image.
 	Unfinished      = "unfinished"       // About: an image that is not whole, or that nobody has checked.
 	NotFirst        = "not-first"        // About: a node that is to go first, and cannot take part.
+	WayBack         = "way-back"         // About: the tasks before which nodes ran an image.
 	Other           = "error"            // About: the words of whatever failed.
 )
 

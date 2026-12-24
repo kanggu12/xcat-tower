@@ -96,7 +96,7 @@ func TestWhatHasAnImageInUse(t *testing.T) {
 		{"a task works with it", Uses{Tasks: []Task{{ID: "t4", Images: []string{"x", name}}}}, "in-task t4"},
 		{"a task works with another one", Uses{Tasks: []Task{{ID: "t4", Images: []string{"x"}}}}, ""},
 	} {
-		use, err := c.u.Of(one, false, names)
+		use, err := c.u.Of(one, Ignore{}, names)
 		if err != nil || code(use) != c.want && code(use) != c.want+" " {
 			t.Errorf("%s: got %q, %v", c.what, code(use), err)
 		}
@@ -105,16 +105,16 @@ func TestWhatHasAnImageInUse(t *testing.T) {
 	blank := one
 	blank.ID = ""
 	u := Uses{Nodes: []Node{{Name: "cn1", Running: ran(state.Running{Image: "other"})}}}
-	if use, err := u.Of(blank, false, names); use != nil || err != nil {
+	if use, err := u.Of(blank, Ignore{}, names); use != nil || err != nil {
 		t.Errorf("got %v, %v", use, err)
 	}
 	// Only the files that are named after nodes that are gone can be left out.
 	u = Uses{Boots: []Boot{{Path: "a", Stale: true, Text: name}}}
-	if use, err := u.Of(one, true, names); use != nil || err != nil {
+	if use, err := u.Of(one, Ignore{Stale: true}, names); use != nil || err != nil {
 		t.Errorf("got %v, %v", use, err)
 	}
 	u.Boots[0].Stale = false
-	if use, err := u.Of(one, true, names); use == nil || err != nil {
+	if use, err := u.Of(one, Ignore{Stale: true}, names); use == nil || err != nil {
 		t.Errorf("got %v, %v", use, err)
 	}
 }
@@ -125,7 +125,7 @@ func TestAFolderThatCannotBeReadIsNoAnswer(t *testing.T) {
 		"a boot file": {Boots: []Boot{{Text: "imgurl=http://x/stale/a/rootimg.cpio.gz"}}},
 		"a node":      {Nodes: []Node{{Running: ran(state.Running{Args: "imgurl=http://x/stale/a/rootimg.cpio.gz"})}}},
 	} {
-		if use, err := u.Of(one, false, names); err == nil {
+		if use, err := u.Of(one, Ignore{}, names); err == nil {
 			t.Errorf("%s: got %v", what, use)
 		}
 	}
@@ -163,7 +163,7 @@ func TestWhatIsNotKnown(t *testing.T) {
 	if u.Unknown(map[string]bool{"cn9": true}) != nil {
 		t.Error("it was not known")
 	}
-	if use, _ := u.Of(one, false, names); code(use) != "runs-on cn9" {
+	if use, _ := u.Of(one, Ignore{}, names); code(use) != "runs-on cn9" {
 		t.Errorf("got %v", use)
 	}
 }
@@ -213,5 +213,17 @@ func TestAbove(t *testing.T) {
 		if Above(folder, stay) != want {
 			t.Errorf("%s: not %v", folder, want)
 		}
+	}
+}
+
+func TestTheWayBack(t *testing.T) {
+	i := Image{Image: cluster.Image{Name: "a.1"}, Folder: "/install/a.1"}
+	names := func(path, folder string) (bool, error) { return path == folder, nil }
+	u := Uses{Ways: []Way{{"n1", "t7", "a.1"}, {"n2", "t7", "a.1"}, {"n3", "t9", "a.1"}, {"n4", "t9", "a.2"}}}
+	if use, err := u.Of(i, Ignore{}, names); err != nil || use == nil || use.Error() != "way-back: t7,t9" {
+		t.Errorf("got %v, %v", use, err)
+	}
+	if use, err := u.Of(i, Ignore{Ways: true}, names); err != nil || use != nil {
+		t.Errorf("got %v, %v", use, err)
 	}
 }

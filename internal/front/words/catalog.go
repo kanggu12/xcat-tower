@@ -141,6 +141,7 @@ var texts = map[string]string{
 	"why.no-steps":           "no [profile] has steps for it",
 	"why.no-start":           "xCAT cannot start a node with mgt=%s",
 	"why.by-hand":            "it is one that somebody switches on by hand",
+	"why.way-back":           "nodes ran it before %s, and rollback takes them back to it. --no-way-back lets it go",
 	"why.not-first":          "%s is to go first, and is not one of the nodes that take part",
 	"why.count":              "there are %s",
 	"why.not-ended":          "%s has not ended. Resume or abort it first",

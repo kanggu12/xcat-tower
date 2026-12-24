@@ -74,7 +74,7 @@ func (p *Pruner) delete(ctx context.Context, o Order, shown *Item, say func(stri
 	if err := w.uses.Unknown(o.Without); err != nil {
 		return err
 	}
-	now, err := w.still(ctx, shown, chosen, o.Stale)
+	now, err := w.still(ctx, shown, chosen, o.ignore())
 	if err != nil {
 		return err
 	}
@@ -104,7 +104,7 @@ func (p *Pruner) delete(ctx context.Context, o Order, shown *Item, say func(stri
 		return untouched(err)
 	}
 	again.uses.Nodes = w.uses.Nodes
-	last, err := again.still(ctx, shown, chosen, o.Stale)
+	last, err := again.still(ctx, shown, chosen, o.ignore())
 	if err != nil {
 		return untouched(err)
 	}
@@ -212,8 +212,8 @@ func (p *Pruner) finish(ctx context.Context, w *world, last *Item, before, d *im
 
 // still judges an image again. It returns a kept when it cannot go any more, or is not
 // what somebody was shown.
-func (w *world) still(ctx context.Context, shown *Item, chosen map[string]bool, stale bool) (*Item, error) {
-	now, err := w.judge(shown.Name, chosen, stale)
+func (w *world) still(ctx context.Context, shown *Item, chosen map[string]bool, not spare.Ignore) (*Item, error) {
+	now, err := w.judge(shown.Name, chosen, not)
 	if err == nil {
 		err = w.busy(ctx, now)
 	}
@@ -356,7 +356,7 @@ func (p *Pruner) late(ctx context.Context, w *world, last *Item) error {
 	}
 	i := w.images[last.Name]
 	i.Name = last.Name // It can have been left without a definition.
-	use, err := (&spare.Uses{Given: given}).Of(spare.Image{Image: i, Folder: last.Folder}, true, w.places.In)
+	use, err := (&spare.Uses{Given: given}).Of(spare.Image{Image: i, Folder: last.Folder}, spare.Ignore{Stale: true}, w.places.In)
 	if err != nil {
 		return work.Pass(reason.New(reason.GoneUnseen, err.Error()))
 	}

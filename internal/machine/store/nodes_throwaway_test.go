@@ -267,3 +267,37 @@ func TestCallsOfTheProcessBefore(t *testing.T) {
 	}
 	_ = calls.Close()
 }
+
+// What a node had before is what the last task has found that has given it something else.
+func TestWhatNodesHadBefore(t *testing.T) {
+	s := open(t)
+	do := func(p *rollout.Plan, events ...task.Event) {
+		id, lock := ask(t, s, p)
+		lock.Release()
+		r, err := s.Take(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		add(t, r, events...)
+	}
+	over := task.Event{What: task.Ended, Result: task.OK}
+	p := nodes(true, "n1", "n2", "n3")
+	p.Nodes[0].Ran, p.Nodes[0].RanID = "a.9", "id-9"
+	do(p, goes(rollout.Ready, "n1", "n2"), goes(rollout.Skipped, "n3"), over)
+	p = nodes(true, "n1", "n2")
+	p.Nodes[1].Had, p.Nodes[1].Ran = "a.1", "a.1"
+	do(p, goes(rollout.Skipped, "n1"), goes(rollout.Failed, "n2"), over)
+	do(nodes(false, "n1"), goes(rollout.Ready, "n1"), over)    // It has only restarted it.
+	do(nodes(true, "n2"), goes(rollout.Assigning, "n2"), over) // It was cut off.
+	do(nodes(true, "n1", "n2"), goes(rollout.Assigning, "n1")) // And this one goes on.
+	got, err := s.Past()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n, want := range map[string]Past{"n1": {true, "t1", "a.0", "a.9", "id-9"}, "n2": {true, "t2", "a.1", "a.1", ""}, "n3": {}} {
+		if got[n] != want {
+			t.Errorf("%s: got %+v, want %+v", n, got[n], want)
+		}
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/rollout"
 	"github.com/kanggu12/xcat-tower/internal/core/spare"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
@@ -24,6 +25,28 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/machine/disk"
 	"github.com/kanggu12/xcat-tower/internal/machine/store"
 )
+
+// rolled writes down a rollout to the first node, and how that has ended for it.
+func rolled(f *fake, p *Pruner, n rollout.Node, end rollout.State) {
+	n.Name = f.nodes[0].Name
+	k, lock, err := p.Store.Begin(task.Plan{Kind: task.Deploy, Images: []string{n.To}}, nil, &rollout.Plan{Assign: true, Nodes: []rollout.Node{n}})
+	if err != nil {
+		panic(err)
+	}
+	lock.Release()
+	if end == "" {
+		return
+	}
+	r, err := p.Store.Take(k.ID)
+	if err != nil {
+		panic(err)
+	}
+	defer r.Close()
+	err = errors.Join(r.Add(task.Event{What: task.Goes, To: string(end), Nodes: []string{n.Name}}), r.Add(task.Event{What: task.Ended, Result: task.OK}))
+	if err != nil {
+		panic(err)
+	}
+}
 
 func know(t *testing.T, folder string) image.Ident {
 	t.Helper()
@@ -125,6 +148,12 @@ var changes = map[string]struct {
 			panic(err)
 		}
 	}, reason.InTask},
+	"a rollout that has not ended can still give it back": {func(f *fake, p *Pruner) { rolled(f, p, rollout.Node{To: "x", Had: "r.1"}, "") }, reason.InTask},
+	"nodes were assigned it before the last rollout":      {func(f *fake, p *Pruner) { rolled(f, p, rollout.Node{To: "x", Had: "r.1"}, rollout.Failed) }, reason.WayBack},
+	"nodes ran it before the last rollout": {func(f *fake, p *Pruner) {
+		rolled(f, p, rollout.Node{To: "x", Had: "y", Ran: "r.1"}, rollout.Ready)
+		rolled(f, p, rollout.Node{To: "z", Had: "x", Ran: "x"}, rollout.Skipped) // This one has not done anything.
+	}, reason.WayBack},
 	"somebody works in its folder": {func(f *fake, _ *Pruner) { f.users = []string{"vim (7)"} }, reason.StillUsed},
 	"its osarch is s390x":          {func(f *fake, _ *Pruner) { f.images["r.1"]["osarch"] = "s390x" }, reason.OtherArch},
 	"it has no osarch":             {func(f *fake, _ *Pruner) { f.images["r.1"]["osarch"] = "" }, reason.OtherArch},
@@ -224,6 +253,24 @@ func TestWhatKeepsAnImage(t *testing.T) {
 				t.Error("nothing was read again")
 			}
 		})
+	}
+}
+
+// What nodes could go back to is let go when somebody says so, and when a later rollout
+// has taken its place.
+func TestTheWayBackIsGivenUp(t *testing.T) {
+	f, p := site(t)
+	rolled(f, p, rollout.Node{To: "x", Had: "r.1", Ran: "r.1"}, rollout.Ready)
+	if o, stay := p.plan(t, Order{NoWay: true}, "r.1"); o.names() != "r.1" {
+		t.Errorf("%s would go, and %v stay", o.names(), stay)
+	}
+	rolled(f, p, rollout.Node{To: "z", Had: "x", Ran: "x"}, rollout.Ready)
+	o, stay := p.plan(t, Order{}, "r.1")
+	if o.names() != "r.1" {
+		t.Fatalf("%s would go, and %v stay", o.names(), stay)
+	}
+	if k := p.run(t, t.Context(), o); k.Result != task.OK {
+		t.Errorf("got %+v", k)
 	}
 }
 

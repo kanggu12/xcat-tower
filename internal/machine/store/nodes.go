@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -86,6 +87,48 @@ func (s *Store) Holds(but string) (map[string]Hold, error) {
 			if other, ok := all[name]; !ok || !other.Task.Running {
 				all[name] = Hold{t, state}
 			}
+		}
+	}
+	return all, nil
+}
+
+// Past is what the tasks from before say about a node.
+type Past struct {
+	Seen bool // One of them has seen it run an image.
+	// Of the last one that has given it another image, and has ended. Had is what it was
+	// assigned until then, and Ran what it ran.
+	Task, Had, Ran, RanID string
+}
+
+// Past returns that for every node that a task has ever done something to.
+func (s *Store) Past() (map[string]Past, error) {
+	ids, err := s.ids()
+	if err != nil {
+		return nil, err
+	}
+	all := map[string]Past{}
+	for _, id := range slices.Backward(ids) {
+		p, err := s.Nodes(id)
+		if err != nil {
+			return nil, err
+		}
+		if p == nil {
+			continue
+		}
+		events, err := s.Events(id)
+		if err != nil {
+			return nil, err
+		}
+		r := rollout.Fold(p, events)
+		for i := range p.Nodes {
+			n := &p.Nodes[i]
+			b := all[n.Name]
+			b.Seen = b.Seen || n.Ran != "" && !n.Disk
+			at := r.Nodes[n.Name].State
+			if b.Task == "" && p.Assign && r.Result != "" && at.Final() && at != rollout.Skipped {
+				b.Task, b.Had, b.Ran, b.RanID = id, n.Had, n.Ran, n.RanID
+			}
+			all[n.Name] = b
 		}
 	}
 	return all, nil

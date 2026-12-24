@@ -30,6 +30,13 @@ type Uses struct {
 	Boots []Boot
 	Nodes []Node
 	Tasks []Task
+	Ways  []Way
+}
+
+// Ignore is what somebody has said that it keeps nothing.
+type Ignore struct {
+	Stale bool // Boot files of nodes that are gone.
+	Ways  bool // What nodes could go back to.
 }
 
 // Given is something that names an image for nodes: a node with all that its groups
@@ -64,6 +71,13 @@ type Node struct {
 type Task struct {
 	ID     string
 	Images []string // Those that it makes, changes or copies.
+}
+
+// Way is the way back of a node: what it ran before it was last given another image.
+type Way struct {
+	Node  string
+	Task  string // The one that gave it the other image.
+	Image string
 }
 
 // In reports whether a path is a folder or something in it, whatever links lead there.
@@ -104,14 +118,14 @@ func (n Node) settled() bool {
 }
 
 // Of returns what has an image in use, the first that is found, or nil. An error means
-// that it cannot be told. stale has the boot files of nodes that are gone left out.
-func (u *Uses) Of(i Image, stale bool, in In) (use, err error) {
+// that it cannot be told.
+func (u *Uses) Of(i Image, not Ignore, in In) (use, err error) {
 	to, err := u.given(i, in)
 	if err != nil || len(to) > 0 {
 		return used(reason.GivenTo, to), err
 	}
 	for _, b := range u.Boots {
-		if b.Stale && stale {
+		if b.Stale && not.Stale {
 			continue
 		}
 		if yes, err := b.starts(i, in); err != nil || yes {
@@ -136,7 +150,16 @@ func (u *Uses) Of(i Image, stale bool, in In) (use, err error) {
 			return used(reason.InTask, []string{t.ID}), nil
 		}
 	}
-	return nil, nil
+	if not.Ways {
+		return nil, nil
+	}
+	var tasks []string
+	for _, w := range u.Ways {
+		if w.Image == i.Name && !slices.Contains(tasks, w.Task) {
+			tasks = append(tasks, w.Task)
+		}
+	}
+	return used(reason.WayBack, tasks), nil
 }
 
 func used(code string, by []string) error {

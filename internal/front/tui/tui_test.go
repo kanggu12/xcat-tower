@@ -118,7 +118,7 @@ func press(m model, keys ...string) model {
 	return m
 }
 
-// far has the boot files of its nodes on service nodes.
+// far has the boot files of its nodes on machines that xCAT does not have as nodes.
 type far struct{ *demo.Cluster }
 
 func (f far) Site(ctx context.Context) (map[string]string, error) {
@@ -132,7 +132,7 @@ func (f far) Nodes(ctx context.Context) ([]cluster.Node, error) {
 	all, err := f.Cluster.Nodes(ctx)
 	all = slices.Clone(all)
 	for i := range all {
-		all[i].ServiceNode = "sn" + strconv.Itoa(1+i%2)
+		all[i].ServiceNode = "tftp" + strconv.Itoa(1+i%2)
 	}
 	return all, err
 }

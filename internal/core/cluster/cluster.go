@@ -19,12 +19,19 @@ type Node struct {
 	// when a node goes down by itself.
 	Status   string
 	StatusAt time.Time
-	// The service node it boots from, or "" for the management node.
+	// The service nodes that it is started and reached by, with commas between them, or ""
+	// for the management node.
 	ServiceNode string
 	TFTPServer  string // The machine that it loads its files from, when somebody has set one.
 	NodeType    string // "mn", "service", ... among others, or "".
 	HWType      string // "blade", "lpar", "cec", ... or "".
 	TFTPDir     string // Where its boot files are, when that is not the site's folder.
+}
+
+// Servers are the service nodes that a node is started and reached by. Any of them can do
+// it where there is more than one.
+func (n Node) Servers() []string {
+	return strings.FieldsFunc(n.ServiceNode, func(r rune) bool { return r == ',' || r == ' ' })
 }
 
 // Device reports whether it is a switch, a power strip or a management controller:

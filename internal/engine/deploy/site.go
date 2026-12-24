@@ -202,7 +202,7 @@ func (s *Site) Places(ctx context.Context, nodes []*rollout.Node) (*Places, erro
 		if _, ok := known[k]; !ok {
 			known[k] = fact.Some(false)
 			if i, ok := images[image]; ok && (i.Diskless() || i.Statelite()) {
-				known[k] = loaded(s.On.Loads(tftp, i, s.On.Packed(i).At))
+				known[k] = xcat.Loaded(s.On.Loads(tftp, i, s.On.Packed(i).At))
 			}
 		}
 		return known[k]
@@ -251,18 +251,6 @@ func (s *Site) Places(ctx context.Context, nodes []*rollout.Node) (*Places, erro
 		})
 	}
 	return p, nil
-}
-
-// loaded reads what a comparison of the kernels says.
-func loaded(err error) fact.Of[bool] {
-	var r *reason.Reason
-	switch {
-	case err == nil:
-		return fact.Some(true)
-	case errors.As(err, &r) && (r.Code == reason.OldKernel || r.Code == reason.NewKernel || r.Code == reason.NoKernel):
-		return fact.Some(false)
-	}
-	return fact.Unknown[bool](err)
 }
 
 // Power asks the BMCs.

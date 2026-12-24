@@ -34,6 +34,7 @@ type odd struct {
 	loads  error
 	real   map[string]string // Where the links of these folders lead.
 	here   string
+	served func(xcat.Errand) xcat.Served
 	asked  *[]string // The nodes that were asked.
 	power  *[]string // The nodes whose BMC was asked.
 	tftp   *[]string // Where boot files were looked for.
@@ -93,6 +94,13 @@ func (o odd) Folder(dir string) string {
 		return to
 	}
 	return dir
+}
+
+func (o odd) Served(ctx context.Context, e xcat.Errand) xcat.Served {
+	if o.served != nil {
+		return o.served(e)
+	}
+	return o.Cluster.Served(ctx, e)
 }
 
 func (o odd) Here(_ context.Context, host string) bool { return host == o.here }
@@ -359,15 +367,90 @@ func TestWhereBootFilesAre(t *testing.T) {
 // The file of a node on another server is not on this machine. One that is here under
 // its name is an old one, and says nothing.
 func TestTheBootFileOfAServiceNodeIsNotReadHere(t *testing.T) {
-	var asked []string
-	src := odd{Cluster: demo.New(time.Now(), 40), tftp: &asked, site: map[string]string{"sharedtftp": "0"},
-		node: func(n *cluster.Node) { n.ServiceNode = "sn1" }}
-	v, err := look.Look(t.Context(), src, look.Options{Range: "c001"})
-	if err != nil {
-		t.Fatal(err)
+	served := func(loads error) func(xcat.Errand) xcat.Served {
+		return func(e xcat.Errand) xcat.Served {
+			all := xcat.Served{Boots: map[string]xcat.Boot{}, Loads: map[xcat.LoadedBy]error{}}
+			for _, nodes := range e.TFTP {
+				for _, n := range nodes {
+					all.Boots[n.Name] = xcat.Boot{Image: fact.Some(n.Assigned), Args: "quiet"}
+				}
+			}
+			for _, i := range e.Images {
+				all.Loads[xcat.LoadedBy{TFTP: i.TFTP, Image: i.Name}] = loads
+			}
+			return all
+		}
 	}
-	if why := v.BootErr(); len(asked) > 0 || why == nil || why.Error() != "on-service-node: sn1" || len(v.Unread()) != 1 {
-		t.Errorf("looked in %v, %v", asked, why)
+	gone := reason.New(reason.SSH, "No route to host")
+	for _, c := range []struct {
+		what, server, shared string
+		served               func(xcat.Errand) xcat.Served
+		boot                 string
+		state                state.State
+		blind                bool
+		here                 int // How many boot files were read here.
+	}{
+		{"it has the right files", "sn1", "0", served(nil), "", state.Same, false, 0},
+		{"it has them on a folder that all share", "sn1", "1", served(nil), "", state.Same, false, 1},
+		{"it lacks the image", "sn1", "0", served(reason.New(reason.ServerLacks, "sn1")), "", state.Misplaced, false, 0},
+		{"it lacks the image, with a shared folder for the boot files", "sn1", "1", served(reason.New(reason.ServerLacks, "sn1")), "", state.Misplaced, false, 1},
+		{"it is gone", "sn1", "0", func(xcat.Errand) xcat.Served { return xcat.Served{Why: gone} }, "server-silent: sn1", state.NoAnswer, true, 0},
+		{"it is gone, and all share a folder", "sn1", "1", func(xcat.Errand) xcat.Served { return xcat.Served{Why: gone} }, "server-silent: sn1", state.NoAnswer, true, 1},
+		{"xCAT has no such node", "10.1.1.1", "0", nil, "on-service-node: 10.1.1.1", state.Same, false, 0},
+	} {
+		var asked []string
+		src := odd{Cluster: demo.New(time.Now(), 40), tftp: &asked, site: map[string]string{"sharedtftp": c.shared},
+			node: func(n *cluster.Node) { n.ServiceNode = c.server }, served: c.served}
+		v, err := look.Look(t.Context(), src, look.Options{Range: "c001"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		boot := ""
+		if why := v.BootErr(); why != nil {
+			boot = why.Error()
+		}
+		if n := v.Nodes[0]; boot != c.boot || n.State != c.state || n.Blind != c.blind || len(asked) != c.here || !slices.Equal(n.Servers, []string{c.server}) {
+			t.Errorf("%s: %s (%v), blind %v, %q, looked in %v", c.what, n.State, n.Why, n.Blind, boot, asked)
+		}
+	}
+}
+
+// xCAT waits long for a service node that is gone, each time that something is asked by way of
+// it. So that is not done, and the other nodes are asked as ever.
+func TestNobodyIsAskedByWayOfAServiceNodeThatIsGone(t *testing.T) {
+	for _, c := range []struct {
+		what         string
+		why          error
+		asked, power []string
+	}{
+		{"it is gone", reason.New(reason.SSH, "Connection timed out"), []string{"c002"}, []string{"sn2"}},
+		{"it does not let us in", reason.New(reason.HostKey, ""), []string{"c001", "c002", "sn2"}, nil},
+		{"sshd does not run", reason.New(reason.SSH, "Connection refused"), []string{"c001", "c002", "sn2"}, nil},
+	} {
+		var asked, power []string
+		src := odd{Cluster: demo.New(time.Now(), 40), asked: &asked, power: &power, node: func(n *cluster.Node) {
+			switch n.Name {
+			case "c001":
+				n.ServiceNode, n.Assigned = "sn2", "" // It has nothing to load, and is behind it all the same.
+			case "c002":
+				n.ServiceNode = "sn2,sn1" // The other one is there.
+			}
+		}, served: func(e xcat.Errand) xcat.Served {
+			if e.Server == "sn2" {
+				return xcat.Served{Why: c.why}
+			}
+			return demo.New(time.Now(), 40).Served(t.Context(), e)
+		}}
+		v, err := look.Look(t.Context(), src, look.Options{Range: "c001,c002,sn2"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Sort(asked); !slices.Equal(asked, c.asked) || !slices.Equal(power, c.power) {
+			t.Errorf("%s: asked %v, and the BMCs of %v", c.what, asked, power)
+		}
+		if len(v.Servers) != 2 || v.Servers["sn1"] != nil || v.Servers["sn2"] == nil {
+			t.Errorf("%s: %v", c.what, v.Servers)
+		}
 	}
 }
 

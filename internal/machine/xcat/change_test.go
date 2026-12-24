@@ -105,6 +105,32 @@ func TestAssign(t *testing.T) {
 	}
 }
 
+// What xCAT 2.20.1 says when the files of a node are on service nodes: each of them works at
+// every node, and one that cannot has the whole command fail.
+func TestAssignWithServiceNodes(t *testing.T) {
+	lacks := "cn1: [sn2]: Error: Did you run \"genimage\" before running \"packimage\"? kernel cannot be found at /install/i/kernel on sn2\n" +
+		"cn3: [sn2]: Error: Did you run \"genimage\" before running \"packimage\"? kernel cannot be found at /install/i/kernel on sn2\n" +
+		"Error: [sn2]: Failed to generate xnba configurations for some node(s) on sn2. Check xCAT log file for more details.\n"
+	gone := "Error: [mn01]: Unable to dispatch hierarchical sub-command to sn2:3001.  Error: Connection failure: IO::Socket::INET: connect: timeout at /opt/xcat/lib/perl/xCAT/Client.pm line 248.\n. \n"
+	said := "cn1: netboot rocky9.9-x86_64-compute\ncn3: netboot rocky9.9-x86_64-compute\ncn1: netboot rocky9.9-x86_64-compute\ncn3: netboot rocky9.9-x86_64-compute\n"
+	d := &daemon{says: map[string]answer1{"nodeset cn1,cn3 osimage=i": {said, lacks, 1}, "nodeset cn1,cn3 osimage=j": {said, gone, 1}, "rpower cn1,cn3 on": {"cn1: on\n", gone, 1}}}
+	x := &XCAT{Root: "/opt/xcat", Run: d, Of: func(n string) []string { return map[string][]string{"cn1": {"sn1"}, "cn3": {"sn2"}}[n] }}
+	if got := x.Assign(t.Context(), []string{"cn1", "cn3"}, "i", true); why(got) != `cn3: refused: Did you run "genimage" before running "packimage"? kernel cannot be found at /install/i/kernel on sn2` {
+		t.Errorf("one lacks the image: %s", why(got))
+	}
+	// This machine has said that it has done it, which says nothing about the one that is gone.
+	if got := x.Assign(t.Context(), []string{"cn1", "cn3"}, "j", true); why(got) != "" {
+		t.Errorf("one is gone: %s", why(got))
+	}
+	if got := x.Turn(t.Context(), []string{"cn1", "cn3"}, true); why(got) != "cn3: server-silent: sn2" {
+		t.Errorf("one is gone, and it is asked for the power: %s", why(got))
+	}
+	x.Of = nil // Not known: then it is said of both.
+	if got := x.Assign(t.Context(), []string{"cn1", "cn3"}, "i", true); len(got) != 2 {
+		t.Errorf("got %s", why(got))
+	}
+}
+
 func TestStart(t *testing.T) {
 	d := &daemon{says: map[string]answer1{
 		"rsetboot cn1,cn3,cn4,o1 net":  {"cn1: Network\no1: Network\ncn4: BIOS default\n", "cn3: [mn01]: Error: timeout\n", 1},

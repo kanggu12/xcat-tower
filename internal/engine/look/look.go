@@ -35,6 +35,7 @@ type Source interface {
 	Packed(i cluster.Image) xcat.Packed
 	Loads(tftp string, i cluster.Image, packed time.Time) error // As xcat.Loads.
 	Folder(dir string) string                                   // With every link followed, or "" when it leads nowhere.
+	Served(ctx context.Context, e xcat.Errand) xcat.Served      // What a service node has for its nodes.
 	Here(ctx context.Context, host string) bool                 // The name or address is this machine's.
 }
 
@@ -55,6 +56,7 @@ type Node struct {
 	Power   fact.Of[bool]
 	Boot    xcat.Boot
 	Loads   error               // As xcat.Loads, for the image that its boot file names. nil too where that was not asked.
+	Servers []string            // The service nodes that it is started and reached by. None: this machine.
 	Queue   fact.Of[queue.Node] // None: the scheduler does not have it.
 	Runs    string              // The osimage that it runs, or "" where there is none, or it is not known.
 	Placed  time.Time           // When it was given what it is assigned, or zero.
@@ -80,7 +82,7 @@ func (v *View) Changed(n Node) (missing, extra []string) {
 func (v *View) Unread() []Node {
 	var all []Node
 	for _, n := range v.Nodes {
-		if n.Assigned != "" && !n.Boot.Image.Known() {
+		if n.Assigned != "" && !n.Boot.Image.Known() && !errors.Is(n.Boot.Image.Why(), fact.ErrNotAsked) {
 			all = append(all, n)
 		}
 	}
@@ -106,7 +108,7 @@ func (n Node) BootErr() error {
 	if why := n.Boot.Image.Why(); why != nil {
 		return why
 	}
-	return loaded(n.Loads).Why()
+	return xcat.Loaded(n.Loads).Why()
 }
 
 // Image is an osimage and what is packed under its name.
@@ -121,6 +123,7 @@ type View struct {
 	Version   string
 	Nodes     []Node           // In the order of xCAT.
 	Images    map[string]Image // By name.
+	Servers   map[string]error // Every service node that nodes of the view have, and why it says nothing.
 	Scheduler string           // Its kind, or "" where there is none.
 	QueueErr  error            // Why nothing is known from the scheduler.
 }
@@ -146,13 +149,6 @@ func Look(ctx context.Context, src Source, o Options) (*View, error) {
 	if err := r.database(ctx, o); err != nil {
 		return nil, err
 	}
-	names := make([]string, 0, len(r.nodes))
-	for _, n := range r.nodes {
-		if !n.Device() || o.Power { // A switch would only use up the time that ssh waits.
-			names = append(names, n.Name)
-		}
-	}
-
 	// The scheduler answers while the nodes are asked. One that is gone takes long
 	// to be given up, and must not hold back what the nodes say.
 	type answer struct {
@@ -165,15 +161,34 @@ func Look(ctx context.Context, src Source, o Options) (*View, error) {
 		queued <- answer{q, err}
 	}()
 
-	var heard func(map[string]fact.Of[state.Running])
 	if o.Heard != nil {
 		o.Heard(r.view())
+	}
+	// Service nodes come before the nodes that are reached by them. xCAT waits half a minute
+	// for one that is gone, each time, and what it answers then is known already.
+	r.boot(r.serve(ctx))
+	names, cut := make([]string, 0, len(r.nodes)), map[string]fact.Of[state.Running]{}
+	for i, n := range r.nodes {
+		switch why := r.cut(i); {
+		case why != nil:
+			cut[n.Name] = fact.Unknown[state.Running](why)
+		case xcat.Gone(r.servers[n.Name]): // It is one of them, and was asked just now.
+			cut[n.Name] = fact.Unknown[state.Running](r.servers[n.Name])
+		case !n.Device() || o.Power: // A switch would only use up the time that ssh waits.
+			names = append(names, n.Name)
+		}
+	}
+	maps.Copy(r.running, cut)
+
+	var heard func(map[string]fact.Of[state.Running])
+	if o.Heard != nil {
 		heard = func(got map[string]fact.Of[state.Running]) { // One call at a time.
 			maps.Copy(r.running, got)
 			o.Heard(r.view())
 		}
 	}
 	r.running = src.Running(ctx, names, heard)
+	maps.Copy(r.running, cut)
 	// What was stopped half way looks like nodes that do not answer.
 	if ctx.Err() != nil {
 		return nil, reason.New(reason.Stopped, "")
@@ -181,12 +196,18 @@ func Look(ctx context.Context, src Source, o Options) (*View, error) {
 
 	// A BMC is slow to answer, and as a rule only a silent node is worth it.
 	var ask []cluster.Node
-	for _, n := range r.nodes {
+	power := map[string]fact.Of[bool]{}
+	for i, n := range r.nodes {
+		if why := r.cut(i); why != nil {
+			power[n.Name] = fact.Unknown[bool](why)
+			continue
+		}
 		if o.Power || !n.Device() && !r.running[n.Name].Known() {
 			ask = append(ask, n)
 		}
 	}
-	r.power = src.Power(ctx, ask)
+	maps.Copy(power, src.Power(ctx, ask))
+	r.power = power
 	q := <-queued
 	if ctx.Err() != nil {
 		return nil, reason.New(reason.Stopped, "")
@@ -205,6 +226,8 @@ type reading struct {
 	known    []string    // Every node of xCAT, by name, also outside of the range.
 	boots    []xcat.Boot // Of the nodes, in their order.
 	loads    []error     // The same, as xcat.Loads.
+	by       [][]string  // The same: the service nodes of each.
+	servers  map[string]error
 	images   map[string]Image
 	running  map[string]fact.Of[state.Running]
 	power    map[string]fact.Of[bool]
@@ -268,48 +291,143 @@ func (r *reading) database(ctx context.Context, o Options) error {
 		}
 		r.images[i.Name] = image
 	}
-	loads := map[[2]string]error{} // By the folder that is loaded from, and the image.
+	loads := map[xcat.LoadedBy]error{}
 	for _, n := range r.nodes {
-		tftp := cmp.Or(n.TFTPDir, r.site["tftpdir"], "/tftpboot")
-		boot := r.boot(ctx, tftp, n)
+		// The node's server can be the management node itself, by one of its addresses.
+		servers := xcat.Servers(n, r.site, func(s string) bool { return r.here(ctx, s) })
+		r.by = append(r.by, servers)
+		var boot xcat.Boot
+		switch {
+		case n.Assigned == "":
+		case len(servers) > 0 && !xcat.SharedTFTP(r.site):
+			if !slices.ContainsFunc(servers, r.asks) {
+				boot.Image = fact.Unknown[string](reason.New(reason.OnServiceN, strings.Join(servers, ", ")))
+			}
+		default:
+			boot = r.src.BootFile(r.tftp(n), n)
+		}
 		r.boots = append(r.boots, boot)
 		// The kernel only matters where the boot file has the right image load it.
-		image := r.images[n.Assigned]
-		if !fact.Is(boot.Image, n.Assigned) || !image.Diskless() && !image.Statelite() {
+		if !fact.Is(boot.Image, n.Assigned) || !r.images[n.Assigned].loaded() {
 			r.loads = append(r.loads, nil)
 			continue
 		}
-		key := [2]string{tftp, n.Assigned}
+		key := xcat.LoadedBy{TFTP: r.tftp(n), Image: n.Assigned}
 		if _, ok := loads[key]; !ok {
-			loads[key] = r.src.Loads(tftp, image.Image, image.Packed.At)
+			image := r.images[n.Assigned]
+			loads[key] = r.src.Loads(key.TFTP, image.Image, image.Packed.At)
 		}
 		r.loads = append(r.loads, loads[key])
 	}
 	return nil
 }
 
-// loaded reads what a comparison of the kernels said.
-func loaded(err error) fact.Of[bool] {
-	var r *reason.Reason
-	switch {
-	case err == nil:
-		return fact.Some(true)
-	case errors.As(err, &r) && (r.Code == reason.OldKernel || r.Code == reason.NewKernel || r.Code == reason.NoKernel):
-		return fact.Some(false)
-	}
-	return fact.Unknown[bool](err)
+// loaded reports whether nodes load a kernel for the image, and do not start from a disk.
+func (i Image) loaded() bool { return i.Diskless() || i.Statelite() }
+
+// tftp is the folder that a node loads from.
+func (r *reading) tftp(n cluster.Node) string {
+	return cmp.Or(n.TFTPDir, r.site["tftpdir"], "/tftpboot")
 }
 
-// boot reads the boot file of a node that is assigned something.
-func (r *reading) boot(ctx context.Context, tftp string, n cluster.Node) xcat.Boot {
-	if n.Assigned == "" {
-		return xcat.Boot{}
+// asks reports whether a service node can be asked. One that xCAT does not have as a node
+// cannot.
+func (r *reading) asks(server string) bool { return slices.Contains(r.known, server) }
+
+// servings is how many service nodes are asked side by side.
+const servings = 16
+
+// serve asks the service nodes what they have for the nodes that load from them.
+func (r *reading) serve(ctx context.Context) map[string]xcat.Served {
+	errands := map[string]*xcat.Errand{}
+	with := map[string]map[xcat.LoadedBy]bool{} // The images that each is asked for.
+	for i, n := range r.nodes {
+		if n.Device() {
+			continue
+		}
+		for _, s := range r.by[i] {
+			if !r.asks(s) {
+				continue
+			}
+			e := errands[s]
+			if e == nil {
+				e = &xcat.Errand{Server: s, TFTP: map[string][]cluster.Node{}}
+				errands[s], with[s] = e, map[xcat.LoadedBy]bool{}
+			}
+			if n.Assigned == "" { // That it answers is worth to know all the same.
+				continue
+			}
+			by := xcat.LoadedBy{TFTP: r.tftp(n), Image: n.Assigned}
+			if !xcat.SharedTFTP(r.site) {
+				e.TFTP[by.TFTP] = append(e.TFTP[by.TFTP], n)
+			}
+			if image := r.images[n.Assigned]; image.loaded() && !with[s][by] {
+				with[s][by] = true
+				e.Images = append(e.Images, xcat.Load{Image: image.Image, Packed: image.Packed, TFTP: by.TFTP})
+			}
+		}
 	}
-	// The node's server can be the management node itself, by one of its addresses.
-	if server := xcat.Elsewhere(n, r.site, func(s string) bool { return r.here(ctx, s) }); server != "" {
-		return xcat.Boot{Image: fact.Unknown[string](reason.New(reason.OnServiceN, server))}
+	all := map[string]xcat.Served{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, servings)
+	for s, e := range errands {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			got := r.src.Served(ctx, *e)
+			mu.Lock()
+			defer mu.Unlock()
+			all[s] = got
+		})
 	}
-	return r.src.BootFile(tftp, n)
+	wg.Wait()
+	return all
+}
+
+// cut returns why a node cannot be reached at all, or nil: all of its service nodes are gone.
+func (r *reading) cut(i int) error {
+	for _, s := range r.by[i] {
+		if why, asked := r.servers[s]; !asked || !xcat.Gone(why) {
+			return nil
+		}
+	}
+	if len(r.by[i]) == 0 {
+		return nil
+	}
+	return reason.New(reason.ServerSilent, strings.Join(r.by[i], ", "))
+}
+
+// boot goes by what the service nodes have said.
+func (r *reading) boot(served map[string]xcat.Served) {
+	r.servers = make(map[string]error, len(served)) // Another one: views that were shown have the old.
+	for s, got := range served {
+		r.servers[s] = got.Why
+	}
+	for i, n := range r.nodes {
+		var all []xcat.Served
+		var servers []string
+		for _, s := range r.by[i] {
+			if got, ok := served[s]; ok {
+				all, servers = append(all, got), append(servers, s)
+			}
+		}
+		if len(all) == 0 {
+			continue
+		}
+		by := xcat.LoadedBy{TFTP: r.tftp(n), Image: n.Assigned}
+		boot, loads, why := xcat.Best(n.Name, n.Assigned, by, all, servers)
+		switch {
+		case why != nil: // Whatever is here, nobody gives it to the node.
+			r.boots[i], r.loads[i] = xcat.Boot{Image: fact.Unknown[string](why)}, nil
+		case !xcat.SharedTFTP(r.site):
+			if r.boots[i], r.loads[i] = boot, nil; fact.Is(boot.Image, n.Assigned) {
+				r.loads[i] = loads
+			}
+		case r.loads[i] == nil && fact.Is(r.boots[i].Image, n.Assigned):
+			r.loads[i] = loads
+		}
+	}
 }
 
 // here reports whether a server of nodes is this machine. Each name is looked up
@@ -367,7 +485,7 @@ func (r *reading) scheduler() {
 
 // view puts together what is known now.
 func (r *reading) view() *View {
-	v := &View{At: time.Now(), Version: r.version, Images: r.images, Scheduler: r.queue.Kind, QueueErr: r.queueErr}
+	v := &View{At: time.Now(), Version: r.version, Images: r.images, Servers: r.servers, Scheduler: r.queue.Kind, QueueErr: r.queueErr}
 	v.Nodes = make([]Node, 0, len(r.nodes))
 	shared := map[string]int{} // How many nodes have each name in the scheduler.
 	if r.queue.Kind != "" && r.queueErr == nil {
@@ -376,7 +494,7 @@ func (r *reading) view() *View {
 		}
 	}
 	for i, n := range r.nodes {
-		node := Node{Node: n, Running: r.running[n.Name], Power: r.power[n.Name], Boot: r.boots[i], Loads: r.loads[i]}
+		node := Node{Node: n, Running: r.running[n.Name], Power: r.power[n.Name], Boot: r.boots[i], Loads: r.loads[i], Servers: r.by[i]}
 		switch {
 		case r.queueErr != nil:
 			node.Queue = fact.Unknown[queue.Node](r.queueErr)
@@ -456,7 +574,7 @@ func (v *View) judge(node *Node, same fact.Of[bool]) {
 	}
 	facts := state.Facts{
 		Assigned: n.Assigned, Installs: defined && image.Provmethod == "install", Statelite: image.Statelite(), Mounted: image.Mounted(),
-		AssignedID: id, SameFolder: same, BootFile: node.Boot.Image, BootArgs: node.Boot.Args, Loads: loaded(node.Loads),
+		AssignedID: id, SameFolder: same, BootFile: node.Boot.Image, BootArgs: node.Boot.Args, Loads: xcat.Loaded(node.Loads),
 		Placed: placed, KernelArgs: image.KernelArgs, Running: running, Power: node.Power,
 		Status: n.Status, StatusAt: n.StatusAt, Now: v.At,
 	}
@@ -496,11 +614,11 @@ func (v *View) judge(node *Node, same fact.Of[bool]) {
 	case state.Misplaced:
 		node.Why = misplaced(*node, defined, image)
 	}
-	// Files on service nodes are not read by this version. That is said once for all
-	// of them, and is no fault of the node.
+	// What is on a machine that cannot be asked is said once for all of them, and is no
+	// fault of the node. One that has not answered yet says nothing at all.
 	var on *reason.Reason
 	why := node.BootErr()
-	if n.Assigned != "" && why != nil && !(errors.As(why, &on) && on.Code == reason.OnServiceN) {
+	if n.Assigned != "" && why != nil && !errors.Is(why, fact.ErrNotAsked) && !(errors.As(why, &on) && on.Code == reason.OnServiceN) {
 		if node.Blind = true; node.Why == nil {
 			node.Why = why
 		}

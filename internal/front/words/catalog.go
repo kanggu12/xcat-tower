@@ -39,6 +39,8 @@ var texts = map[string]string{
 	"why.old-kernel":         "nodes load the kernel or the initrd that %s had before. nodeset copies the new ones",
 	"why.new-kernel":         "the kernel of %s is newer than its packed files, and a boot joins the two. It has to be packed again",
 	"why.no-kernel":          "the kernel or the initrd of %s is not where nodes load it. nodeset copies them",
+	"why.server-silent":      "its service node %s does not answer",
+	"why.server-lacks":       "the service node %s does not have the image as it is packed here",
 	"why.on-service-node":    "its boot file is on the service node %s",
 	"why.netboot":            "netboot=%s is not a method that is known here",
 	"why.netboot.none":       "netboot is not set",

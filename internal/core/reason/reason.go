@@ -27,6 +27,8 @@ const (
 	NewKernel       = "new-kernel"       // About: the image. Its kernel was made after its files were packed.
 	NoKernel        = "no-kernel"        // About: an osimage whose kernel or initrd is not where nodes load it.
 	BootUnread      = "boot-unread"      // About: why the boot file could not be read.
+	ServerSilent    = "server-silent"    // About: the service nodes of a node, of which none answers.
+	ServerLacks     = "server-lacks"     // About: the service node that does not have an image as it is packed here.
 	OnServiceN      = "on-service-node"  // About: the service node that has the boot file.
 	Netboot         = "netboot"          // About: a netboot method whose files are not known.
 	PackedAgain     = "packed-again"     // The image it runs was packed again under the same name.

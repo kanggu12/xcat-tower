@@ -182,6 +182,18 @@ func (c *Cluster) BootFile(_ string, n cluster.Node) xcat.Boot {
 // Loads finds every kernel to be that of its image.
 func (c *Cluster) Loads(string, cluster.Image, time.Time) error { return nil }
 
+// Served is what a service node has. No node of the demo is behind one, but a test can have
+// them be: it is the same as here.
+func (c *Cluster) Served(_ context.Context, e xcat.Errand) xcat.Served {
+	all := xcat.Served{Boots: map[string]xcat.Boot{}, Loads: map[xcat.LoadedBy]error{}}
+	for tftp, nodes := range e.TFTP {
+		for _, n := range nodes {
+			all.Boots[n.Name] = c.BootFile(tftp, n)
+		}
+	}
+	return all
+}
+
 // Folder has no links to follow.
 func (c *Cluster) Folder(dir string) string { return dir }
 

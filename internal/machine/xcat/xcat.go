@@ -37,6 +37,9 @@ type XCAT struct {
 	// what they say.
 	Keep *os.File
 	Also io.Writer
+	// Of returns the service nodes of a node, when it is not nil. nodeset has all of them
+	// work at every node, and what one that has nothing to do with it says is left out.
+	Of func(node string) []string
 }
 
 // Environ is the environment xCAT's commands are given, made from this

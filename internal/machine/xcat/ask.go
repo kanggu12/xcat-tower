@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -76,12 +77,34 @@ func (x *XCAT) dsh(ctx context.Context, names []string, line string, each time.D
 	said = byNode(r.Stdout, names)
 	why := byNode(complaints(r.Stderr), names)
 	broken := failure(r.Stderr, err, len(said)+len(why) == 0)
+	if gone := lost(r.Stderr); gone != nil {
+		broken = gone // Of the others each has said something, or ssh has about it.
+	}
 	return said, func(node string) error {
 		if broken != nil && len(why[node]) == 0 {
 			return broken
 		}
 		return complaint(why[node])
 	}
+}
+
+// undispatched finds the service nodes that a command could not be handed on to. xCAT does
+// not say which nodes that was for.
+var undispatched = regexp.MustCompile(`Unable to dispatch hierarchical sub-command to ([^\s:]+)`)
+
+// lost returns why nodes have said nothing whose service nodes do not answer, or nil when
+// all of those do.
+func lost(stderr string) error {
+	var gone []string
+	for _, m := range undispatched.FindAllStringSubmatch(stderr, -1) {
+		if !slices.Contains(gone, m[1]) {
+			gone = append(gone, m[1])
+		}
+	}
+	if len(gone) == 0 {
+		return nil
+	}
+	return reason.New(reason.ServerSilent, strings.Join(gone, ", "))
 }
 
 func (x *XCAT) ask(ctx context.Context, names []string) map[string]fact.Of[state.Running] {
@@ -144,6 +167,9 @@ func (x *XCAT) Power(ctx context.Context, names, command []string) map[string]fa
 	}
 	r, err := x.Run.Run(ctx, run.Cmd{Args: args, Env: x.Env, Timeout: 2 * answer})
 	said, why := byNode(r.Stdout, names), byNode(complaints(r.Stderr), names)
+	if gone := lost(r.Stderr); gone != nil {
+		err = gone
+	}
 	for _, n := range names {
 		switch {
 		case slices.Equal(said[n], []string{"on"}):

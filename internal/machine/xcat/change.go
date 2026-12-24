@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -194,6 +195,12 @@ func (x *XCAT) changed(ctx context.Context, limit time.Duration, nodes, command 
 	}
 	said = byNode(r.Stdout, nodes)
 	why := byNode(complaints(r.Stderr), nodes)
+	if x.Of != nil {
+		for n, lines := range why {
+			why[n] = slices.DeleteFunc(lines, func(l string) bool { return x.foreign(n, l) })
+		}
+	}
+	gone := lost(r.Stderr)
 	var late *run.Failed
 	for _, n := range nodes {
 		switch {
@@ -203,11 +210,26 @@ func (x *XCAT) changed(ctx context.Context, limit time.Duration, nodes, command 
 		case err == nil || len(said[n]) > 0:
 		case errors.As(err, &late) && late.TimedOut:
 			failed[n] = reason.New(reason.TooSlow, name)
+		case gone != nil: // Nobody has told the node anything.
+			failed[n] = gone
 		default:
 			failed[n] = err
 		}
 	}
 	return said, failed
+}
+
+// foreign reports whether a line about a node comes from a service node that is not its own:
+// "[sn2]: Error: ...".
+func (x *XCAT) foreign(node, line string) bool {
+	in, ok := strings.CutPrefix(line, "[")
+	by, _, end := strings.Cut(in, "]: ")
+	if !ok || !end {
+		return false
+	}
+	short := func(s string) string { s, _, _ = strings.Cut(s, "."); return s }
+	host, _ := os.Hostname()
+	return short(by) != short(host) && !slices.ContainsFunc(x.Of(node), func(s string) bool { return short(s) == short(by) })
 }
 
 // plain takes away what xCAT puts before its words: "[mn01]: Error: ".

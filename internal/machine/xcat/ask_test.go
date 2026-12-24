@@ -125,6 +125,23 @@ func TestManyNodesAreAskedInParts(t *testing.T) {
 	}
 }
 
+// A node behind a service node that is gone was not asked. The others were.
+func TestAServiceNodeThatIsGone(t *testing.T) {
+	gone := "Error: [mn01]: Unable to dispatch hierarchical sub-command to sn2:3001.  Error: Connection failure: IO::Socket::INET: connect: No route to host at /opt/xcat/lib/perl/xCAT/Client.pm line 248.\n. \n"
+	x, f := with(map[string]string{"xdsh": answered("cn1"), "rpower": "cn1: on\n"})
+	f.stderr = gone + "[sn1]: cn2: ssh: connect to host cn2 port 22: No route to host\n"
+	f.fails["xdsh"] = &run.Failed{Name: "xdsh", Exit: 1, Stderr: f.stderr}
+	f.fails["rpower"] = &run.Failed{Name: "rpower", Exit: 1, Stderr: f.stderr}
+	names := []string{"cn1", "cn2", "cn3"}
+	live, on := x.Running(t.Context(), names, nil), x.Power(t.Context(), names, nil)
+	if !live["cn1"].Known() || live["cn2"].Why().Error() != "ssh: No route to host" || live["cn3"].Why().Error() != "server-silent: sn2" {
+		t.Errorf("cn1 %v, cn2 %v, cn3 %v", live["cn1"].Why(), live["cn2"].Why(), live["cn3"].Why())
+	}
+	if !fact.Is(on["cn1"], true) || on["cn3"].Why().Error() != "server-silent: sn2" {
+		t.Errorf("cn1 %+v, cn3 %v", on["cn1"], on["cn3"].Why())
+	}
+}
+
 func TestPower(t *testing.T) {
 	x, f := with(map[string]string{"rpower": "n1: on\nn2: off\nn4: operating\n"})
 	f.stderr = "n3: [mn01]: Error: ERROR: timeout\n"

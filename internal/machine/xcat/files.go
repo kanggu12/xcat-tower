@@ -58,25 +58,31 @@ func args(text []byte) string {
 	return line
 }
 
+// bootDir is the folder with the boot file of a node, below the one that xCAT writes to.
+func bootDir(n cluster.Node) (string, error) {
+	// A name is never a path. xCAT allows none with a slash either.
+	if n.Name != filepath.Base(n.Name) {
+		return "", reason.New(reason.BootUnread, n.Name)
+	}
+	switch {
+	case n.Netboot == "xnba":
+		return "xcat/xnba/nodes", nil
+	case n.Netboot == "petitboot":
+		return "petitboot", nil
+	case strings.HasPrefix(n.Netboot, "grub2"):
+		return "boot/grub2", nil
+	case n.Netboot == "pxe":
+		return "pxelinux.cfg", nil
+	}
+	return "", reason.New(reason.Netboot, n.Netboot)
+}
+
 // BootFile reads what a node gets at its next boot. tftp is the folder that xCAT
 // writes the files to: the node's own tftpdir, or that of the site table.
 func (x *XCAT) BootFile(tftp string, n cluster.Node) Boot {
-	var dir string
-	switch {
-	case n.Netboot == "xnba":
-		dir = "xcat/xnba/nodes"
-	case n.Netboot == "petitboot":
-		dir = "petitboot"
-	case strings.HasPrefix(n.Netboot, "grub2"):
-		dir = "boot/grub2"
-	case n.Netboot == "pxe":
-		dir = "pxelinux.cfg"
-	default:
-		return Boot{Image: fact.Unknown[string](reason.New(reason.Netboot, n.Netboot))}
-	}
-	// A name is never a path. xCAT allows none with a slash either.
-	if n.Name != filepath.Base(n.Name) {
-		return Boot{Image: fact.Unknown[string](reason.New(reason.BootUnread, n.Name))}
+	dir, err := bootDir(n)
+	if err != nil {
+		return Boot{Image: fact.Unknown[string](err)}
 	}
 	text, st, err := read(func() (*os.File, error) { return os.Open(filepath.Join(tftp, dir, n.Name)) })
 	switch {
@@ -85,19 +91,24 @@ func (x *XCAT) BootFile(tftp string, n cluster.Node) Boot {
 	case err != nil:
 		return Boot{Image: fact.Unknown[string](reason.New(reason.BootUnread, err.Error()))}
 	}
+	return bootOf(text, st.ModTime())
+}
+
+// bootOf reads a boot file that was written at some time.
+func bootOf(text []byte, at time.Time) Boot {
 	names := map[string]bool{}
 	for _, m := range kernelOf.FindAllSubmatch(text, -1) {
 		names[string(m[1])] = true
 	}
 	switch len(names) {
 	case 0: // "Boot from the disk", as after an installation.
-		return Boot{Image: fact.None[string](), At: st.ModTime()}
+		return Boot{Image: fact.None[string](), At: at}
 	case 1:
 		for name := range names {
-			return Boot{Image: fact.Some(name), At: st.ModTime(), Args: args(text)}
+			return Boot{Image: fact.Some(name), At: at, Args: args(text)}
 		}
 	}
-	return Boot{Image: fact.Unknown[string](reason.New(reason.BootsTwo, "")), At: st.ModTime()}
+	return Boot{Image: fact.Unknown[string](reason.New(reason.BootsTwo, "")), At: at}
 }
 
 // Loads compares what the next boot of a node puts together: a kernel and an initrd,
@@ -109,7 +120,7 @@ func (x *XCAT) BootFile(tftp string, n cluster.Node) Boot {
 // that they do not, and any other error that it cannot be told.
 func (x *XCAT) Loads(tftp string, i cluster.Image, packed time.Time) error {
 	for _, name := range loaded(i) {
-		made, copied := filepath.Join(i.RootImgDir, name), filepath.Join(tftp, "xcat/osimage", i.Name, name)
+		made, copied := filepath.Join(i.RootImgDir, name), filepath.Join(copies(tftp, i.Name), name)
 		from, err := os.Stat(made)
 		if err != nil {
 			return loadErr(err, i)

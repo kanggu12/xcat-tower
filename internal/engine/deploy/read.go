@@ -4,6 +4,7 @@ package deploy
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -44,9 +45,14 @@ func (e *Engine) read(ctx context.Context, r rollout.Read) {
 		now[n] = true
 	}
 	e.readings++
-	nodes, at := e.nodes(names), e.Now()
+	at := e.Now()
+	look := func() func() { return e.serving(ctx, names, at) }
+	if r.What != rollout.Serving {
+		nodes := e.nodes(names)
+		look = func() func() { return e.look(ctx, r.What, nodes, at) }
+	}
 	go func() {
-		see := e.look(ctx, r.What, nodes, at)
+		see := look()
 		e.ended <- func() error {
 			for _, n := range names {
 				delete(now, n)
@@ -140,6 +146,32 @@ func (e *Engine) look(ctx context.Context, what rollout.What, nodes []*rollout.N
 			for _, n := range nodes {
 				set(n, func(s *rollout.Seen) { s.Power, s.PowerAt = got[n.Name], at })
 			}
+		}
+	}
+}
+
+// serving looks at service nodes. What it returns has it known.
+func (e *Engine) serving(ctx context.Context, servers []string, at time.Time) func() {
+	images := map[string]bool{}
+	for i := range e.Plan.Nodes {
+		if n := &e.Plan.Nodes[i]; e.Plan.Assign && len(n.Servers) > 0 {
+			images[n.To] = true
+		}
+	}
+	got, err := e.Cluster.Serving(ctx, servers, slices.Sorted(maps.Keys(images)))
+	return func() {
+		if err != nil { // It is xCAT here that does not work.
+			e.rests[rollout.Serving] = at.Add(rests)
+			return
+		}
+		for _, s := range servers {
+			is := rollout.Server{At: at, Why: got[s].Why, Has: got[s].Has}
+			if is.Why != nil {
+				if is.Off = e.world.Servers[s].Off; is.Off.IsZero() {
+					is.Off = at
+				}
+			}
+			e.world.Servers[s] = is
 		}
 	}
 }

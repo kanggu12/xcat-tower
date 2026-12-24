@@ -62,7 +62,15 @@ type Plan struct {
 	Left  []Left
 	Files map[string]map[string]string // The files of each osimage, as xcat.Stamps has them.
 	Size  map[string]int64             // How much each node loads.
+	Cargo []Cargo                      // What is copied to service nodes before.
 	View  *look.View
+}
+
+// Cargo is an osimage that is copied to a service node.
+type Cargo struct {
+	Server, Image string
+	Size          int64
+	Nodes         []string // Those that wait for it.
 }
 
 // Machine is what a plan is made from besides what was looked at.
@@ -70,7 +78,7 @@ type Machine interface {
 	Site(ctx context.Context) (map[string]string, error)
 	Range(ctx context.Context, noderange string) ([]string, error)
 	Members(ctx context.Context) (map[string]string, error)
-	Packed(i cluster.Image) xcat.Packed
+	far
 	Stamps(i cluster.Image) (map[string]string, error)
 	Copies(tftp string, i cluster.Image, packed time.Time) error
 }
@@ -125,7 +133,7 @@ func (p *Planner) Make(ctx context.Context, v *look.View, w Want) (*Plan, error)
 	if err != nil {
 		return nil, err
 	}
-	m := &making{p: p, v: v, w: w, k: k, of: of, tftp: cmp.Or(site["tftpdir"], "/tftpboot"), keeps: map[string]string{}, ids: map[string]string{}, copied: map[[2]string]error{},
+	m := &making{p: p, v: v, w: w, k: k, of: of, site: site, tftp: xcat.TFTPDir(site), serves: map[string]map[string]Serves{}, keeps: map[string]string{}, ids: map[string]string{}, copied: map[[2]string]error{},
 		plan: &Plan{Kind: w.Kind, View: v, Files: map[string]map[string]string{}, Size: map[string]int64{}}}
 	set := p.Settings
 	r := k.make
@@ -134,6 +142,7 @@ func (p *Planner) Make(ctx context.Context, v *look.View, w Want) (*Plan, error)
 	if w.Fanout > 0 {
 		r.Fanout, r.DrainAhead = w.Fanout, 2*w.Fanout
 	}
+	r.ServerFanout = set.Rollout.ServerFanout
 	r.PerCall, r.DrainWait, r.BootTimeout, r.PostTimeout = set.XCAT.NodesPerCall, set.Scheduler.DrainWait.Duration, set.Rollout.BootTimeout.Duration, set.Rollout.PostTimeout.Duration
 	r.NoStatus = strings.HasPrefix(strings.ToLower(site["nodestatus"]), "n") || site["nodestatus"] == "0"
 	m.plan.Plan = &r
@@ -168,6 +177,7 @@ func (p *Planner) Make(ctx context.Context, v *look.View, w Want) (*Plan, error)
 			continue
 		}
 		r.Nodes = append(r.Nodes, *node)
+		m.load(node)
 	}
 	return m.plan, m.order()
 }
@@ -182,9 +192,11 @@ type making struct {
 	keeps  map[string]string // Why the settings keep a node as it is.
 	seen   map[string]bool
 	taken  map[string]string
+	site   map[string]string
 	tftp   string
-	ids    map[string]string   // The build of each osimage that was looked at.
-	copied map[[2]string]error // Why nodes that load from a folder cannot start an osimage.
+	serves map[string]map[string]Serves // What the service nodes have, by osimage and then by service node.
+	ids    map[string]string            // The build of each osimage that was looked at.
+	copied map[[2]string]error          // Why nodes that load from a folder cannot start an osimage.
 	plan   *Plan
 }
 
@@ -238,11 +250,90 @@ func (m *making) copies(tftp, name string) error {
 	return m.copied[k]
 }
 
+// behind are the service nodes of a node that can be asked.
+func (m *making) behind(n look.Node) []string {
+	return slices.DeleteFunc(slices.Clone(n.Servers), func(s string) bool { _, asked := m.v.Servers[s]; return !asked })
+}
+
+// silent returns that not one of the service nodes of a node answers, or nil.
+func (m *making) silent(r *rollout.Node) error {
+	if len(r.Servers) == 0 || slices.ContainsFunc(r.Servers, func(s string) bool { return m.v.Servers[s] == nil }) {
+		return nil
+	}
+	return reason.New(reason.ServerSilent, strings.Join(r.Servers, ", "))
+}
+
+// served returns why the service nodes of a node cannot give it its osimage, even after
+// that is copied to them.
+func (m *making) served(ctx context.Context, r *rollout.Node) error {
+	if len(r.Servers) == 0 {
+		return nil
+	}
+	if m.serves[r.To] == nil {
+		var all, tftp []string
+		for s, why := range m.v.Servers {
+			if why == nil {
+				all = append(all, s)
+			}
+		}
+		if !xcat.SharedTFTP(m.site) {
+			for _, n := range m.v.Nodes {
+				if dir := cmp.Or(n.TFTPDir, m.tftp); !slices.Contains(tftp, dir) {
+					tftp = append(tftp, dir)
+				}
+			}
+		}
+		m.serves[r.To] = serving(ctx, m.p.Machine, all, []cluster.Image{m.v.Images[r.To].Image}, tftp)
+	}
+	for _, s := range r.Servers {
+		is, answers := m.serves[r.To][s]
+		if !answers || is.Why != nil || is.Has[r.To] == nil {
+			continue
+		}
+		var why *reason.Reason
+		switch {
+		case !errors.As(is.Has[r.To], &why):
+			return is.Has[r.To]
+		case xcat.SharedInstall(m.site) && why.Code == reason.ServerLacks:
+			return why // It has not the folder that it is said to have.
+		}
+		// What was made again after the image was packed is not copied.
+		if why := m.copies("", r.To); why != nil {
+			return why
+		}
+	}
+	return nil
+}
+
+// load notes what is copied to the service nodes of a node.
+func (m *making) load(r *rollout.Node) {
+	if !m.plan.Assign || len(r.Servers) == 0 {
+		return
+	}
+	m.plan.Copies = !xcat.SharedInstall(m.site) || !xcat.SharedTFTP(m.site)
+	for _, s := range r.Servers {
+		if is := m.serves[r.To][s]; is.Why != nil || is.Has[r.To] == nil {
+			continue
+		}
+		at := slices.IndexFunc(m.plan.Cargo, func(c Cargo) bool { return c.Server == s && c.Image == r.To })
+		if at < 0 {
+			i := m.v.Images[r.To].Image
+			c := xcat.Cargo{Image: i, Packed: m.p.Machine.Packed(i), Install: !xcat.SharedInstall(m.site)}
+			if !xcat.SharedTFTP(m.site) {
+				c.TFTP = []string{r.TFTP}
+			}
+			at = len(m.plan.Cargo)
+			m.plan.Cargo = append(m.plan.Cargo, Cargo{Server: s, Image: r.To, Size: c.Size()})
+		}
+		m.plan.Cargo[at].Nodes = append(m.plan.Cargo[at].Nodes, r.Name)
+	}
+}
+
 // node decides about one node. An error says why it is left as it is.
 func (m *making) node(ctx context.Context, n look.Node) (*rollout.Node, error) {
 	live, up := n.Running.Get()
 	profile := m.p.Settings.Profile[m.of[n.Name]]
-	r := &rollout.Node{Name: n.Name, TFTP: cmp.Or(n.TFTPDir, m.tftp), Servers: n.Servers, Profile: m.of[n.Name], Mgt: n.Mgt, UEFI: live.UEFI,
+	r := &rollout.Node{Name: n.Name, TFTP: cmp.Or(n.TFTPDir, m.tftp), Servers: m.behind(n), Profile: m.of[n.Name], Mgt: n.Mgt, UEFI: live.UEFI,
 		Leave: len(profile.Leave) > 0, LeaveMust: profile.LeaveMustPass, InNode: profile.WhenBMCSilent != "",
 		Well: up, Had: n.Assigned, Ran: n.Runs, RanID: live.ID, Boot: live.BootID}
 	if !n.StatusAt.IsZero() {
@@ -253,6 +344,11 @@ func (m *making) node(ctx context.Context, n look.Node) (*rollout.Node, error) {
 	}
 	if why := m.scheduled(n, r); why != nil {
 		return nil, why
+	}
+	if m.k.images || m.k.power {
+		if why := m.silent(r); why != nil {
+			return nil, why
+		}
 	}
 	var why error
 	switch {
@@ -352,14 +448,17 @@ func (m *making) given(ctx context.Context, n look.Node, r *rollout.Node, profil
 		return err
 	}
 	r.ToID = m.ids[r.To]
-	if err := m.copies(r.TFTP, r.To); err != nil {
+	if len(r.Servers) > 0 && !xcat.SharedTFTP(m.site) {
+		if err := m.served(ctx, r); err != nil {
+			return err
+		}
+	} else if err := cmp.Or(m.copies(r.TFTP, r.To), m.served(ctx, r)); err != nil {
 		return err
 	}
 	if arch := m.v.Images[r.To].Arch; arch != "" && n.Arch != "" && arch != n.Arch {
 		return reason.New(reason.NodeArch, n.Arch)
 	}
-	// Files on a service node cannot be read from here, and so nobody could tell whether
-	// nodeset has worked.
+	// Nobody could tell whether nodeset has worked: xCAT does not have that machine as a node.
 	var on *reason.Reason
 	if errors.As(n.Boot.Image.Why(), &on) && on.Code == reason.OnServiceN {
 		return on

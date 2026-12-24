@@ -88,7 +88,7 @@ func (p *Plan) Weight(l Left) Weight {
 		return Missed
 	case reason.Protected, reason.NoServer, reason.Manages, reason.OnDisk, reason.Installs, reason.KeptOut, reason.NoSteps, reason.InTask:
 		return Kept
-	case reason.Unscheduled, reason.Unseen, reason.Serves, reason.NodeArch, reason.OnServiceN, reason.HandStart, reason.NoStart,
+	case reason.Unscheduled, reason.Unseen, reason.Serves, reason.NodeArch, reason.OnServiceN, reason.ServerSilent, reason.ServerLacks, reason.HandStart, reason.NoStart,
 		reason.NoWayBack, reason.AssignedOther, reason.NoNode,
 		reason.Undefined, reason.NotLoaded, reason.Rejected, reason.Unfinished, reason.BeingDeleted, reason.NotPacked, reason.NewKernel:
 		return Missed

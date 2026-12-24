@@ -70,6 +70,8 @@ type Cluster interface {
 	Life(ctx context.Context, nodes []*rollout.Node) (map[string]Life, error)
 	Places(ctx context.Context, nodes []*rollout.Node) (*Places, error)
 	Power(ctx context.Context, nodes []*rollout.Node) map[string]fact.Of[bool]
+	// Serving asks service nodes what they have of some osimages.
+	Serving(ctx context.Context, servers, images []string) (map[string]Serves, error)
 
 	Out(ctx context.Context, nodes []*rollout.Node, reason string) map[string]error
 	Back(ctx context.Context, nodes []*rollout.Node) map[string]error
@@ -80,6 +82,8 @@ type Cluster interface {
 	Leave(ctx context.Context, nodes []*rollout.Node) map[string]error
 	Prepare(ctx context.Context, nodes []*rollout.Node) map[string]error
 	Hook(ctx context.Context, c Call) error
+	// Carry copies an osimage to a service node.
+	Carry(ctx context.Context, server, image string) error
 
 	// Lost finds out why nodes have not come back that were restarted after some time. One
 	// that is not in it has left no trace.
@@ -111,13 +115,15 @@ type Engine struct {
 	Tick    time.Duration // How often it is looked whether something is due. 0 is a second.
 	Say     func(string)  // Is told what is waited for. It may be nil.
 
-	run   *rollout.Run
-	world rollout.World
-	of    map[string]*rollout.Node
-	doing []*rollout.Work
-	ended chan func() error // What is to be done here when something has come to its end.
-	mark  int               // The number of the event with which nodes or the task last went on.
-	kept  *os.File          // Is locked for as long as a command runs that changes nodes.
+	run    *rollout.Run
+	world  rollout.World
+	of     map[string]*rollout.Node
+	doing  []*rollout.Work
+	ended  chan func() error // What is to be done here when something has come to its end.
+	mark   int               // The number of the event with which nodes or the task last went on.
+	kept   *os.File          // Is locked for as long as a command runs that changes nodes.
+	still  func()            // Ends what copies osimages, which goes by copies.
+	copies context.Context
 
 	reading  map[rollout.What]map[string]bool // The nodes of which something is being read.
 	readings int                              // How many readings run.
@@ -201,7 +207,7 @@ func (e *Engine) open(ctx context.Context) error {
 			e.mark = v.Seq
 		}
 	}
-	e.world = rollout.World{Nodes: map[string]rollout.Seen{}, Wrong: map[string]error{}, Loading: map[string]bool{}, Hooks: e.Hooks}
+	e.world = rollout.World{Nodes: map[string]rollout.Seen{}, Servers: map[string]rollout.Server{}, Wrong: map[string]error{}, Loading: map[string]bool{}, Hooks: e.Hooks}
 	e.of = make(map[string]*rollout.Node, len(e.Plan.Nodes))
 	for i := range e.Plan.Nodes {
 		n := &e.Plan.Nodes[i]
@@ -349,6 +355,10 @@ func (e *Engine) next(ctx context.Context) (over bool, err error) {
 		for i, d := range e.doing {
 			doing[i] = *d
 		}
+		if e.still != nil && (e.run.Phase == rollout.Stopping || e.run.Phase == rollout.Aborting) {
+			e.still() // Nobody waits for them any more.
+			e.still = nil
+		}
 		s := rollout.Next(e.Plan, e.run, doing, e.world, e.Now())
 		for _, v := range s.Events {
 			if v.What == task.Goes && v.Code == reason.NotBack {
@@ -367,6 +377,11 @@ func (e *Engine) next(ctx context.Context) (over bool, err error) {
 			continue
 		}
 		for _, w := range s.Do {
+			if w.Verb == rollout.Copy { // It can take minutes in which nothing else happens.
+				if err := e.add(task.Event{What: task.Does, Verb: string(w.Verb), On: w.On, To: w.Image}); err != nil {
+					return false, err
+				}
+			}
 			e.begin(ctx, w)
 		}
 		for _, r := range s.Read {
@@ -402,6 +417,20 @@ func (e *Engine) begin(ctx context.Context, w rollout.Work) {
 // deed is what a verb stands for. It is put together here, and may be done anywhere.
 func (e *Engine) deed(ctx context.Context, w rollout.Work) func() task.Event {
 	c, nodes := e.Cluster, e.nodes(w.Nodes)
+	if w.Verb == rollout.Copy {
+		if e.still == nil {
+			e.copies, e.still = context.WithCancel(ctx) // It changes no node, so it need not come to its end.
+		}
+		on := e.copies
+		return func() task.Event {
+			v := task.Event{What: task.Did, Verb: string(w.Verb), On: w.On, To: w.Image}
+			if err := c.Carry(on, w.On, w.Image); err != nil {
+				is := why(err)
+				v.Code, v.About = is.Code, is.About
+			}
+			return v
+		}
+	}
 	// xCAT goes on with a command when nobody waits for it any more, so its end is waited
 	// for. All of them have a time limit of their own.
 	whole := context.WithoutCancel(ctx)

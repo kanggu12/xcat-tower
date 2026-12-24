@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -38,9 +39,71 @@ type Site struct {
 	Kind, By, Host, Image, Task string
 
 	crew  *ready.Crew
+	tftp  []string // The folders that nodes load from.
 	once  sync.Once
 	table map[string]string // xCAT's site table.
 	bad   error
+}
+
+// For has it know the nodes of the task.
+func (s *Site) For(p *rollout.Plan) {
+	of := make(map[string][]string, len(p.Nodes))
+	for i := range p.Nodes {
+		n := &p.Nodes[i]
+		if of[n.Name] = n.Servers; !slices.Contains(s.tftp, n.TFTP) {
+			s.tftp = append(s.tftp, n.TFTP)
+		}
+	}
+	s.On.XCAT.Of = func(node string) []string { return of[node] }
+}
+
+// own returns the folders with kernels that service nodes have for themselves, and whether
+// they have osimages, too.
+func (s *Site) own(table map[string]string) (tftp []string, install bool) {
+	if !xcat.SharedTFTP(table) {
+		tftp = s.tftp
+	}
+	return tftp, !xcat.SharedInstall(table)
+}
+
+// Serving asks service nodes what they have of some osimages.
+func (s *Site) Serving(ctx context.Context, servers, images []string) (map[string]Serves, error) {
+	table, err := s.site(ctx)
+	if err != nil {
+		return nil, err
+	}
+	known, err := s.images(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var some []cluster.Image
+	for _, name := range images {
+		if i, ok := known[name]; ok { // Of one that is gone Places says so.
+			some = append(some, i)
+		}
+	}
+	tftp, _ := s.own(table)
+	return serving(ctx, s.On, servers, some, tftp), nil
+}
+
+// Carry copies an osimage to a service node, when that is still the one that it was.
+func (s *Site) Carry(ctx context.Context, server, image string) error {
+	table, err := s.site(ctx)
+	if err != nil {
+		return err
+	}
+	known, err := s.images(ctx)
+	if err == nil {
+		err = s.check(ctx, known, image)
+	}
+	if err != nil {
+		return err
+	}
+	c := xcat.Cargo{Image: known[image], Packed: s.On.Packed(known[image])}
+	if c.TFTP, c.Install = s.own(table); c.Install {
+		c.Scripts = filepath.Join(xcat.InstallDir(table), "postscripts")
+	}
+	return s.On.Carry(ctx, server, c)
 }
 
 func names(nodes []*rollout.Node) []string {
@@ -133,8 +196,12 @@ func (s *Site) Lost(ctx context.Context, nodes []*rollout.Node, since time.Time)
 	power := s.Power(ctx, nodes)
 	wg.Wait()
 	for n, on := range power {
-		if fact.Is(on, false) { // Whatever it did before, nothing comes from it now.
+		var why *reason.Reason
+		switch {
+		case fact.Is(on, false): // Whatever it did before, nothing comes from it now.
 			found[n] = reason.New(reason.StaysOff, "")
+		case errors.As(on.Why(), &why) && why.Code == reason.ServerSilent && found[n] == nil:
+			found[n] = why
 		}
 	}
 	return found
@@ -211,6 +278,10 @@ func (s *Site) Places(ctx context.Context, nodes []*rollout.Node) (*Places, erro
 		}
 		return known[k]
 	}
+	far, err := s.far(ctx, nodes, heard, images)
+	if err != nil {
+		return nil, err
+	}
 	for _, n := range nodes {
 		h, ok := heard[n.Name]
 		if !ok {
@@ -218,13 +289,20 @@ func (s *Site) Places(ctx context.Context, nodes []*rollout.Node) (*Places, erro
 			p.Nodes[n.Name] = rollout.Placed{Assigned: fact.Unknown[string](gone), Boots: fact.Unknown[string](gone), Loads: fact.Unknown[bool](gone)}
 			continue
 		}
-		boot := s.On.BootFile(n.TFTP, cluster.Node{Name: n.Name, Netboot: h.Netboot})
-		at := rollout.Placed{Assigned: fact.Some(h.Assigned), Boots: boot.Image, Loads: fact.Some(false)}
-		if image, ok := boot.Image.Get(); ok {
-			at.Loads = loads(n.TFTP, image)
+		var at rollout.Placed
+		if far != nil && len(n.Servers) > 0 {
+			at = placedFar(n, h, far)
+		} else {
+			boot := s.On.BootFile(n.TFTP, cluster.Node{Name: n.Name, Netboot: h.Netboot})
+			at = rollout.Placed{Assigned: fact.Some(h.Assigned), Boots: boot.Image, Loads: fact.Some(false)}
+			if image, ok := boot.Image.Get(); ok {
+				at.Loads = loads(n.TFTP, image)
+			}
+			if n.To != "" {
+				at.Has = loads(n.TFTP, n.To)
+			}
 		}
 		if n.To != "" {
-			at.Has = loads(n.TFTP, n.To)
 			p.Loading[n.To] = p.Loading[n.To] || !fact.Is(at.Has, true)
 		}
 		p.Nodes[n.Name] = at
@@ -255,6 +333,78 @@ func (s *Site) Places(ctx context.Context, nodes []*rollout.Node) (*Places, erro
 		})
 	}
 	return p, nil
+}
+
+// far asks the service nodes of some nodes what these get at their next boot. It is nil when
+// all boot files are on this machine.
+func (s *Site) far(ctx context.Context, nodes []*rollout.Node, heard map[string]xcat.Heard, images map[string]cluster.Image) (map[string]xcat.Served, error) {
+	table, err := s.site(ctx)
+	if err != nil || xcat.SharedTFTP(table) {
+		return nil, err
+	}
+	errands := map[string]*xcat.Errand{}
+	with := map[string]map[xcat.LoadedBy]bool{}
+	for _, n := range nodes {
+		h, ok := heard[n.Name]
+		if !ok {
+			continue
+		}
+		for _, server := range n.Servers {
+			e := errands[server]
+			if e == nil {
+				e = &xcat.Errand{Server: server, TFTP: map[string][]cluster.Node{}}
+				errands[server], with[server] = e, map[xcat.LoadedBy]bool{}
+			}
+			e.TFTP[n.TFTP] = append(e.TFTP[n.TFTP], cluster.Node{Name: n.Name, Netboot: h.Netboot})
+			for _, name := range []string{n.To, h.Assigned} {
+				by := xcat.LoadedBy{TFTP: n.TFTP, Image: name}
+				if i, ok := images[name]; ok && !with[server][by] && (i.Diskless() || i.Statelite()) {
+					with[server][by] = true
+					e.Images = append(e.Images, xcat.Load{Image: i, Packed: s.On.Packed(i), TFTP: n.TFTP})
+				}
+			}
+		}
+	}
+	all := make(map[string]xcat.Served, len(errands))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, servings)
+	for server, e := range errands {
+		wg.Go(func() {
+			slots <- struct{}{}
+			got := s.On.Served(ctx, *e)
+			<-slots
+			mu.Lock()
+			defer mu.Unlock()
+			all[server] = got
+		})
+	}
+	wg.Wait()
+	return all, nil
+}
+
+// placedFar is what a node gets from its service nodes.
+func placedFar(n *rollout.Node, h xcat.Heard, far map[string]xcat.Served) rollout.Placed {
+	all := make([]xcat.Served, len(n.Servers))
+	has := fact.Some(true)
+	for i, server := range n.Servers {
+		all[i] = far[server]
+		if err, asked := all[i].Loads[xcat.LoadedBy{TFTP: n.TFTP, Image: n.To}]; all[i].Why == nil && (err != nil || !asked) {
+			has = fact.Some(false)
+		}
+	}
+	at := rollout.Placed{Assigned: fact.Some(h.Assigned), Has: has}
+	by := xcat.LoadedBy{TFTP: n.TFTP, Image: h.Assigned}
+	boot, loads, why := xcat.Best(n.Name, h.Assigned, by, all, n.Servers)
+	switch at.Boots = boot.Image; {
+	case why != nil:
+		at.Boots, at.Loads, at.Has = fact.Unknown[string](why), fact.Unknown[bool](why), fact.Unknown[bool](why)
+	case !fact.Is(boot.Image, h.Assigned):
+		at.Loads = fact.Some(false) // It is not what it is assigned, whatever it is.
+	default:
+		at.Loads = xcat.Loaded(loads)
+	}
+	return at
 }
 
 // Power asks the BMCs.

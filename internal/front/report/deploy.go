@@ -183,6 +183,16 @@ func rollRows(p *deploy.Plan) []Row {
 		}
 		rows = append(rows, Row{words.T("roll.load"), Size(size), each})
 	}
+	if len(p.Cargo) > 0 {
+		var all int64
+		var to []string
+		for _, c := range p.Cargo {
+			if all += c.Size; !slices.Contains(to, c.Server) {
+				to = append(to, c.Server)
+			}
+		}
+		rows = append(rows, Row{words.T("roll.cargo"), Size(all), words.T("roll.cargo.note", strings.Join(nodes.Fold(to), ","))})
+	}
 	if p.Boot || p.Off {
 		switch {
 		case p.Canary > 0 && p.StopThere:
@@ -243,23 +253,35 @@ func (l Lines) Rollout(p *deploy.Plan, commands []deploy.Command) {
 	for _, left := range p.Left {
 		_ = l.enc.Encode(node{Type: "plan-node", Name: left.Name, Why: whyOf(left.Why)})
 	}
+	cargo := []carried{}
+	for _, c := range p.Cargo {
+		cargo = append(cargo, carried{c.Server, c.Image, c.Size})
+	}
 	run := []string{}
 	for _, c := range commands {
 		run = append(run, command(c))
 	}
 	_ = l.enc.Encode(struct {
-		Type      string   `json:"type"`
-		Kind      string   `json:"kind"`
-		Images    []string `json:"images"`
-		Nodes     int      `json:"nodes"`
-		Left      int      `json:"left"`
-		Busy      int      `json:"jobs"` // How many nodes have some.
-		Canary    int      `json:"canary"`
-		StopThere bool     `json:"stop_after_canary"`
-		Fanout    int      `json:"fanout"`
-		StopAfter int      `json:"stop_after_failures"`
-		Commands  []string `json:"commands"`
-	}{"plan", p.Kind, append([]string{}, Images(p.Plan)...), len(p.Nodes), len(p.Left), p.Busy(), p.Canary, p.StopThere, p.Fanout, p.StopAfter, run})
+		Type      string    `json:"type"`
+		Kind      string    `json:"kind"`
+		Images    []string  `json:"images"`
+		Nodes     int       `json:"nodes"`
+		Left      int       `json:"left"`
+		Busy      int       `json:"jobs"` // How many nodes have some.
+		Canary    int       `json:"canary"`
+		StopThere bool      `json:"stop_after_canary"`
+		Fanout    int       `json:"fanout"`
+		StopAfter int       `json:"stop_after_failures"`
+		Copies    []carried `json:"copies"` // To service nodes, before nodes behind them are taken.
+		Commands  []string  `json:"commands"`
+	}{"plan", p.Kind, append([]string{}, Images(p.Plan)...), len(p.Nodes), len(p.Left), p.Busy(), p.Canary, p.StopThere, p.Fanout, p.StopAfter, cargo, run})
+}
+
+// carried is an osimage that is copied to a service node.
+type carried struct {
+	Server string `json:"server"`
+	Image  string `json:"image"`
+	Size   int64  `json:"size"`
 }
 
 // Rolling follows a task whose nodes are on their way.
@@ -332,6 +354,13 @@ func (r *Rolling) Event(e task.Event) []string {
 		case to == rollout.Stopping && !stopping:
 			return []string{"  " + words.T("roll.stopping", why)}
 		}
+	case task.Did:
+		if rollout.Verb(e.Verb) == rollout.Copy {
+			if why != "" {
+				return line(mark.Failed, []string{e.On}, why)
+			}
+			return line(mark.Done, []string{e.On}, words.T("roll.copied", e.To))
+		}
 	case task.Asked:
 		r.was, r.bad = e, 0
 		return []string{"  " + words.T("roll.asked", e.By, e.About)}
@@ -368,6 +397,9 @@ func (r *Rolling) Sum(over bool) string {
 		if n := counts[string(s)]; n > 0 {
 			parts = append(parts, words.Count(n)+" "+words.T(key))
 		}
+	}
+	if some := r.run.Copying; len(some) > 0 && !over {
+		parts = append(parts, words.T("roll.copying", strings.Join(nodes.Fold(some), ",")))
 	}
 	return strings.Join(parts, ", ")
 }

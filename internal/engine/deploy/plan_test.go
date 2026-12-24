@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,20 @@ type ground struct {
 	ranges  map[string][]string
 	members map[string]string
 	stale   map[string]error // Of images that were not packed again.
+	lacks   map[string]error // Of service nodes, about "new".
+	asked   []xcat.Errand
+	mu      sync.Mutex
+}
+
+func (g *ground) Served(_ context.Context, e xcat.Errand) xcat.Served {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.asked = append(g.asked, e)
+	all := xcat.Served{Loads: map[xcat.LoadedBy]error{}}
+	for _, i := range e.Images {
+		all.Loads[xcat.LoadedBy{TFTP: i.TFTP, Image: i.Name}] = g.lacks[e.Server]
+	}
+	return all
 }
 
 func (g *ground) Site(context.Context) (map[string]string, error) { return g.site, nil }
@@ -132,6 +147,82 @@ func is(t *testing.T, got []string, want ...string) {
 	t.Helper()
 	if !slices.Equal(got, want) {
 		t.Errorf("got\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+// Nodes behind a service node need one that answers, and it has to have the image, or get it.
+func TestAPlanWithServiceNodes(t *testing.T) {
+	lacks := map[string]error{"sn2": reason.New(reason.ServerLacks, "sn2"), "sn3": reason.New(reason.NoKernel, "new")}
+	made := func(site map[string]string) *scene {
+		s := newScene()
+		s.g.site, s.g.lacks = site, lacks
+		s.v.Servers = map[string]error{"sn1": nil, "sn2": nil, "sn3": nil, "sn4": reason.New(reason.SSH, "timed out")}
+		for name, servers := range map[string][]string{"n1": {"sn1"}, "n2": {"sn2"}, "n3": {"sn2", "sn4"}, "n4": {"sn4"}, "n5": {"10.1.1.1"}, "n6": nil, "n7": {"sn3"}} {
+			s.add(name, "old", "old", func(n *look.Node) { n.Servers = servers })
+		}
+		slices.SortFunc(s.v.Nodes, func(a, b look.Node) int { return strings.Compare(a.Name, b.Name) })
+		return s
+	}
+	cargo := func(p *Plan) (all []string) {
+		for _, c := range p.Cargo {
+			all = append(all, c.Image+" to "+c.Server+" for "+strings.Join(c.Nodes, ","))
+		}
+		return all
+	}
+
+	s := made(map[string]string{"sharedtftp": "0"})
+	s.p.Settings.Rollout.ServerFanout = 7
+	p, got, err := s.make(t, want(task.Deploy, "new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	is(t, got, "n1 to=new", "n2 to=new", "n3 to=new", "n5 to=new", "n6 to=new", "n7 to=new", "n4: server-silent: sn4")
+	is(t, cargo(p), "new to sn2 for n2,n3", "new to sn3 for n7")
+	if !p.Copies || p.ServerFanout != 7 || !slices.Equal(p.Nodes[2].Servers, []string{"sn2", "sn4"}) || p.Nodes[3].Servers != nil && len(p.Nodes[3].Servers) > 0 {
+		t.Errorf("got %+v", p.Plan)
+	}
+	if len(s.g.asked) != 3 || s.g.asked[0].Images[0].TFTP != "/tftpboot" {
+		t.Errorf("asked %+v", s.g.asked)
+	}
+	if w := p.Weight(p.Left[0]); w != Missed {
+		t.Errorf("weight %d", w)
+	}
+
+	// The kernel was made again and the image not packed: that is not copied.
+	s = made(map[string]string{"sharedtftp": "0"})
+	s.g.stale = map[string]error{"new": reason.New(reason.NewKernel, "new")}
+	if _, got, err = s.make(t, want(task.Deploy, "new")); err != nil {
+		t.Fatal(err)
+	}
+	is(t, got, "n1 to=new", "n2: new-kernel: new", "n3: new-kernel: new", "n4: server-silent: sn4", "n5: new-kernel: new", "n6: new-kernel: new", "n7: new-kernel: new")
+
+	// All have one folder: then nothing is copied, and one that has not mounted it is left out.
+	s = made(map[string]string{"installloc": "/install"})
+	s.g.lacks = map[string]error{"sn2": lacks["sn2"]} // The kernels are here, and are not looked at there.
+	if p, got, err = s.make(t, want(task.Deploy, "new")); err != nil {
+		t.Fatal(err)
+	}
+	is(t, got, "n1 to=new", "n5 to=new", "n6 to=new", "n7 to=new", "n2: server-lacks: sn2", "n3: server-lacks: sn2", "n4: server-silent: sn4")
+	if p.Copies || len(p.Cargo) > 0 || s.g.asked[0].Images[0].TFTP != "" {
+		t.Errorf("copies %v %v, asked %+v", p.Copies, p.Cargo, s.g.asked[0])
+	}
+
+	// Only the kernels are copied where each has a folder of its own for them.
+	s = made(map[string]string{"installloc": "/install", "sharedtftp": "0"})
+	s.g.lacks = map[string]error{"sn3": lacks["sn3"]}
+	if p, _, err = s.make(t, want(task.Deploy, "new")); err != nil || !p.Copies {
+		t.Error(err, p.Copies)
+	}
+	is(t, cargo(p), "new to sn3 for n7")
+
+	// Without an image, too, a node starts only by one that answers.
+	s = made(nil)
+	if p, got, err = s.make(t, want(task.Reboot, "")); err != nil || len(s.g.asked) > 0 {
+		t.Fatal(err, s.g.asked)
+	}
+	is(t, got[len(got)-1:], "n4: server-silent: sn4")
+	if p.Copies {
+		t.Error("it copies")
 	}
 }
 

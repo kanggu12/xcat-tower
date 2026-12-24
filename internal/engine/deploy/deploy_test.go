@@ -61,6 +61,10 @@ type fake struct {
 	since  time.Time        // From when on they were read.
 	refuse map[string]error // What a hook says.
 	left   int              // How often something from before still runs.
+	// The service nodes, each with the osimages that it has. nil: it does not answer.
+	servers map[string]map[string]bool
+	carried []string
+	slow    bool // A copy takes until it is stopped.
 	// before is called before a node is restarted.
 	kept *os.File
 }
@@ -248,6 +252,38 @@ func (c *fake) Lost(_ context.Context, nodes []*rollout.Node, since time.Time) m
 	return all
 }
 
+func (c *fake) Serving(_ context.Context, servers, images []string) (map[string]Serves, error) {
+	defer c.lock("serving")()
+	if !slices.Equal(images, []string{"new"}) {
+		c.t.Errorf("asked for %v", images)
+	}
+	all := map[string]Serves{}
+	for _, s := range servers {
+		if all[s] = (Serves{Why: reason.New(reason.SSH, "No route to host")}); c.servers[s] != nil {
+			all[s] = Serves{Has: map[string]error{"new": reason.New(reason.ServerLacks, s)}}
+			if c.servers[s]["new"] {
+				all[s] = Serves{Has: map[string]error{"new": nil}}
+			}
+		}
+	}
+	return all, nil
+}
+
+func (c *fake) Carry(ctx context.Context, server, image string) error {
+	if c.slow {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	pass(time.Minute)
+	defer c.lock("carry")()
+	c.carried = append(c.carried, image+" to "+server)
+	if c.servers[server]["full"] {
+		return reason.New(reason.NotCarried, server+": No space left on device")
+	}
+	c.servers[server][image] = true
+	return nil
+}
+
 func (c *fake) Left([]*rollout.Node) bool {
 	defer c.lock("left")()
 	c.left--
@@ -430,6 +466,64 @@ func TestStoppedAndGoneOnWith(t *testing.T) {
 }
 
 // Why a node has not come back is found out when it is given up, and hooks hear of it.
+// The image is copied to the service nodes first, and only nodes behind one that has it go.
+func TestBehindServiceNodes(t *testing.T) {
+	c := newFake(t, some(9)...)
+	c.servers = map[string]map[string]bool{"sn1": {}, "sn2": nil, "sn3": {"full": true}}
+	p := plan(some(9)...)
+	p.Copies = true
+	for i := range p.Nodes {
+		p.Nodes[i].Servers = []string{[]string{"sn1", "sn2", "sn3"}[i%3]}
+	}
+	j := begin(t, c, p)
+	if err := j.run(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	events, err := j.s.Events(p.Task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := rollout.Fold(p, events)
+	for i := range p.Nodes {
+		n := &p.Nodes[i]
+		at, b := run.Nodes[n.Name], c.boxes[n.Name]
+		want := map[string]task.Why{"sn1": {}, "sn2": {Code: reason.ServerSilent, About: "sn2"}, "sn3": {Code: reason.NotCarried, About: "sn3: No space left on device"}}[n.Servers[0]]
+		if at.Why != want || (b.restarts > 0) != (want.Code == "") || b.drain {
+			t.Errorf("%s behind %s: %s %+v, restarted %d times, out %v", n.Name, n.Servers[0], at.State, at.Why, b.restarts, b.drain)
+		}
+	}
+	if n := slices.Index(c.carried, "new to sn1"); n < 0 || slices.Index(c.carried[n+1:], "new to sn1") >= 0 || len(c.carried) != 6 {
+		t.Errorf("carried %v", c.carried)
+	}
+	if len(run.Copying) > 0 {
+		t.Errorf("still copying to %v", run.Copying)
+	}
+}
+
+// Whoever stops the task does not wait for gigabytes.
+func TestACopyIsStopped(t *testing.T) {
+	c := newFake(t, "n01")
+	c.servers, c.slow = map[string]map[string]bool{"sn1": {}}, true
+	p := plan("n01")
+	p.Copies, p.Nodes[0].Servers = true, []string{"sn1"}
+	j := begin(t, c, p)
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		j.ask(rollout.Pause)
+	}()
+	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
+	defer stop()
+	if err := j.run(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Somebody goes on with it, and it is copied then.
+	c.slow = false
+	j.ask(rollout.Resume)
+	if err := j.run(ctx, nil); err != nil || c.boxes["n01"].runs != "new" || len(c.carried) != 1 {
+		t.Errorf("%v, runs %s, carried %v", err, c.boxes["n01"].runs, c.carried)
+	}
+}
+
 func TestWhyANodeIsLost(t *testing.T) {
 	names := some(4)
 	c := newFake(t, names...)

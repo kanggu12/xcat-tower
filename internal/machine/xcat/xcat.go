@@ -40,6 +40,8 @@ type XCAT struct {
 	// Of returns the service nodes of a node, when it is not nil. nodeset has all of them
 	// work at every node, and what one that has nothing to do with it says is left out.
 	Of func(node string) []string
+
+	sums sums
 }
 
 // Environ is the environment xCAT's commands are given, made from this

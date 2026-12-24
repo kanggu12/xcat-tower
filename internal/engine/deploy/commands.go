@@ -86,6 +86,9 @@ func (p *Plan) Commands(set *settings.Settings, name func(node string) string) [
 		}
 	}
 
+	for _, c := range p.Cargo {
+		all = append(all, Command{Nodes: c.Nodes, Line: "rsync " + p.View.Images[c.Image].RootImgDir + " " + c.Server + ":"})
+	}
 	if p.Drain {
 		add(false, slurm(`State=DRAIN Reason="`+queue.Mark("tN", p.Kind)+`"`), ours)
 	}

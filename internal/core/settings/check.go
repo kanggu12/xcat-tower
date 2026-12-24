@@ -82,6 +82,7 @@ func (s *Settings) Check() []Problem {
 	c.least("rollout.canary", s.Rollout.Canary, 1)
 	c.oneOf("rollout.after_canary", s.Rollout.AfterCanary, "go", "stop")
 	c.least("rollout.fanout", s.Rollout.Fanout, 1)
+	c.least("rollout.server_fanout", s.Rollout.ServerFanout, 0)
 	c.least("rollout.stop_after_failures", s.Rollout.StopAfterFailures, 0)
 	c.time("rollout.boot_timeout", s.Rollout.BootTimeout)
 	c.time("rollout.post_timeout", s.Rollout.PostTimeout)

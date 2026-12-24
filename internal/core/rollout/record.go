@@ -1,6 +1,7 @@
 package rollout
 
 import (
+	"slices"
 	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
@@ -83,6 +84,7 @@ type Run struct {
 	Result  string          // "" until it has ended.
 	Hooks   map[string]Result
 	Copied  map[string]Result // How copying an osimage to a service node went, since this process has the task.
+	Copying []string          // The service nodes that get one just now.
 	// Failures are the nodes that failed though they were well before, and Readies those
 	// that are ready, since the task last went on.
 	Failures, Readies int
@@ -118,6 +120,9 @@ func (r *Run) Add(e task.Event) {
 		r.Owner, r.OwnerAt = e.Owner, e.At
 		delete(r.Hooks, Before) // What it looks at can have changed since.
 		clear(r.Copied)
+		r.Copying = nil
+	case task.Does:
+		r.Copying = append(r.Copying, e.On)
 	case task.Asked:
 		r.asked(e)
 	case task.Turns:
@@ -134,6 +139,7 @@ func (r *Run) Add(e task.Event) {
 	case task.Did:
 		if Verb(e.Verb) == Copy {
 			k := copyKey(e.On, e.To)
+			r.Copying = slices.DeleteFunc(r.Copying, func(s string) bool { return s == e.On })
 			r.Copied[k] = Result{At: e.At, Why: task.Why{Code: e.Code, About: e.About}, Times: r.Copied[k].Times + 1}
 			return
 		}

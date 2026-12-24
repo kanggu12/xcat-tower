@@ -94,6 +94,7 @@ type Rollout struct {
 	Canary            int      `toml:"canary"`
 	AfterCanary       string   `toml:"after_canary"`
 	Fanout            int      `toml:"fanout"`
+	ServerFanout      int      `toml:"server_fanout"`       // How many of those behind one service node. 0: as many as fanout.
 	StopAfterFailures int      `toml:"stop_after_failures"` // 0 is 5 nodes or a tenth, whichever is less.
 	BootTimeout       Duration `toml:"boot_timeout"`
 	PostTimeout       Duration `toml:"post_timeout"`

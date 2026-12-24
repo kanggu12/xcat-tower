@@ -769,6 +769,7 @@ func (a *app) roller(ctx context.Context, s *site.Site, records *store.Store, r 
 	}
 	on := &deploy.Site{On: s, Stays: a.maker(s, records, a.out).Stays, Files: was, Output: a.out, Kind: k.Kind, By: k.By, Host: k.Host, Image: image, Task: k.ID,
 		Script: func(step string) ([]byte, error) { return records.File(k.ID, stepFile+step) }}
+	on.For(p)
 	e := &deploy.Engine{Plan: p, Record: r, Cluster: on, Others: r.Others, Hooks: deploy.Hooks(s.Files.Hook, k.Kind), Why: why, Now: time.Now,
 		Say: func(text string) { fmt.Fprintln(a.out, text) }}
 	return e.Run(ctx)

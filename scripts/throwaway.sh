@@ -15,6 +15,7 @@ set -eu
 cd "$(dirname "$0")/.."
 [ $# -gt 0 ] || set -- go test -race -count=1 -tags throwaway ./...
 version=$(sed -n 's/^toolchain go//p' go.mod)
+[ -n "${IMAGE-}" ] || IMAGE=$(docker build -q --build-arg "VERSION=$version" - < scripts/throwaway.Dockerfile)
 files=$(mktemp)
 trap 'rm -f "$files"' EXIT
 # The files as they are now, also those not yet added. What was deleted and not yet committed
@@ -26,5 +27,5 @@ trap 'rm -f "$files"' EXIT
 tar -c -T "$files" | docker run --rm -i \
   --security-opt no-new-privileges --memory 8g --pids-limit 4096 \
   -v xcat-tower-go-mod:/go/pkg/mod -v xcat-tower-go-cache:/root/.cache -e XCAT_TOWER_THROWAWAY=1 \
-  "${IMAGE:-golang:$version-bookworm}" \
+  "$IMAGE" \
   sh -c 'mkdir /src && cd /src && tar -x && git init -q . && exec "$@"' sh "$@"

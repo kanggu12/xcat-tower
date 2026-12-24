@@ -33,7 +33,7 @@ func Servers(n cluster.Node, site map[string]string, here func(string) bool) []s
 type Load struct {
 	cluster.Image
 	Packed Packed // As it is on this machine.
-	TFTP   string // The folder that has the kernels.
+	TFTP   string // The folder that has the kernels. "": the one of this machine has them, and they are not looked at.
 }
 
 // Errand is what is to be looked at on a service node.
@@ -66,10 +66,11 @@ const (
 // rest are the names of files. image is given the folder of an osimage, that with the kernels
 // that nodes load, the packed file, and the names of the kernel and the initrd.
 //
-// One of two files that is newer and as large was copied from the other.
+// One of two files that is newer and as large was copied from the other. NFS can tell the
+// size of a file as it was a minute ago, unless that is opened.
 const look = `boot() { d=$1; shift; for n; do if [ -e "$d/$n" ]; then echo "xt-boot $n $(stat -L -c %Y "$d/$n")"; head -c 65536 "$d/$n" || echo "xt-bad"; echo; else echo "xt-none $n"; fi; done; }
 is() { stat -L -c '%s %Y' "$1" 2>/dev/null; }
-image() { d=$1 t=$2; [ -z "$3" ] || echo "xt-file $(is "$d/$3")"; shift 3
+image() { d=$1 t=$2; [ -z "$3" ] || { (: <"$d/$3"); echo "xt-file $(is "$d/$3")"; } 2>/dev/null; shift 3
 for n; do if [ ! -e "$t/$n" ]; then s=gone; elif [ ! -e "$d/$n" ]; then s=alone
 elif [ "$(stat -L -c %s "$d/$n")" = "$(stat -L -c %s "$t/$n")" ] && { [ "$t/$n" -nt "$d/$n" ] || cmp -s "$d/$n" "$t/$n"; }; then s=same; else s=other; fi
 echo "xt-copy $s $(is "$d/$n")"; done; }
@@ -109,8 +110,10 @@ func (x *XCAT) Served(ctx context.Context, e Errand) Served {
 				packed = filepath.Base(i.Packed.File)
 			}
 			line.WriteString("\necho xt-image " + strconv.Itoa(n) + "; image " + Quote(i.RootImgDir) + " " + Quote(copies(i.TFTP, i.Name)) + " " + Quote(packed))
-			for _, name := range loaded(i.Image) {
-				line.WriteString(" " + Quote(name))
+			if i.TFTP != "" {
+				for _, name := range loaded(i.Image) {
+					line.WriteString(" " + Quote(name))
+				}
 			}
 		}
 		line.WriteString("\necho xt-end")

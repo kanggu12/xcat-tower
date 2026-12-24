@@ -65,6 +65,7 @@ const (
 // same time.
 const (
 	Goes   = "goes"   // Nodes go on to a state. It is there before anything of that state is done.
+	Does   = "does"   // Something is about to be done that is for no single node, and takes long.
 	Did    = "did"    // Something was done to nodes, and Failed has those that it did not work for.
 	Turns  = "turns"  // The task as a whole goes on to another state.
 	Hooked = "hooked" // A command of the site was run.

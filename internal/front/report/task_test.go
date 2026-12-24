@@ -79,6 +79,7 @@ func TestTasksAndHistory(t *testing.T) {
 	x.History(Builds(map[string]*image.Record{
 		"r.1": {Name: "r.1", Recipe: "r", At: noon, Whole: noon, Checked: noon, Files: []image.File{{Name: "rootimg.cpio.gz", Size: 1 << 30}}, Kernel: "6.1", By: "me", Note: "the first"},
 		"r.2": {Name: "r.2", Recipe: "r", At: noon.Add(time.Second), Whole: noon, Rejected: "no driver", Note: "the second"},
+		"r.0": {Name: "r.0", Recipe: "r", Note: "brought, and nobody knows from when"},
 		"a.1": {Name: "a.1", Recipe: "a", At: noon},
 		"a.2": {Name: "a.2", Recipe: "a", At: noon.Add(time.Second), Whole: noon},
 	}, ""), noon.Add(time.Hour))
@@ -91,6 +92,7 @@ func TestTasksAndHistory(t *testing.T) {
 
 ! r.2      rejected     59 min ago                    no driver
 # r.1      ready           1 h ago  1.0G  6.1     me  the first
+! r.0      unfinished                                 brought, and nobody knows from when
 `
 	if b.String() != want {
 		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
@@ -106,7 +108,7 @@ func TestTaskLines(t *testing.T) {
 	l := NewLines(&b)
 	l.Task(doing("", true))
 	l.Event("t7", task.Event{Seq: 3, What: task.Begins, Step: "define"})
-	l.Build(&image.Record{Name: "r.1", Recipe: "r"})
+	l.Build(&image.Record{Name: "r.1", Recipe: "r", From: "r.0"})
 	l.Audit([]store.Entry{{By: "me", Command: []string{"build", "r"}}})
 	l.Done("build", 1, "t7", true, reason.New(reason.NoRoom, "2/1"))
 	lines := strings.Split(strings.TrimSpace(b.String()), "\n")
@@ -114,7 +116,7 @@ func TestTaskLines(t *testing.T) {
 		`"type":"task","id":"t7","kind":"build","state":"running"`, `"type":"event","task":"t7","seq":3`, `"type":"build","name":"r.1"`,
 		`"type":"entry"`, `"type":"result","format":1,"command":"build","exit":1`,
 	} {
-		if !json.Valid([]byte(lines[i])) || !strings.Contains(lines[i], want) || strings.Contains(lines[i], "0001-01-01") && i != 1 && i != 2 && i != 3 {
+		if !json.Valid([]byte(lines[i])) || !strings.Contains(lines[i], want) || strings.Contains(lines[i], "0001-01-01") && i != 1 && i != 3 {
 			t.Errorf("%s is not in %s", want, lines[i])
 		}
 	}

@@ -169,7 +169,11 @@ func (t Text) History(all []*image.Record, now time.Time) {
 		if r.Rejected != "" {
 			say = r.Rejected
 		}
-		rows = append(rows, []string{mark.OfTask(went, t.ASCII) + " " + r.Name, words.T("build." + Fitness(r)), Ago(now.Sub(r.At)), size, r.Kernel, r.By, say})
+		made := "" // Nobody has said when, for one that was brought.
+		if !r.At.IsZero() {
+			made = Ago(now.Sub(r.At))
+		}
+		rows = append(rows, []string{mark.OfTask(went, t.ASCII) + " " + r.Name, words.T("build." + Fitness(r)), made, size, r.Kernel, r.By, say})
 	}
 	table(t.W, "", []column{{"  " + words.T("col.image"), false}, {words.T("col.state"), false}, {words.T("col.made"), true},
 		{words.T("col.size"), true}, {words.T("col.kernel"), false}, {words.T("col.by"), false}, {words.T("col.note"), false}}, rows)
@@ -327,7 +331,7 @@ func (l Lines) Build(r *image.Record) {
 		State    string     `json:"state"`
 		Kind     string     `json:"kind"`
 		Task     string     `json:"task"`
-		At       time.Time  `json:"at"`
+		At       *time.Time `json:"at"` // null for one that was brought, when nobody knows it.
 		Whole    *time.Time `json:"whole_at"`
 		By       string     `json:"by"`
 		Note     string     `json:"note,omitempty"`
@@ -337,7 +341,7 @@ func (l Lines) Build(r *image.Record) {
 		Folder   string     `json:"folder"`
 		Size     int64      `json:"size"`
 		Unpacked int64      `json:"unpacked"`
-	}{"build", r.Name, r.Recipe, r.From, Fitness(r), r.Kind, r.Task, r.At, moment(r.Whole), r.By, r.Note, r.Rejected, r.ID, r.Kernel, r.Folder, r.Packed(), r.Unpacked})
+	}{"build", r.Name, r.Recipe, r.From, Fitness(r), r.Kind, r.Task, moment(r.At), moment(r.Whole), r.By, r.Note, r.Rejected, r.ID, r.Kernel, r.Folder, r.Packed(), r.Unpacked})
 }
 
 // Diff writes the line of a comparison.

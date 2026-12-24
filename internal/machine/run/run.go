@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -37,6 +38,9 @@ type Cmd struct {
 	// Mounts gives it mounts of its own: what it mounts is seen by nobody else, and gone
 	// when it ends, however it ends. It takes root.
 	Mounts bool
+	// Own gives it processes of its own, and a name of the machine. It is the first of
+	// them, and all others are gone when it ends or this program does. It takes root.
+	Own bool
 	// Alone has nothing that the program starts outlive it. Nothing else may run at the
 	// same time: it would be ended too.
 	Alone bool
@@ -134,9 +138,11 @@ func (Local) Run(ctx context.Context, c Cmd) (Result, error) {
 	}
 	// A group of its own: a stopped xdsh must not leave its ssh processes, and
 	// Ctrl-C in this terminal must not reach a nodeset that is half done.
-	p.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if c.Mounts {
-		p.SysProcAttr.Unshareflags = syscall.CLONE_NEWNS // Go keeps what is mounted there from getting out.
+	p.SysProcAttr = Apart(c.Mounts, c.Own)
+	p.SysProcAttr.Setpgid = true
+	if c.Own { // Linux ends it with the thread that started it, so that one has to stay.
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
 	}
 	p.Cancel = func() error { return signalGroup(p.Process.Pid, syscall.SIGTERM) }
 	p.WaitDelay = grace

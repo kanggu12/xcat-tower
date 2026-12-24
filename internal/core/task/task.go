@@ -32,7 +32,7 @@ type Plan struct {
 	At      time.Time `json:"at"`
 	By      string    `json:"by"`      // Who asked for it, by the name from before sudo.
 	Host    string    `json:"host"`    // The management node.
-	Command []string  `json:"command"` // As it was typed, without texts that can hold a secret.
+	Command []string  `json:"command"` // As it was typed.
 	Program string    `json:"program"` // The version of xcat-tower.
 	Images  []string  `json:"images"`  // The osimages that it makes or deletes.
 	From    string    `json:"from,omitempty"`

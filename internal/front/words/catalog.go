@@ -119,6 +119,7 @@ var texts = map[string]string{
 	"why.not-undone":         "it is still assigned %s, which it does not run",
 	"why.no-way-back":        "it stays assigned %s: what it had before is not there any more",
 	"why.not-restarted":      "it was told to restart, and still runs as before",
+	"why.not-ready":          "it cannot work yet: %s",
 	"why.not-back":           "it has not come back. xCAT last heard %s from it",
 	"why.not-back.none":      "it has not come back",
 	"why.not-read":           "it cannot be told how it is: %s",

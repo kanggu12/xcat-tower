@@ -93,6 +93,29 @@ const (
 	NoTask          = "no-task"          // About: the task that there is no record of.
 	NotAtWork       = "not-at-work"      // About: a task that no process works at.
 	NewerRecords    = "newer-records"    // The records are of a later version.
+	GivenBack       = "given-back"       // Somebody gave the node back to the scheduler, or a job is on it again.
+	DownByHand      = "down-by-hand"     // About: why somebody has set the node down in the scheduler.
+	SlurmRestarts   = "slurm-restarts"   // Slurm restarts the node by itself as soon as it has no job.
+	JobsStay        = "jobs-stay"        // About: how many jobs were still there when the time was up.
+	NotAssigned     = "not-assigned"     // About: what a node is assigned after nodeset.
+	AssignedOther   = "assigned-other"   // About: the osimage that somebody else has assigned meanwhile.
+	NotUndone       = "not-undone"       // About: the osimage that a node still has, though it does not run it.
+	NoWayBack       = "no-way-back"      // About: the osimage that a node has, where nothing is known to go back to.
+	NotRestarted    = "not-restarted"    // It was told to, and still is in the boot from before.
+	NotBack         = "not-back"         // About: what xCAT heard last from a node that did not come back.
+	NotRead         = "not-read"         // Nobody can tell how a node is. About: why.
+	XCATSilent      = "xcat-silent"      // xCAT has not told anything for a while.
+	KeepsRestarting = "keeps-restarting" // It has restarted by itself again and again.
+	NoPower         = "no-power"         // About: why the BMC of a node could not be asked.
+	LowReg          = "low-reg"          // About: what Slurm says is missing of a node.
+	NotTaken        = "not-taken"        // About: the state that a node has in the scheduler after it was given back.
+	QueueSilent     = "queue-silent"     // The scheduler has not answered for long.
+	CanaryFailed    = "canary-failed"    // About: the node.
+	NoCanary        = "no-canary"        // There is no node that could go first.
+	CanaryIsReady   = "canary-ready"     // The first nodes are ready, and it was asked to stop there.
+	TooMany         = "too-many"         // About: how many nodes have failed.
+	TooSlow         = "too-slow"         // About: the command that did not end in time.
+	Changed         = "image-changed"    // About: the osimage that is not what it was when the task began.
 	Other           = "error"            // About: the words of whatever failed.
 )
 

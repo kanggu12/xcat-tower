@@ -445,7 +445,16 @@ func (m model) picked() []look.Node {
 			all = append(all, n)
 		}
 	}
-	jobs := func(n look.Node) int { q, _ := n.Queue.Get(); return q.Jobs }
+	jobs := func(n look.Node) int {
+		q, ok := n.Queue.Get()
+		if count, known := q.Jobs.Get(); known {
+			return count
+		}
+		if ok {
+			return 1 << 30 // In use, by nobody knows how many.
+		}
+		return -1
+	}
 	up := func(n look.Node) int64 { r, _ := n.Running.Get(); return r.Since.Unix() }
 	slices.SortStableFunc(all, func(a, b look.Node) int {
 		first := 0

@@ -83,7 +83,11 @@ func NodeRows(v *look.View, n look.Node) []Row {
 	rows = append(rows, Row{i18n.T("node.status"), n.Status, status})
 	switch q, ok := n.Queue.Get(); {
 	case ok:
-		rows = append(rows, Row{i18n.T("node.scheduler"), q.State, strings.TrimSpace(i18n.N("jobs", q.Jobs) + "  " + q.Reason)})
+		note := i18n.Why(q.Jobs.Why())
+		if jobs, ok := q.Jobs.Get(); ok {
+			note = i18n.N("jobs", jobs)
+		}
+		rows = append(rows, Row{i18n.T("node.scheduler"), q.State, strings.TrimSpace(note + "  " + q.Reason)})
 	case n.Queue.IsNone():
 		rows = append(rows, Row{i18n.T("node.scheduler"), i18n.T("node.outside"), ""})
 	case v.QueueErr != nil:

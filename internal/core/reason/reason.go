@@ -30,6 +30,7 @@ const (
 	TwoProfiles  = "two-profiles"    // About: a node, and the two profiles it is in.
 	NoSlurm      = "no-slurm"        // Nodes run slurmd, and Slurm's commands are not here.
 	QueueNames   = "queue-names"     // About: a node's name in the scheduler, where none is the same as in xCAT.
+	JobsHidden   = "jobs-hidden"     // The scheduler says it is in use, and shows no job on it.
 	PowerWord    = "power-word"      // About: what rpower said instead of on or off.
 )
 

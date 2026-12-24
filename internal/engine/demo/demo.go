@@ -159,11 +159,11 @@ func (c *Cluster) Queue(context.Context) (look.Queue, error) {
 		case !strings.HasPrefix(n.Name, "c") && !strings.HasPrefix(n.Name, "gpu"):
 			continue
 		case !c.runs[n.Name].Known():
-			nodes[n.Name] = queue.Node{State: "DOWN+NOT_RESPONDING", Reason: "Not responding [slurm@" + c.now.Add(-2*time.Hour).Format("2006-01-02T15:04:05") + "]"}
+			nodes[n.Name] = queue.Node{State: "DOWN+NOT_RESPONDING", Jobs: fact.Some(0), Reason: "Not responding [slurm@" + c.now.Add(-2*time.Hour).Format("2006-01-02T15:04:05") + "]"}
 		case i%5 == 0:
-			nodes[n.Name] = queue.Node{State: "IDLE"}
+			nodes[n.Name] = queue.Node{State: "IDLE", Jobs: fact.Some(0)}
 		default:
-			nodes[n.Name] = queue.Node{State: "ALLOCATED", Jobs: 1 + i%3}
+			nodes[n.Name] = queue.Node{State: "ALLOCATED", Jobs: fact.Some(1 + i%3)}
 		}
 	}
 	return look.Queue{Kind: "slurm", Nodes: nodes, Name: func(n string) string { return n }}, nil

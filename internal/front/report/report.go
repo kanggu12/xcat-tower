@@ -108,7 +108,7 @@ func Scheduler(v *look.View) string {
 	busy, out := 0, 0
 	for _, n := range v.Nodes {
 		q, _ := n.Queue.Get()
-		if q.Jobs > 0 {
+		if jobs, ok := q.Jobs.Get(); jobs > 0 || !ok && q.Busy() {
 			busy++
 		}
 		if q.Out() {
@@ -131,7 +131,9 @@ func Jobs(n look.Node) string {
 	q, ok := n.Queue.Get()
 	switch {
 	case ok:
-		return i18n.Count(q.Jobs)
+		if jobs, ok := q.Jobs.Get(); ok {
+			return i18n.Count(jobs)
+		}
 	case n.Queue.IsNone():
 		return "-"
 	}

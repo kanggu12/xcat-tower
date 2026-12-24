@@ -12,10 +12,11 @@ func verdict(v *look.View) int {
 		return exitUnknown
 	}
 	for _, n := range v.Nodes {
+		q, listed := n.Queue.Get()
 		switch {
 		// Not knowing weighs more than knowing of a fault: whoever acts on the
 		// others would act on a part of the truth.
-		case n.State == state.Unknown:
+		case n.State == state.Unknown, listed && !q.Jobs.Known():
 			return exitUnknown
 		case n.State.NeedsLook():
 			exit = exitSome

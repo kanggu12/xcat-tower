@@ -73,7 +73,7 @@ type node struct {
 type queued struct {
 	State  string `json:"state"`
 	Reason string `json:"reason"`
-	Jobs   int    `json:"jobs"`
+	Jobs   *int   `json:"jobs"` // null when they are not known. That is not 0.
 	Out    bool   `json:"out"`
 }
 
@@ -89,7 +89,7 @@ func (l Lines) Nodes(v *look.View) {
 			o.StatusAt = &at
 		}
 		if q, ok := n.Queue.Get(); ok {
-			o.Queue = &queued{q.State, q.Reason, q.Jobs, q.Out()}
+			o.Queue = &queued{q.State, q.Reason, pointer(q.Jobs), q.Out()}
 		}
 		_ = l.enc.Encode(o)
 	}

@@ -7,7 +7,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/kanggu12/xcat-tower/internal/core/fact"
 	"github.com/kanggu12/xcat-tower/internal/core/queue"
 	"github.com/kanggu12/xcat-tower/internal/machine/run"
 )
@@ -17,6 +19,7 @@ type fake struct {
 	mu    sync.Mutex
 	nodes string
 	jobs  string
+	later string          // The jobs when they are asked for again, or "" for the same.
 	fails map[string]bool // By a word that is in the command.
 	calls []string
 }
@@ -32,7 +35,11 @@ func (f *fake) Run(_ context.Context, c run.Cmd) (run.Result, error) {
 		}
 	}
 	if strings.Contains(line, "squeue") {
-		return run.Result{Stdout: f.jobs}, nil
+		out := f.jobs
+		if f.later != "" {
+			f.jobs = f.later
+		}
+		return run.Result{Stdout: out}, nil
 	}
 	return run.Result{Stdout: f.nodes}, nil
 }
@@ -49,9 +56,9 @@ func TestNodes(t *testing.T) {
 	}
 	want := map[string]queue.Node{
 		// The reason has the words of a state in it.
-		"cn1": {State: "ALLOCATED+DRAIN", Reason: "xcat-tower t47 State=IDLE a | b [root@2026-12-24T12:53:44]", Jobs: 2},
-		"cn2": {State: "IDLE", Jobs: 1},
-		"cn3": {State: "DOWN", Reason: "broken disk [root@2026-12-24T12:53:44]"},
+		"cn1": {State: "ALLOCATED+DRAIN", Reason: "xcat-tower t47 State=IDLE a | b [root@2026-12-24T12:53:44]", Jobs: fact.Some(2)},
+		"cn2": {State: "IDLE", Jobs: fact.Some(1)},
+		"cn3": {State: "DOWN", Reason: "broken disk [root@2026-12-24T12:53:44]", Jobs: fact.Some(0)},
 	}
 	for name, w := range want {
 		if got[name] != w {
@@ -73,13 +80,33 @@ func TestHalfAnAnswerIsNone(t *testing.T) {
 		{nodes: one, jobs: "1|RUNNING\n"},
 		{nodes: "NodeName=cn1 Arch=x86_64 Cores"},
 		{nodes: "slurm_load_node: something new"},
+		{nodes: ""}, // As if there were no nodes, and each one had no jobs.
+		{nodes: one, jobs: "1|RUNNING|cn2\n"},
 	} {
-		if got, err := (&Slurm{Run: f}).Nodes(t.Context()); err == nil {
+		if got, err := (&Slurm{Run: f, Again: time.Millisecond}).Nodes(t.Context()); err == nil {
 			t.Errorf("%+v: got %+v", f, got)
 		}
 	}
 	if got, err := (&Slurm{Run: &fake{nodes: "No nodes in the system\n"}}).Nodes(t.Context()); err != nil || len(got) != 0 {
 		t.Errorf("no nodes: got %+v, %v", got, err)
+	}
+}
+
+// The two commands run side by side. A job that starts between them is on the node,
+// and not yet in the list of jobs.
+func TestANodeInUseHasAJobOrIsNotKnown(t *testing.T) {
+	for _, state := range []string{"ALLOCATED", "MIXED", "IDLE+COMPLETING", "MIXED*"} {
+		f := &fake{nodes: "NodeName=cn1 State=" + state + "\n", jobs: "\n", later: "1|RUNNING|cn1\n"}
+		got, err := (&Slurm{Run: f, Again: time.Millisecond}).Nodes(t.Context())
+		if err != nil || !fact.Is(got["cn1"].Jobs, 1) || len(f.calls) != 4 {
+			t.Errorf("%s, and the job was there a moment later: %+v, %v, %d calls", state, got, err, len(f.calls))
+		}
+		// The jobs of others are hidden from this user, and stay so.
+		f = &fake{nodes: "NodeName=cn1 State=" + state + "\nNodeName=cn2 State=IDLE\n", jobs: "\n"}
+		got, err = (&Slurm{Run: f, Again: time.Millisecond}).Nodes(t.Context())
+		if err != nil || got["cn1"].Jobs.Known() || !fact.Is(got["cn2"].Jobs, 0) || len(f.calls) != 4 {
+			t.Errorf("%s, and no job is shown: %+v, %v, %d calls", state, got, err, len(f.calls))
+		}
 	}
 }
 
@@ -89,7 +116,7 @@ func TestTheNextControllerIsAsked(t *testing.T) {
 	if got, err := s.Nodes(t.Context()); err != nil || len(got) != 1 {
 		t.Fatalf("got %+v, %v", got, err)
 	}
-	want := "ssh -p 2222 -o BatchMode=yes -o ConnectTimeout=5 -- root@ctl02 PATH=$PATH:/usr/bin:/opt/slurm/bin 'squeue' '-a' '-h' '-o' '%A|%T|%N'"
+	want := "ssh -p 2222 -o BatchMode=yes -o ConnectTimeout=5 -- root@ctl02 PATH=$PATH:/usr/bin:/opt/slurm/bin 'squeue' '--local' '-a' '-h' '-o' '%A|%T|%N'"
 	if !slices.Contains(f.calls, want) {
 		t.Errorf("called\n%s", strings.Join(f.calls, "\n"))
 	}
@@ -111,6 +138,7 @@ func TestExpand(t *testing.T) {
 		"cn[3-1]":                   "error",
 		"cn[a]":                     "error",
 		"cn[1-99999999]":            "error",
+		"cn[0-9223372036854775807]": "error", // One more than that is less than nothing.
 		"a[1-9999]b[1-9999]c[1-99]": "error",
 	} {
 		got, err := expand(list)

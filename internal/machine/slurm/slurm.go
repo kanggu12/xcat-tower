@@ -2,6 +2,7 @@
 package slurm
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,7 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kanggu12/xcat-tower/internal/core/fact"
 	"github.com/kanggu12/xcat-tower/internal/core/queue"
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/machine/run"
 )
 
@@ -29,6 +32,7 @@ type Slurm struct {
 	Env        []string
 	Hosts      []string // The hosts its commands run on, the first that answers. None: this machine.
 	SSHOptions string
+	Again      time.Duration // How long to wait before asking again. 0 is a second.
 }
 
 // Here reports whether this machine has Slurm's commands.
@@ -99,9 +103,54 @@ var (
 	reasonOf = regexp.MustCompile(` Reason=(.*?\[[^\[\]]*@[^\[\]]*\]|.*)`)
 )
 
+// again is how long to wait before asking a second time, when what the two commands
+// say does not go together. A job that started in between is on both by then.
+const again = time.Second
+
 // Nodes returns every node the scheduler has, with the jobs on it, by the name it
 // has there.
 func (s *Slurm) Nodes(ctx context.Context) (map[string]queue.Node, error) {
+	for try := 1; ; try++ {
+		nodes, jobs, err := s.both(ctx)
+		if err != nil {
+			return nil, err
+		}
+		odd := ""
+		for name := range jobs {
+			if _, ok := nodes[name]; !ok {
+				odd = name
+			}
+		}
+		hidden := false
+		for name, n := range nodes {
+			// In use, and no job is shown: the job began or ended just now, or this user
+			// may not see the jobs of others. It must not look free.
+			if n.Jobs = fact.Some(jobs[name]); jobs[name] == 0 && n.Busy() {
+				n.Jobs, hidden = fact.Unknown[int](reason.New(reason.JobsHidden, "")), true
+			}
+			nodes[name] = n
+		}
+		switch {
+		case odd == "" && !hidden:
+			return nodes, nil
+		case try == 1:
+			select {
+			case <-time.After(cmp.Or(s.Again, again)):
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		case odd != "":
+			// Without its state nothing could be said about the node, and nobody would
+			// know that a job is there.
+			return nil, fmt.Errorf("squeue shows a job on %s, which scontrol does not list", odd)
+		}
+		return nodes, nil
+	}
+}
+
+// both asks for the nodes and for the jobs.
+func (s *Slurm) both(ctx context.Context) (map[string]queue.Node, map[string]int, error) {
 	// Side by side: with a controller that is gone, each takes until it gives up.
 	type answered struct {
 		jobs map[string]int
@@ -112,13 +161,19 @@ func (s *Slurm) Nodes(ctx context.Context) (map[string]queue.Node, error) {
 		jobs, err := s.jobs(ctx)
 		second <- answered{jobs, err}
 	}()
-	out, err := s.call(ctx, "scontrol", "show", "nodes", "-o")
+	// Without -a, nodes that are only in hidden partitions are left out. --local keeps
+	// the other clusters of a federation away, where nodes can have the same names.
+	out, err := s.call(ctx, "scontrol", "--local", "-a", "show", "nodes", "-o")
 	jobs := <-second
 	if err != nil { // The other one fails for the same reason then, as a rule.
-		return nil, err
+		return nil, nil, err
 	}
 	if jobs.err != nil { // Without them, a node would look as if it had none.
-		return nil, jobs.err
+		return nil, nil, jobs.err
+	}
+	// A Slurm without nodes says so in words. Nothing at all is no answer.
+	if strings.TrimSpace(out) == "" {
+		return nil, nil, errors.New("scontrol ended with 0 and said nothing")
 	}
 	nodes := map[string]queue.Node{}
 	for line := range strings.Lines(out) {
@@ -130,20 +185,20 @@ func (s *Slurm) Nodes(ctx context.Context) (map[string]queue.Node, error) {
 		name, ok := strings.CutPrefix(first, "NodeName=")
 		state := stateOf.FindStringSubmatch(line)
 		if !ok || name == "" || state == nil {
-			return nil, fmt.Errorf("scontrol: cannot read %q", first)
+			return nil, nil, fmt.Errorf("scontrol: cannot read %q", first)
 		}
-		n := queue.Node{State: state[1], Jobs: jobs.jobs[name]}
+		n := queue.Node{State: state[1]}
 		if r := reasonOf.FindStringSubmatch(line); r != nil {
 			n.Reason = r[1]
 		}
 		nodes[name] = n
 	}
-	return nodes, nil
+	return nodes, jobs.jobs, nil
 }
 
 // jobs counts the jobs that have each node. One that is ending still has it.
 func (s *Slurm) jobs(ctx context.Context) (map[string]int, error) {
-	out, err := s.call(ctx, "squeue", "-a", "-h", "-o", "%A|%T|%N")
+	out, err := s.call(ctx, "squeue", "--local", "-a", "-h", "-o", "%A|%T|%N")
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +283,7 @@ func numbers(item string) ([]string, error) {
 		}
 		a, err1 := strconv.Atoi(from)
 		b, err2 := strconv.Atoi(to)
-		if err1 != nil || err2 != nil || a > b || (b-a+1)*len(tails) > most {
+		if err1 != nil || err2 != nil || a < 0 || a > b || b-a >= most || (b-a+1)*len(tails) > most {
 			return nil, errList
 		}
 		for i := a; i <= b; i++ {

@@ -110,8 +110,18 @@ const again = time.Second
 // Nodes returns every node the scheduler has, with the jobs on it, by the name it
 // has there.
 func (s *Slurm) Nodes(ctx context.Context) (map[string]queue.Node, error) {
+	var hides bool // Slurm does not show this user the jobs of others.
+	asked := make(chan error, 1)
+	go func() { // Side by side with the rest: a controller that is gone is waited for once.
+		var err error
+		hides, err = s.private(ctx)
+		asked <- err
+	}()
 	for try := 1; ; try++ {
 		nodes, jobs, err := s.both(ctx)
+		if try == 1 {
+			err = cmp.Or(err, <-asked)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -125,8 +135,10 @@ func (s *Slurm) Nodes(ctx context.Context) (map[string]queue.Node, error) {
 		for name, n := range nodes {
 			// In use, and no job is shown: the job began or ended just now, or this user
 			// may not see the jobs of others. It must not look free.
-			if n.Jobs = fact.Some(jobs[name]); jobs[name] == 0 && n.Busy() {
-				n.Jobs, hidden = fact.Unknown[int](reason.New(reason.JobsHidden, "")), true
+			n.Jobs = fact.Some(jobs[name])
+			if n.Busy() && (jobs[name] == 0 || hides) { // One of its own beside those of others is not all.
+				n.Jobs = fact.Unknown[int](reason.New(reason.JobsHidden, ""))
+				hidden = hidden || !hides // Asking again shows no more to a user that may not see them.
 			}
 			nodes[name] = n
 		}
@@ -147,6 +159,34 @@ func (s *Slurm) Nodes(ctx context.Context) (map[string]queue.Node, error) {
 		}
 		return nodes, nil
 	}
+}
+
+var (
+	privateOf = regexp.MustCompile(`(?m)^PrivateData\s*=\s*(.*)$`)
+	ownerOf   = regexp.MustCompile(`(?m)^SlurmUser\s*=\s*\S*\((\d+)\)`)
+)
+
+// private reports whether Slurm hides the jobs of others from the user that asks.
+func (s *Slurm) private(ctx context.Context) (bool, error) {
+	out, err := s.call(ctx, "scontrol", "show", "config")
+	if err != nil {
+		return false, err
+	}
+	m := privateOf.FindStringSubmatch(out)
+	if m == nil {
+		return false, errors.New("scontrol show config: no PrivateData in it")
+	}
+	if !strings.Contains(m[1], "jobs") {
+		return false, nil
+	}
+	uid, err := s.call(ctx, "id", "-u")
+	if err != nil {
+		return false, err
+	}
+	// root and Slurm's own user see all of them.
+	uid = strings.TrimSpace(uid)
+	owner := ownerOf.FindStringSubmatch(out)
+	return uid != "0" && (owner == nil || owner[1] != uid), nil
 }
 
 // both asks for the nodes and for the jobs.

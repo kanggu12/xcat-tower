@@ -1,6 +1,7 @@
 package slurm
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"slices"
@@ -20,6 +21,8 @@ type fake struct {
 	nodes string
 	jobs  string
 	later string          // The jobs when they are asked for again, or "" for the same.
+	conf  string          // Of the configuration, or "" for one that hides nothing.
+	uid   string          // Who asks, or "" for root.
 	fails map[string]bool // By a word that is in the command.
 	calls []string
 }
@@ -41,7 +44,23 @@ func (f *fake) Run(_ context.Context, c run.Cmd) (run.Result, error) {
 		}
 		return run.Result{Stdout: out}, nil
 	}
+	switch {
+	case strings.Contains(line, "config"):
+		return run.Result{Stdout: cmp.Or(f.conf, "PrivateData             = none\nSlurmUser               = slurm(981)\n")}, nil
+	case strings.Contains(line, "id"):
+		return run.Result{Stdout: cmp.Or(f.uid, "0") + "\n"}, nil
+	}
 	return run.Result{Stdout: f.nodes}, nil
+}
+
+// again is how many times the nodes were asked for.
+func (f *fake) again() (n int) {
+	for _, c := range f.calls {
+		if strings.Contains(c, "show nodes") {
+			n++
+		}
+	}
+	return n
 }
 
 func TestNodes(t *testing.T) {
@@ -98,14 +117,47 @@ func TestANodeInUseHasAJobOrIsNotKnown(t *testing.T) {
 	for _, state := range []string{"ALLOCATED", "MIXED", "IDLE+COMPLETING", "MIXED*"} {
 		f := &fake{nodes: "NodeName=cn1 State=" + state + "\n", jobs: "\n", later: "1|RUNNING|cn1\n"}
 		got, err := (&Slurm{Run: f, Again: time.Millisecond}).Nodes(t.Context())
-		if err != nil || !fact.Is(got["cn1"].Jobs, 1) || len(f.calls) != 4 {
+		if err != nil || !fact.Is(got["cn1"].Jobs, 1) || f.again() != 2 {
 			t.Errorf("%s, and the job was there a moment later: %+v, %v, %d calls", state, got, err, len(f.calls))
 		}
 		// The jobs of others are hidden from this user, and stay so.
 		f = &fake{nodes: "NodeName=cn1 State=" + state + "\nNodeName=cn2 State=IDLE\n", jobs: "\n"}
 		got, err = (&Slurm{Run: f, Again: time.Millisecond}).Nodes(t.Context())
-		if err != nil || got["cn1"].Jobs.Known() || !fact.Is(got["cn2"].Jobs, 0) || len(f.calls) != 4 {
+		if err != nil || got["cn1"].Jobs.Known() || !fact.Is(got["cn2"].Jobs, 0) || f.again() != 2 {
 			t.Errorf("%s, and no job is shown: %+v, %v, %d calls", state, got, err, len(f.calls))
+		}
+	}
+}
+
+// Slurm can show a user only the user's own jobs. One of those on a node is not all
+// that is there.
+func TestJobsThatAreHiddenAreNotCounted(t *testing.T) {
+	const conf = "PrivateData             = accounts,jobs\nSlurmUser               = slurm(981)\n"
+	const nodes = "NodeName=cn1 State=MIXED\nNodeName=cn2 State=IDLE\n"
+	for uid, hidden := range map[string]bool{"0": false, "981": false, "1000": true, "98": true} {
+		f := &fake{nodes: nodes, jobs: "1|RUNNING|cn1\n", conf: conf, uid: uid}
+		got, err := (&Slurm{Run: f, Again: time.Millisecond}).Nodes(t.Context())
+		if err != nil || got["cn1"].Jobs.Known() == hidden || !fact.Is(got["cn2"].Jobs, 0) {
+			t.Errorf("user %s: got %+v, %v", uid, got, err)
+		}
+	}
+	for _, f := range []*fake{{nodes: nodes, conf: "something new\n"}, {nodes: nodes, conf: conf, fails: map[string]bool{"id": true}}} {
+		if got, err := (&Slurm{Run: f}).Nodes(t.Context()); err == nil {
+			t.Errorf("%+v: got %+v", f, got)
+		}
+	}
+}
+
+// Nodes that are only in hidden partitions, and their jobs, are there too, and the
+// other clusters of a federation are not.
+func TestWhatSlurmIsAsked(t *testing.T) {
+	f := &fake{nodes: "NodeName=cn1 State=IDLE\n"}
+	if _, err := (&Slurm{Run: f}).Nodes(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"scontrol --local -a show nodes -o", "squeue --local -a -h -o %A|%T|%N"} {
+		if !slices.ContainsFunc(f.calls, func(c string) bool { return strings.HasSuffix(c, want) }) {
+			t.Errorf("%q is not in %q", want, f.calls)
 		}
 	}
 }

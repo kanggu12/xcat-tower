@@ -18,6 +18,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
+	"github.com/kanggu12/xcat-tower/internal/machine/disk"
 	"github.com/kanggu12/xcat-tower/internal/machine/inside"
 	"github.com/kanggu12/xcat-tower/internal/machine/run"
 	"github.com/kanggu12/xcat-tower/internal/machine/store"
@@ -271,7 +272,11 @@ func TestAnImageThatIsDeletedIsNotCopied(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	half := &image.Deletion{Name: from.Name, Began: time.Now().Add(time.Minute)} // After it was packed.
+	was, err := disk.Look(from.Folder, "none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	half := &image.Deletion{Name: from.Name, Folder: from.Folder, ID: from.ID, Rootimg: was.Rootimg, Changed: was.Changed, Began: time.Now()}
 	if err := m.Store.SaveDeletion(half); err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +293,18 @@ func TestAnImageThatIsDeletedIsNotCopied(t *testing.T) {
 	if !errors.As(k.Err, &why) || why.Code != reason.BeingDeleted || !m.kept(t, r.Name).Copied.IsZero() || len(rooms.seen) > 0 {
 		t.Errorf("got %v", k.Err)
 	}
-	// Somebody has packed it again since, and it is whole.
+	// Somebody has packed again what was left of it, and that does not make it whole.
+	if err := os.Chtimes(filepath.Join(from.Folder, "rootimg.cpio.gz"), time.Time{}, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Stays(t.Context(), from.Name); !errors.As(err, &why) || why.Code != reason.BeingDeleted {
+		t.Errorf("got %v", err)
+	}
+	// Another rootimg does.
+	rootimg := filepath.Join(from.Folder, "rootimg")
+	if err := errors.Join(os.Rename(rootimg, rootimg+"-old"), os.CopyFS(rootimg, os.DirFS(rootimg+"-old"))); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chtimes(filepath.Join(from.Folder, "rootimg.cpio.gz"), time.Time{}, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
@@ -299,9 +315,26 @@ func TestAnImageThatIsDeletedIsNotCopied(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 	// Nor is another one built from an osimage that goes.
-	if err := m.Store.SaveDeletion(&image.Deletion{Name: "r", Began: time.Now().Add(time.Minute)}); err != nil {
+	goes := &image.Deletion{Name: "r", Began: time.Now()}
+	if err := m.Store.SaveDeletion(goes); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := m.Plan(t.Context(), "r"); !errors.As(err, &why) || why.Code != reason.BeingDeleted {
+		t.Errorf("got %v", err)
+	}
+	// Until all of it was gone, and somebody has defined it again.
+	goes.Undefined = time.Now()
+	if err := m.Store.SaveDeletion(goes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Plan(t.Context(), "r"); err != nil {
+		t.Errorf("got %v", err)
+	}
+	lock, err := m.Store.Sole() // While somebody deletes it, it can be the old one.
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
 	if _, err := m.Plan(t.Context(), "r"); !errors.As(err, &why) || why.Code != reason.BeingDeleted {
 		t.Errorf("got %v", err)
 	}

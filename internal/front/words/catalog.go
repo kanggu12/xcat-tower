@@ -99,7 +99,7 @@ var texts = map[string]string{
 	"why.no-rootimg":        "it has no rootimg any more, but %s is still there. Delete that, and then this image goes",
 	"why.touched":           "it was changed after it was made here. It goes when it is named",
 	"why.continues":         "it is not finished, and commit --continue can go on with it. It goes when it is named",
-	"why.being-deleted":     "%s is being deleted, or was left half gone. xcat-tower prune goes on with it, or genimage and packimage make it anew",
+	"why.being-deleted":     "%s is being deleted, or was left half gone. xcat-tower prune goes on with it when it is named. To make it anew, delete what is left of its rootimg first, and then use genimage and packimage",
 	"why.half-gone":         "only a part of it is gone. Still there: %s",
 	"why.not-gone":          "rmdef has not deleted the definition of %s",
 	"why.assigned-late":     "it is gone, and has just been assigned to %s. They will not start",

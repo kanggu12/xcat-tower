@@ -82,10 +82,9 @@ type Item struct {
 	Root  bool      `json:"root,omitempty"`  // Its rootimg is there.
 	Size  int64     `json:"size,omitempty"`
 	Made  time.Time `json:"made,omitzero"`
-	// When something was last done to one of its files.
-	Changed time.Time `json:"changed,omitzero"`
-	Temps   []string  `json:"temps,omitempty"`  // What newer versions of rmimage delete there, too.
-	Copies  string    `json:"copies,omitempty"` // The folder that nodes load from, when it is there.
+
+	Temps  []string `json:"temps,omitempty"`  // What newer versions of rmimage delete there, too.
+	Copies string   `json:"copies,omitempty"` // The folder that nodes load from, when it is there.
 
 	Record *image.Record `json:"-"` // What is kept about it, when it was made here.
 	Why    error         `json:"-"` // Why it stays, or nil.
@@ -395,7 +394,8 @@ func (w *world) judge(name string, chosen map[string]bool, stale bool) (*Item, e
 		return it, nil
 	}
 	if !it.Named && !it.Rest {
-		if !spare.Ours(w.made[name], now) {
+		// Where a deletion has not come to its end, somebody has done something since.
+		if d.Half() || !spare.Ours(w.made[name], now) {
 			return stays(reason.Touched, "")
 		}
 		if spare.Goes(w.made[name]) {

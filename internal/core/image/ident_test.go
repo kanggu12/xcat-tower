@@ -32,22 +32,28 @@ func TestTheSameFolder(t *testing.T) {
 
 func TestAgain(t *testing.T) {
 	began := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	packed := began.Add(-time.Hour) // By the clock of the disk, and that is all that counts.
+	old, other := Ident{Dev: 1, Ino: 2}, Ident{Dev: 1, Ino: 3}
 	for _, c := range []struct {
-		what string
-		d    *Deletion
-		id   string
-		at   time.Time
-		want bool
+		what    string
+		d       *Deletion
+		id      string
+		at      time.Time
+		rootimg Ident
+		want    bool
 	}{
-		{"nobody deletes it", nil, "u-1", began, false},
-		{"nothing has begun", &Deletion{ID: "u-1"}, "u-2", began, false},
-		{"its packed file is gone", &Deletion{ID: "u-1", Began: began}, "", time.Time{}, false},
-		{"its packed file is still there", &Deletion{ID: "u-1", Began: began}, "u-1", began.Add(-time.Hour), false},
-		{"it has another number", &Deletion{ID: "u-1", Began: began}, "u-2", began.Add(-time.Hour), true},
-		{"it had none that anybody could read", &Deletion{Began: began}, "u-1", began.Add(-time.Hour), false},
-		{"and was packed since", &Deletion{Began: began}, "u-1", began.Add(time.Hour), true},
+		{"nobody deletes it", nil, "u-1", began, other, false},
+		{"nothing has begun", &Deletion{ID: "u-1"}, "u-2", began, other, false},
+		{"its packed file is gone", &Deletion{ID: "u-1", Began: began}, "", time.Time{}, other, false},
+		{"its packed file is still there", &Deletion{ID: "u-1", Began: began, Changed: packed}, "u-1", packed, other, false},
+		{"it has another number", &Deletion{ID: "u-1", Began: began, Changed: packed}, "u-2", packed, other, true},
+		{"it had none that anybody could read", &Deletion{Began: began, Changed: packed}, "u-1", packed, other, false},
+		{"and was packed since", &Deletion{Began: began, Changed: packed}, "u-1", packed.Add(time.Minute), other, true},
+		{"it was packed from what was left", &Deletion{ID: "u-1", Began: began, Rootimg: old}, "u-2", began.Add(time.Hour), old, false},
+		{"it was packed from another folder", &Deletion{ID: "u-1", Began: began, Rootimg: old}, "u-2", began.Add(time.Hour), other, true},
+		{"there is no folder", &Deletion{ID: "u-1", Began: began, Rootimg: old}, "u-2", began.Add(time.Hour), Ident{}, false},
 	} {
-		if c.d.Again(c.id, c.at) != c.want {
+		if c.d.Again(c.id, c.at, c.rootimg) != c.want {
 			t.Errorf("%s: not %v", c.what, c.want)
 		}
 	}

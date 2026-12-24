@@ -30,11 +30,13 @@ func Rest(d *image.Deletion, now Found) bool {
 	switch {
 	case !d.Half() || now.Folder != d.Folder:
 		return false
+	case now.Defined && !d.Undefined.IsZero(): // The definition that it had is gone, or nobody knows.
+		return false
 	case now.Ident.Ino == 0: // The folder goes last, so a definition without one is a new one.
 		return !now.Defined || d.Ino == 0
 	case !now.Same(d.Ident), now.Rootimg.Ino != 0 && !now.Rootimg.Same(d.Rootimg), now.In > d.In:
 		return false
-	case now.ID != "" && d.ID != "" && now.ID != d.ID, now.Changed.After(d.Began):
+	case now.ID != "" && d.ID != "" && now.ID != d.ID, now.Changed.After(d.Changed):
 		return false
 	}
 	return !slices.ContainsFunc(now.Files, func(f string) bool { return !slices.Contains(d.Files, f) })

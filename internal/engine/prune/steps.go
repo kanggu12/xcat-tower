@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/kanggu12/xcat-tower/internal/core/cluster"
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/spare"
@@ -77,23 +79,22 @@ func (p *Pruner) delete(ctx context.Context, o Order, shown *Item, say func(stri
 		return err
 	}
 
+	before := w.deletions[name] // What an earlier process has written down, or nil.
 	d := now.Deletion
 	d.Task, d.By, d.At = p.Task, shown.By, p.Now().UTC()
 	if now.Rest {
-		d = *w.deletions[name] // What it was before anything of it was gone.
+		d = *before // What it was before anything of it was gone.
 		d.Task = p.Task
 	}
 	// Nothing new begins with the image once this is there. What has begun before that is
-	// seen by reading everything again.
-	if err := p.Store.SaveDeletion(&d); err != nil {
-		return err
-	}
-	// untouched takes it back, for an image that nothing was done to.
-	untouched := func(why error) error {
-		if !d.Began.IsZero() {
-			return why
+	// seen by reading everything again. An image that is half gone has that already.
+	if !before.Half() {
+		if err := p.Store.SaveDeletion(&d); err != nil {
+			return err
 		}
-		if err := p.Store.DropDeletion(name); err != nil {
+	}
+	untouched := func(why error) error {
+		if err := p.back(name, before); err != nil {
 			return err
 		}
 		return why
@@ -113,12 +114,20 @@ func (p *Pruner) delete(ctx context.Context, o Order, shown *Item, say func(stri
 
 	// From here on it goes to its end, whoever wants to stop it: an rmimage that is cut
 	// off ends with 0 and leaves half an image.
-	err = p.finish(context.WithoutCancel(ctx), again, last, &d, say)
+	err = p.finish(context.WithoutCancel(ctx), again, last, before, &d, say)
 	var stays *kept
 	if err == nil || errors.As(err, &stays) {
 		return err
 	}
 	return work.Stands(err)
+}
+
+// back has on record what was there before, for an image that nothing was done to.
+func (p *Pruner) back(name string, before *image.Deletion) error {
+	if before == nil {
+		return p.Store.DropDeletion(name)
+	}
+	return p.Store.SaveDeletion(before)
 }
 
 // tidy forgets what is written down about images that nothing is to be done with any more:
@@ -130,8 +139,16 @@ func (w *world) tidy() error {
 			continue
 		}
 		if d.Half() {
-			now := w.Machine.Packed(w.images[name])
-			if id, _ := now.ID.Get(); !d.Again(id, now.At) {
+			i, defined := w.images[name]
+			if !defined {
+				continue
+			}
+			rootimg, err := disk.Rootimg(i.RootImgDir)
+			if err != nil {
+				continue // Something else has its name, so it is not made again.
+			}
+			now := w.Machine.Packed(i)
+			if id, _ := now.ID.Get(); !d.Again(id, now.At, rootimg) {
 				continue
 			}
 		}
@@ -143,24 +160,26 @@ func (w *world) tidy() error {
 	return nil
 }
 
-// finish deletes an image that nothing speaks for any more.
-func (p *Pruner) finish(ctx context.Context, w *world, last *Item, d *image.Deletion, say func(string) error) error {
+// finish deletes an image that nothing speaks for any more. before is what was on record
+// about it, and d is what will be.
+func (p *Pruner) finish(ctx context.Context, w *world, last *Item, before, d *image.Deletion, say func(string) error) error {
 	name := last.Name
 	if last.Root {
 		if err := say("rmimage"); err != nil {
 			return err // Nothing has begun, and the next one forgets it.
 		}
-		if err := p.files(ctx, w, last, d); err != nil {
+		if err := p.files(ctx, w, last, before, d); err != nil {
 			return err
 		}
-	} else if err := p.began(d); err != nil {
+	} else if err := p.began(before, d); err != nil {
 		return err
 	}
+	var others *kept // Why its definition stays, though nothing else of it does.
 	if _, defined := w.images[name]; defined {
 		if err := say("rmdef"); err != nil {
 			return err
 		}
-		if err := p.undefine(ctx, last); err != nil {
+		if err := p.undefine(ctx, last, d); err != nil && !errors.As(err, &others) {
 			return err
 		}
 	}
@@ -185,6 +204,9 @@ func (p *Pruner) finish(ctx context.Context, w *world, last *Item, d *image.Dele
 	if err := say(stays); err != nil { // In the place of the last command.
 		return err
 	}
+	if others != nil {
+		return others
+	}
 	return p.late(ctx, w, last)
 }
 
@@ -207,31 +229,26 @@ func (w *world) still(ctx context.Context, shown *Item, chosen map[string]bool, 
 }
 
 // began writes down that files of an image can be missing from now on.
-func (p *Pruner) began(d *image.Deletion) error {
-	if !d.Began.IsZero() {
-		return p.Store.SaveDeletion(d)
-	}
+func (p *Pruner) began(before, d *image.Deletion) error {
 	d.Began = p.Now().UTC()
 	err := p.Store.SaveDeletion(d)
 	if err != nil { // Nothing is done without that, so the image is as it was.
-		_ = p.Store.DropDeletion(d.Name)
+		_ = p.back(d.Name, before)
 	}
 	return err
 }
 
 // files has xCAT delete the files of an image, and finds out whether they are gone.
-func (p *Pruner) files(ctx context.Context, w *world, i *Item, d *image.Deletion) error {
-	fresh := d.Began.IsZero()
-	if err := p.began(d); err != nil {
+func (p *Pruner) files(ctx context.Context, w *world, i *Item, before, d *image.Deletion) error {
+	if err := p.began(before, d); err != nil {
 		return err
 	}
-	// untouched is for an image that was whole, and still is.
 	untouched := func(why error) error {
-		if !fresh {
-			return why
-		}
-		if err := p.Store.DropDeletion(i.Name); err != nil {
+		if err := p.back(i.Name, before); err != nil {
 			return err
+		}
+		if before.Half() { // It is no more whole than it was.
+			return why
 		}
 		return &kept{why}
 	}
@@ -255,10 +272,11 @@ func (p *Pruner) files(ctx context.Context, w *world, i *Item, d *image.Deletion
 	if len(left) == 0 { // Whatever it said.
 		return nil
 	}
-	if refused {
+	if refused { // That is only what it says, so all of the image has to be there.
 		now, err := disk.Look(i.Folder, xcat.Stage(p.Host))
-		if err == nil && now.Ident.Same(i.Ident) && now.Rootimg.Same(i.Rootimg) && now.In >= i.In && slices.Equal(now.Loads, i.Files) {
-			if now.Changed.Equal(i.Changed) && now.In == i.In {
+		if err == nil && now.Ident.Same(i.Ident) && now.Rootimg.Same(i.Rootimg) && now.In >= i.In &&
+			!slices.ContainsFunc(i.Files, func(f string) bool { return !slices.Contains(now.Loads, f) }) {
+			if now.Changed.Equal(i.Changed) && now.In == i.In && len(now.Loads) == len(i.Files) {
 				return untouched(ended)
 			}
 			return untouched(reason.New(reason.Replaced, i.Name)) // By whoever has the lock.
@@ -296,27 +314,37 @@ func (p *Pruner) is(ctx context.Context, i *Item) error {
 	return err
 }
 
-// undefine deletes the definition of an image, and makes sure that it is gone.
-func (p *Pruner) undefine(ctx context.Context, i *Item) error {
+// undefine deletes the definition of an image, and makes sure that it is gone. It returns
+// a kept for one that is not of this image any more.
+func (p *Pruner) undefine(ctx context.Context, i *Item, d *image.Deletion) error {
 	name := i.Name
 	attrs, err := p.Machine.Definition(ctx, name)
 	if err != nil {
 		return err
 	}
 	if attrs["rootimgdir"] != i.Folder { // rmimage can take long, and somebody has another use for the name.
-		return reason.New(reason.Replaced, name)
+		return &kept{reason.New(reason.Replaced, name)}
+	}
+	// Whoever goes on after this process has ended must not take away a new one.
+	d.Undefined = p.Now().UTC()
+	if err := p.Store.SaveDeletion(d); err != nil {
+		return err
 	}
 	ended := p.Machine.Undefine(ctx, name, p.Out)
 	images, err := p.Machine.Images(ctx)
 	if err != nil {
 		return err
 	}
-	for _, i := range images {
-		if i.Name == name {
-			return failed(reason.NotGone, name, ended)
+	if !slices.ContainsFunc(images, func(i cluster.Image) bool { return i.Name == name }) {
+		return nil
+	}
+	if ended != nil { // It is still the old one.
+		d.Undefined = time.Time{}
+		if err := p.Store.SaveDeletion(d); err != nil {
+			return err
 		}
 	}
-	return nil
+	return failed(reason.NotGone, name, ended)
 }
 
 // late finds out whether somebody has assigned an image in the last moment: nodes would

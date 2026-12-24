@@ -79,6 +79,11 @@ func Look(folder, stage string) (*Files, error) {
 			} else if err != nil {
 				return nil, err
 			}
+			var times unix.Stat_t
+			if err := unix.Lstat(at, &times); err != nil {
+				return nil, &fs.PathError{Op: "lstat", Path: at, Err: err}
+			}
+			f.changed(times)
 			if d.Type()&fs.ModeSymlink != 0 {
 				to, err := filepath.EvalSymlinks(at)
 				if err != nil {
@@ -87,13 +92,10 @@ func Look(folder, stage string) (*Files, error) {
 				if filepath.Dir(to) == f.Real { // When that one is gone it leads to nothing, and stays.
 					return nil, reason.New(reason.OddFile, at)
 				}
-			}
-			var st unix.Stat_t
-			if err := unix.Lstat(at, &st); err != nil {
-				return nil, &fs.PathError{Op: "lstat", Path: at, Err: err}
-			}
-			if t := time.Unix(st.Ctim.Unix()).UTC(); t.After(f.Changed) {
-				f.Changed = t
+				if err := unix.Stat(at, &times); err != nil {
+					return nil, &fs.PathError{Op: "stat", Path: at, Err: err}
+				}
+				f.changed(times)
 			}
 			f.Loads = append(f.Loads, name)
 		default:
@@ -101,6 +103,26 @@ func Look(folder, stage string) (*Files, error) {
 		}
 	}
 	return f, nil
+}
+
+// changed takes note of when something was done to one of the files.
+func (f *Files) changed(st unix.Stat_t) {
+	if t := time.Unix(st.Ctim.Unix()).UTC(); t.After(f.Changed) {
+		f.Changed = t
+	}
+}
+
+// Rootimg returns what the system knows the rootimg of an image by, or nothing when there
+// is none.
+func Rootimg(folder string) (image.Ident, error) {
+	if !filepath.IsAbs(folder) { // An osimage can be without one.
+		return image.Ident{}, nil
+	}
+	id, err := Know(filepath.Join(folder, "rootimg"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return image.Ident{}, nil
+	}
+	return id, err
 }
 
 // Left returns which files of an image are still there that every rmimage deletes. loads

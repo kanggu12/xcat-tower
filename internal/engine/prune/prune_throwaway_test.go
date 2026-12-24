@@ -294,9 +294,18 @@ func TestWhatIsNotAsItWasShownStays(t *testing.T) {
 		"it was packed again":  func(f *fake) { f.write(f.folder("r.1")+"/rootimg.cpio.gz", "id-new") },
 		"a file came to it":    func(f *fake) { f.write(f.folder("r.1")+"/rootimg.cpio.gz.bak", "mine") },
 		"its folder was moved": func(f *fake) { f.move("r.1", "r.9"); f.images["r.1"]["rootimgdir"] = f.folder("r.9") },
+		// These look the same by the names of the files and by the number.
+		"another kernel": func(f *fake) { f.write(f.folder("r.1")+"/kernel", "k2") },
+		"another rootimg": func(f *fake) {
+			f.move("r.1/rootimg", "old")
+			f.write(f.folder("r.1")+"/rootimg/etc/os-release", "os")
+			f.write(f.folder("r.1")+"/rootimg/bin/sh", "sh")
+		},
+		"more in its rootimg": func(f *fake) { f.write(f.folder("r.1")+"/rootimg/opt/new", "new") },
 	} {
 		f, p := site(t)
 		o, _ := p.plan(t, Order{}, "r.1")
+		time.Sleep(20 * time.Millisecond) // The clock of the files is not that fine.
 		do(f)
 		before := f.tree()
 		f.kept(t, p, o, what, reason.Replaced)
@@ -568,6 +577,39 @@ func TestHowRmimageEndsIsNotWhatItDid(t *testing.T) {
 	}
 }
 
+// It says that it did nothing, and that is not so.
+func TestARefusalThatIsNone(t *testing.T) {
+	for what, do := range map[string]func(f *fake){
+		"a file is gone":          func(f *fake) { f.drops("r.1/kernel") },
+		"its number is gone":      func(f *fake) { f.drops("r.1/rootimg.cpio.gz") },
+		"something in it is gone": func(f *fake) { f.move("r.1/rootimg/bin", "x") },
+		"its rootimg is gone":     func(f *fake) { f.move("r.1/rootimg", "x") },
+		"its rootimg is another": func(f *fake) {
+			f.move("r.1/rootimg", "x")
+			f.write(f.folder("r.1")+"/rootimg/a/b", "")
+			f.write(f.folder("r.1")+"/rootimg/c/d", "")
+		},
+		"its folder is another one": func(f *fake) { f.move("r.1", "x"); f.put("r.1") },
+	} {
+		f, p := site(t)
+		o, _ := p.plan(t, Order{})
+		f.refuses = true
+		f.during = func(at string) {
+			if at == "refused" {
+				f.during = nil
+				do(f)
+			}
+		}
+		k := p.run(t, t.Context(), o)
+		if len(k.Steps) != 1 || code(k.Err) != reason.HalfGone {
+			t.Errorf("%s: got %v after %d steps", what, k.Err, len(k.Steps))
+		}
+		if d, err := p.Store.Deletion("r.1"); !d.Half() || err != nil {
+			t.Errorf("%s: kept is %+v, %v", what, d, err)
+		}
+	}
+}
+
 // From above the image looks whole, and it is not.
 func TestAnRmimageThatDies(t *testing.T) {
 	f, p := site(t)
@@ -621,9 +663,15 @@ func TestGoingOn(t *testing.T) {
 		{"files that older versions leave", func(f *fake, d *image.Deletion) {
 			f.empty("r.1")
 			f.write(f.folder("r.1")+"/rootimg-statelite.gz", "x")
-			d.Files, d.Began = append(d.Files, "rootimg-statelite.gz"), time.Now()
+			d.Files, d.Changed = append(d.Files, "rootimg-statelite.gz"), time.Now()
 		}, []string{"rmdef r.1"}, ""},
 		{"all but the folder", func(f *fake, _ *image.Deletion) { f.empty("r.1"); delete(f.images, "r.1") }, nil, ""},
+		{"it was to be undefined, and defined again", func(f *fake, d *image.Deletion) { f.empty("r.1"); d.Undefined = time.Now() }, nil, reason.Touched},
+		{"it was undefined", func(f *fake, d *image.Deletion) {
+			f.empty("r.1")
+			delete(f.images, "r.1")
+			d.Undefined = time.Now()
+		}, nil, ""},
 		{"all, and nobody wrote it down", func(f *fake, _ *image.Deletion) { f.empty("r.1"); f.drop("r.1"); delete(f.images, "r.1") }, nil, ""},
 		{"the definition, and the files are there", func(f *fake, _ *image.Deletion) { delete(f.images, "r.1") }, nil, reason.Orphan},
 		{"another folder has the name", func(f *fake, _ *image.Deletion) { f.move("r.1", "x"); f.put("r.1") }, nil, reason.Touched},
@@ -664,7 +712,11 @@ func TestGoingOn(t *testing.T) {
 
 // begun is what is written down about an image before anything of it is gone.
 func (f *fake) begun(name string) *image.Deletion {
-	return &image.Deletion{Name: name, Folder: f.folder(name), Ident: know(f.t, f.folder(name)), Rootimg: know(f.t, f.folder(name)+"/rootimg"), In: 2, ID: "id-" + name,
+	files, err := disk.Look(f.folder(name), "none")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return &image.Deletion{Changed: files.Changed, Name: name, Folder: f.folder(name), Ident: know(f.t, f.folder(name)), Rootimg: know(f.t, f.folder(name)+"/rootimg"), In: 2, ID: "id-" + name,
 		Files: []string{"initrd-stateless.gz", "kernel", "rootimg.cpio.gz", "rootimg.cpio.gz.sha256"}, Began: time.Now()}
 }
 
@@ -716,6 +768,8 @@ func TestOldMarksAreForgotten(t *testing.T) {
 		}
 	}
 	time.Sleep(20 * time.Millisecond)
+	f.move("mine/rootimg", "x")
+	f.write(f.folder("mine")+"/rootimg/bin/sh", "sh")
 	f.write(f.folder("mine")+"/rootimg.cpio.gz", "id-new")
 	// r.3 is still one of the last two, and r.4 no more.
 	o, stay := p.plan(t, Order{})
@@ -728,6 +782,101 @@ func TestOldMarksAreForgotten(t *testing.T) {
 	all, err := p.Store.Deletions()
 	if err != nil || all["mine"] != nil || all["r.3"] != nil || !all["r.4"].Half() || all["r.1"].Gone.IsZero() {
 		t.Errorf("kept is %v, %v", all, err)
+	}
+}
+
+// What is left of an image is not whole again because somebody has packed it. Only another
+// rootimg is.
+func TestPackedFromWhatWasLeft(t *testing.T) {
+	f, p := site(t)
+	if err := p.Store.SaveDeletion(f.begun("mine")); err != nil {
+		t.Fatal(err)
+	}
+	f.drops("mine/rootimg/bin/sh")
+	time.Sleep(20 * time.Millisecond)
+	f.write(f.folder("mine")+"/rootimg.cpio.gz", "id-new")
+	o, _ := p.plan(t, Order{})
+	if k := p.run(t, t.Context(), o); k.Result != task.OK {
+		t.Fatal(k.Err)
+	}
+	if d, err := p.Store.Deletion("mine"); !d.Half() || err != nil {
+		t.Errorf("it is said to be whole: %+v, %v", d, err)
+	}
+	f.move("mine/rootimg", "x")
+	f.write(f.folder("mine")+"/rootimg/bin/sh", "sh")
+	if o, _ = p.plan(t, Order{}, "r.3"); p.run(t, t.Context(), o).Result != task.OK {
+		t.Error("r.3 did not go")
+	}
+	if d, err := p.Store.Deletion("mine"); d != nil || err != nil {
+		t.Errorf("it is still said to be half gone: %+v, %v", d, err)
+	}
+}
+
+// Somebody names an image that is half gone and that somebody has touched since. As long as
+// nothing more is done to it, what is on record stays as it is.
+func TestHalfGoneStaysOnRecord(t *testing.T) {
+	for what, do := range map[string]func(f *fake, p *Pruner){
+		"something cannot be read again": func(f *fake, p *Pruner) {
+			f.during = func(at string) {
+				if at == "users" { // It is the last thing that is asked before the second reading.
+					f.fail["site"] = errors.New("no xcatd")
+				}
+			}
+		},
+		"the folder is used": func(f *fake, _ *Pruner) { f.users = []string{"vim (7)"} },
+		"rmimage refuses":    func(f *fake, _ *Pruner) { f.refuses = true },
+		"it gets another folder meanwhile": func(f *fake, _ *Pruner) {
+			f.during = func(at string) {
+				if at == "definition" {
+					f.images["mine"]["rootimgdir"] = f.folder("r.1")
+				}
+			}
+		},
+	} {
+		f, p := site(t)
+		d := f.begun("mine")
+		if err := p.Store.SaveDeletion(d); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+		f.write(f.folder("mine")+"/kernel", "touched")
+		o, stay := p.plan(t, Order{}, "mine")
+		if o.names() != "mine" || o.Images[0].Rest {
+			t.Fatalf("%s: %s would go, and %v stay", what, o.names(), stay)
+		}
+		do(f, p)
+		if k := p.run(t, t.Context(), o); k.Result != task.Broke {
+			t.Errorf("%s: got %s", what, k.Result)
+		}
+		now, err := p.Store.Deletion("mine")
+		if err != nil || !now.Half() || !now.Began.Equal(d.Began) || !now.Changed.Equal(d.Changed) {
+			t.Errorf("%s: kept is %+v, %v", what, now, err)
+		}
+	}
+}
+
+// The name of an image that is gone was given to another one, and that one stays.
+func TestTheNameOfOneThatIsGone(t *testing.T) {
+	f, p := site(t)
+	d := f.begun("mine")
+	d.Gone = noon
+	if err := p.Store.SaveDeletion(d); err != nil {
+		t.Fatal(err)
+	}
+	o, _ := p.plan(t, Order{}, "mine")
+	f.refuses = true
+	if k := p.run(t, t.Context(), o); k.Result != task.Broke {
+		t.Errorf("got %s", k.Result)
+	}
+	if now, err := p.Store.Deletion("mine"); err != nil || now == nil || !now.Gone.Equal(noon) {
+		t.Errorf("kept is %+v, %v", now, err)
+	}
+	f.refuses = false
+	if k := p.run(t, t.Context(), o); k.Result != task.OK {
+		t.Errorf("got %s", k.Result)
+	}
+	if now, err := p.Store.Deletion("mine"); err != nil || now == nil || !now.Gone.After(noon) || now.Undefined.IsZero() {
+		t.Errorf("kept is %+v, %v", now, err)
 	}
 }
 
@@ -867,8 +1016,15 @@ func TestADefinitionOfSomebodyElse(t *testing.T) {
 		}
 	}
 	k := p.run(t, t.Context(), o)
-	if code(k.Err) != reason.Replaced || f.images["r.1"] == nil || !slices.Equal(f.did, []string{"rmimage r.1"}) {
+	if code(k.Err) != reason.Replaced || f.images["r.1"] == nil || !slices.Equal(f.did, []string{"rmimage r.1", "rmimage r.2", "rmdef r.2"}) {
 		t.Errorf("got %v, did %v", k.Err, f.did)
+	}
+	// The files are gone, and the name is that of another image now.
+	if goes, err := p.Store.Deleting("r.1"); goes || err != nil {
+		t.Errorf("it is still being deleted: %v", err)
+	}
+	if _, err := os.Lstat(f.folder("r.1")); err == nil {
+		t.Error("its folder is still there")
 	}
 }
 

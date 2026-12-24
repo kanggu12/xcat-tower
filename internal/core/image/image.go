@@ -73,24 +73,31 @@ type Deletion struct {
 	Name   string `json:"name"`
 	Folder string `json:"folder"` // Its rootimgdir.
 	Ident
-	ID      string    `json:"id,omitempty"` // IMAGEUUID. It is in one of the first files that go.
-	Files   []string  `json:"files,omitempty"`
-	Rootimg Ident     `json:"rootimg,omitzero"` // The folder in it that is packed, when it is there.
-	In      int       `json:"in,omitempty"`     // How many things there were right in that.
-	Task    string    `json:"task,omitempty"`
-	By      string    `json:"by,omitempty"`
-	At      time.Time `json:"at,omitzero"`
-	Began   time.Time `json:"began,omitzero"` // From here on, files of it can be missing.
-	Gone    time.Time `json:"gone,omitzero"`
+	ID      string   `json:"id,omitempty"` // IMAGEUUID. It is in one of the first files that go.
+	Files   []string `json:"files,omitempty"`
+	Rootimg Ident    `json:"rootimg,omitzero"` // The folder in it that is packed, when it is there.
+	In      int      `json:"in,omitempty"`     // How many things there were right in that.
+	// When something was last done to one of the files. The disk can be on another machine,
+	// and this is by the clock of that one, as all the times of its files are.
+	Changed   time.Time `json:"changed,omitzero"`
+	Task      string    `json:"task,omitempty"`
+	By        string    `json:"by,omitempty"`
+	At        time.Time `json:"at,omitzero"`
+	Began     time.Time `json:"began,omitzero"`     // From here on, files of it can be missing.
+	Undefined time.Time `json:"undefined,omitzero"` // From here on, a definition can be a new one.
+	Gone      time.Time `json:"gone,omitzero"`
 }
 
 // Half reports whether an image can be neither used nor taken for deleted.
 func (d *Deletion) Half() bool { return d != nil && !d.Began.IsZero() && d.Gone.IsZero() }
 
 // Again reports whether somebody has made an image again after a part of it was gone. id is
-// the number that it has now, and at when it was packed.
-func (d *Deletion) Again(id string, at time.Time) bool {
-	return d.Half() && id != "" && (d.ID != "" && id != d.ID || at.After(d.Began))
+// the number that it has now, at when it was packed, and rootimg the folder that was
+// packed. The one that rmimage has begun with does not get whole again: genimage installs
+// into it, and leaves out every package that is on record there.
+func (d *Deletion) Again(id string, at time.Time, rootimg Ident) bool {
+	return d.Half() && rootimg.Ino != 0 && !rootimg.Same(d.Rootimg) &&
+		id != "" && (d.ID != "" && id != d.ID || at.After(d.Changed))
 }
 
 // PackedAs are the files that packimage makes, in the order that xCAT looks for them. It

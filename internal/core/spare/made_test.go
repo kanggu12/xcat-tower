@@ -68,6 +68,15 @@ func TestRest(t *testing.T) {
 		{"only a definition, and there was no more", func(d *image.Deletion, f *Found) {
 			d.Ident, *f = image.Ident{}, Found{Folder: f.Folder, Defined: true}
 		}, true},
+		{"it was defined again, and there was no more", func(d *image.Deletion, f *Found) {
+			d.Ident, d.Undefined, *f = image.Ident{}, noon, Found{Folder: f.Folder, Defined: true}
+		}, false},
+		{"it was defined again", func(d *image.Deletion, f *Found) {
+			d.Undefined, f.Files, f.ID, f.Rootimg, f.In = noon, nil, "", image.Ident{}, 0
+		}, false},
+		{"its definition is gone, and only the folder is there", func(d *image.Deletion, f *Found) {
+			d.Undefined, f.Files, f.ID, f.Rootimg, f.In, f.Defined = noon, nil, "", image.Ident{}, 0, false
+		}, true},
 		{"another folder is defined", func(_ *image.Deletion, f *Found) { f.Folder = "/install/x" }, false},
 		{"another folder has its name", func(_ *image.Deletion, f *Found) { f.Ident.Ino = 9 }, false},
 		{"another rootimg", func(_ *image.Deletion, f *Found) { f.Rootimg.Ino = 9 }, false},
@@ -75,10 +84,10 @@ func TestRest(t *testing.T) {
 		{"more in its rootimg", func(_ *image.Deletion, f *Found) { f.In = 21 }, false},
 		{"it was packed again", func(_ *image.Deletion, f *Found) { f.ID = "u-2" }, false},
 		{"a file that was not there", func(_ *image.Deletion, f *Found) { f.Files = append(f.Files, "rootimg.cpio.xz") }, false},
-		{"a file was written since", func(_ *image.Deletion, f *Found) { f.Changed = noon.Add(time.Second) }, false},
+		{"a file was written since", func(_ *image.Deletion, f *Found) { f.Changed = f.Changed.Add(time.Second) }, false},
 	} {
-		d := &image.Deletion{Name: "i", Folder: "/install/i", Ident: image.Ident{Dev: 1, Ino: 2, Born: noon}, Rootimg: image.Ident{Dev: 1, Ino: 3, Born: noon}, In: 20, ID: "u-1", Files: []string{"kernel", "rootimg.cpio.gz"}, Began: noon}
-		f := Found{Folder: d.Folder, Ident: d.Ident, Rootimg: d.Rootimg, In: d.In, ID: d.ID, Packed: true, Files: slices.Clone(d.Files), Defined: true, Changed: noon.Add(-time.Hour)}
+		d := &image.Deletion{Name: "i", Folder: "/install/i", Ident: image.Ident{Dev: 1, Ino: 2, Born: noon}, Rootimg: image.Ident{Dev: 1, Ino: 3, Born: noon}, In: 20, ID: "u-1", Files: []string{"kernel", "rootimg.cpio.gz"}, Changed: noon.Add(-time.Hour), Began: noon}
+		f := Found{Folder: d.Folder, Ident: d.Ident, Rootimg: d.Rootimg, In: d.In, ID: d.ID, Packed: true, Files: slices.Clone(d.Files), Defined: true, Changed: d.Changed}
 		c.change(d, &f)
 		if Rest(d, f) != c.want {
 			t.Errorf("%s: not %v", c.what, c.want)

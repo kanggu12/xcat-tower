@@ -187,9 +187,18 @@ func (m *Maker) stays(i cluster.Image, site map[string]string) error {
 		return err
 	}
 	i.RootImgDir = xcat.ImageDir(i, site)
+	rootimg, err := disk.Rootimg(i.RootImgDir)
+	if err != nil {
+		return errors.Join(reason.New(reason.BeingDeleted, i.Name), err)
+	}
 	now := m.Machine.Packed(i)
-	if id, _ := now.ID.Get(); d.Again(id, now.At) {
+	if id, _ := now.ID.Get(); d.Again(id, now.At, rootimg) {
 		return nil // Somebody has made it again since, by xCAT's own means.
+	}
+	if !d.Undefined.IsZero() { // All of its files were gone before that, and it is defined again.
+		if busy, err := m.Store.Pruning(); err != nil || !busy {
+			return err
+		}
 	}
 	return reason.New(reason.BeingDeleted, i.Name)
 }

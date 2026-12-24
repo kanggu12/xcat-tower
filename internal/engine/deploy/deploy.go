@@ -45,12 +45,12 @@ type Places struct {
 	Loading map[string]bool
 }
 
-// Start is a node that is to be restarted.
+// Start is a node that is to be restarted or switched off.
 type Start struct {
 	*rollout.Node
 	On     fact.Of[bool] // Whether it is on, by its BMC.
 	UEFI   bool
-	Within bool // From within: its BMC does not answer.
+	Within bool // It is told to do it itself, and not its BMC.
 }
 
 // Call is a time that hooks are for, and what they are told.
@@ -75,6 +75,7 @@ type Cluster interface {
 	// Assign gives nodes an osimage. fresh has the kernel copied to where nodes load it.
 	Assign(ctx context.Context, nodes []*rollout.Node, image string, fresh bool) map[string]error
 	Start(ctx context.Context, nodes []Start) map[string]error
+	Halt(ctx context.Context, nodes []Start) map[string]error
 	Leave(ctx context.Context, nodes []*rollout.Node) map[string]error
 	Prepare(ctx context.Context, nodes []*rollout.Node) map[string]error
 	Hook(ctx context.Context, c Call) error
@@ -380,15 +381,21 @@ func (e *Engine) deed(ctx context.Context, w rollout.Work) func() task.Event {
 		return func() task.Event { return did(c.Leave(ctx, nodes)) }
 	case rollout.Prepare:
 		return func() task.Event { return did(c.Prepare(ctx, nodes)) }
-	case rollout.Restart:
-		starts := make([]Start, len(nodes))
+	case rollout.Restart, rollout.Halt:
+		starts, do := make([]Start, len(nodes)), c.Start
+		if w.Verb == rollout.Halt {
+			do = c.Halt
+		}
 		for i, n := range nodes {
 			s := e.world.Nodes[n.Name]
 			live, up := s.Live.Get()
 			starts[i] = Start{Node: n, On: s.Power, UEFI: up && live.UEFI || !up && n.UEFI, Within: !s.Power.Known() && up && n.InNode}
+			if w.Verb == rollout.Halt { // A clean way down, unless that was tried.
+				starts[i].Within = up && e.run.Nodes[n.Name].Did[rollout.Halt].Times == 0
+			}
 		}
 		sure := e.sure(starts)
-		return func() task.Event { return did(start(whole, c, starts, sure, 10*e.tick())) }
+		return func() task.Event { return did(last(whole, c, starts, sure, 10*e.tick(), do)) }
 	default:
 		call := e.call(w)
 		return func() task.Event {
@@ -448,7 +455,7 @@ func (e *Engine) back(ctx context.Context, nodes []*rollout.Node) map[string]err
 	}))
 }
 
-// sure are the nodes among some that must have no jobs when they are restarted, and
+// sure are the nodes among some that must have no jobs when they go down, and
 // whether those that are there may be ended.
 func (e *Engine) sure(nodes []Start) map[*rollout.Node]bool {
 	all := map[*rollout.Node]bool{}
@@ -460,9 +467,9 @@ func (e *Engine) sure(nodes []Start) map[*rollout.Node]bool {
 	return all
 }
 
-// start restarts nodes. For those that the scheduler has it is looked once more whether a
+// last has nodes go down. For those that the scheduler has it is looked once more whether a
 // job has come: between the last look and this one a person can have given a node back.
-func start(ctx context.Context, c Cluster, nodes []Start, sure map[*rollout.Node]bool, pause time.Duration) map[string]error {
+func last(ctx context.Context, c Cluster, nodes []Start, sure map[*rollout.Node]bool, pause time.Duration, do func(context.Context, []Start) map[string]error) map[string]error {
 	failed := map[string]error{}
 	if len(sure) > 0 {
 		asked := slices.Collect(maps.Keys(sure))
@@ -484,9 +491,11 @@ func start(ctx context.Context, c Cluster, nodes []Start, sure map[*rollout.Node
 			}
 		}
 	}
-	for n, err := range c.Start(ctx, slices.DeleteFunc(slices.Clone(nodes), func(n Start) bool { return failed[n.Name] != nil })) {
-		failed[n] = err
+	some := slices.DeleteFunc(slices.Clone(nodes), func(n Start) bool { return failed[n.Name] != nil })
+	if len(some) == 0 {
+		return failed
 	}
+	maps.Copy(failed, do(ctx, some))
 	return failed
 }
 

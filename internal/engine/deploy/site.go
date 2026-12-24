@@ -298,12 +298,68 @@ func (s *Site) Assign(ctx context.Context, nodes []*rollout.Node, image string, 
 // ways are the commands that a site has in place of xCAT's, for nodes of one profile.
 func (s *Site) ways(profile string) settings.Power { return s.On.Files.Profile[profile].Power }
 
+// down is how a node is told to go down by itself. It answers before that, and does it a
+// moment later.
+func down(line string) string {
+	return "nohup sh -c " + xcat.Quote("sleep 3; "+line) + " >/dev/null 2>&1 &"
+}
+
+// tell runs a line on nodes after which they do not answer any more.
+func (s *Site) tell(ctx context.Context, nodes []string, line string) map[string]error {
+	failed := map[string]error{}
+	for n, a := range s.On.Shell(ctx, nodes, down(line), time.Minute) {
+		if is, ok := a.Get(); !ok {
+			failed[n] = reason.New(reason.TooSlow, "ssh") // It may have been told.
+		} else if is.Exit != 0 {
+			failed[n] = reason.New(reason.Refused, is.Last())
+		}
+	}
+	return failed
+}
+
+// Halt has nodes switch themselves off, or their BMCs do it.
+func (s *Site) Halt(ctx context.Context, nodes []Start) map[string]error {
+	var within, plain []string
+	of := map[string][]string{} // By the profile whose command it is.
+	for _, n := range nodes {
+		switch {
+		case n.Within:
+			within = append(within, n.Name)
+		case len(s.ways(n.Profile).Off) > 0:
+			of[n.Profile] = append(of[n.Profile], n.Name)
+		default:
+			plain = append(plain, n.Name)
+		}
+	}
+	failed := map[string]error{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	do := func(some []string, how func() map[string]error) {
+		if len(some) == 0 {
+			return
+		}
+		wg.Go(func() {
+			got := how()
+			mu.Lock()
+			defer mu.Unlock()
+			maps.Copy(failed, got)
+		})
+	}
+	do(within, func() map[string]error { return s.tell(ctx, within, "systemctl poweroff || shutdown -h now") })
+	do(plain, func() map[string]error { return s.On.Turn(ctx, plain, false) })
+	for profile, some := range of {
+		do(some, func() map[string]error { return s.On.Order(ctx, some, s.ways(profile).Off) })
+	}
+	wg.Wait()
+	return failed
+}
+
 // Startable reports whether a node can be started from here.
 func Startable(p settings.Power, mgt string) bool {
 	return len(p.Reboot) > 0 || len(p.On) > 0 || xcat.Starts(mgt)
 }
 
-// Start has nodes boot from the network.
+// Start has nodes boot from the network, or from their disks.
 func (s *Site) Start(ctx context.Context, nodes []Start) map[string]error {
 	failed := map[string]error{}
 	of := map[string][]Start{} // By their profile.
@@ -323,17 +379,7 @@ func (s *Site) Start(ctx context.Context, nodes []Start) map[string]error {
 		maps.Copy(failed, some)
 	}
 	for profile, some := range within {
-		// It answers before it goes down, and does that a moment later.
-		line := "nohup sh -c " + xcat.Quote("sleep 3; "+s.On.Files.Profile[profile].WhenBMCSilent) + " >/dev/null 2>&1 &"
-		wg.Go(func() {
-			for n, a := range s.On.Shell(ctx, some, line, time.Minute) {
-				if is, ok := a.Get(); !ok {
-					add(map[string]error{n: reason.New(reason.TooSlow, "ssh")}) // It may have been told.
-				} else if is.Exit != 0 {
-					add(map[string]error{n: reason.New(reason.Refused, is.Last())})
-				}
-			}
-		})
+		wg.Go(func() { add(s.tell(ctx, some, s.On.Files.Profile[profile].WhenBMCSilent)) })
 	}
 	var plain []xcat.Target
 	for profile, some := range of {
@@ -342,7 +388,7 @@ func (s *Site) Start(ctx context.Context, nodes []Start) map[string]error {
 			continue
 		}
 		for _, n := range some {
-			plain = append(plain, xcat.Target{Name: n.Name, Mgt: n.Mgt, UEFI: n.UEFI})
+			plain = append(plain, xcat.Target{Name: n.Name, Mgt: n.Mgt, UEFI: n.UEFI, Disk: n.Disk})
 		}
 	}
 	if len(plain) > 0 {
@@ -372,7 +418,7 @@ func (s *Site) custom(ctx context.Context, nodes []Start, p settings.Power) map[
 		maps.Copy(failed, s.On.Order(ctx, some, command))
 	}
 	if len(p.Netboot) > 0 {
-		order(p.Netboot, func(Start) bool { return true })
+		order(p.Netboot, func(n Start) bool { return !n.Disk })
 		for n, err := range failed { // They were not told to restart, for certain.
 			failed[n] = reason.New(reason.Refused, err.Error())
 		}

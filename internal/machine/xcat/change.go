@@ -53,6 +53,7 @@ type Target struct {
 	Name string
 	Mgt  string // What xCAT handles it with.
 	UEFI bool   // It was started by UEFI, and has to be again.
+	Disk bool   // It starts from where its BIOS has it, and is not told to use the network.
 }
 
 // start is how xCAT starts a node from the network, by its mgt.
@@ -71,7 +72,7 @@ var starts = map[string]start{"ipmi": byBMC, "openbmc": byBMC, "hmc": byHMC, "iv
 // Starts reports whether nodes with this mgt can be started from the network.
 func Starts(mgt string) bool { return starts[mgt] != never }
 
-// Start has nodes boot from the network, whether they are on or off. It returns why it did
+// Start has nodes boot, from the network but for Disk, whether they are on or off. It returns why it did
 // not work, for those nodes. An error of reason.TooSlow is one that leaves open whether the
 // node was told.
 //
@@ -87,6 +88,10 @@ func (x *XCAT) Start(ctx context.Context, nodes []Target) map[string]error {
 			case how == never:
 				if !uefi {
 					failed[n.Name] = fmt.Errorf("xCAT has no way to start a node with mgt=%s from the network", n.Mgt)
+				}
+			case n.Disk:
+				if !uefi {
+					kinds[always] = append(kinds[always], n.Name)
 				}
 			case how != byBMC:
 				if !uefi {

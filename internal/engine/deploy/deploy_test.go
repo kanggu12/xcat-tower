@@ -43,6 +43,7 @@ type box struct {
 	reason                string
 	jobs                  int
 	silent                bool // Its BMC.
+	off, hangs            bool
 	sick                  bool // It does not get ready.
 	restarts, readied     int
 }
@@ -135,7 +136,7 @@ func (c *fake) Power(_ context.Context, nodes []*rollout.Node) map[string]fact.O
 	defer c.lock("power")()
 	all := map[string]fact.Of[bool]{}
 	for _, n := range nodes {
-		if all[n.Name] = fact.Some(true); c.boxes[n.Name].silent {
+		if all[n.Name] = fact.Some(!c.boxes[n.Name].off); c.boxes[n.Name].silent {
 			all[n.Name] = fact.Unknown[bool](reason.New(reason.Refused, "timeout"))
 		}
 	}
@@ -188,6 +189,26 @@ func (c *fake) Start(_ context.Context, nodes []Start) map[string]error {
 		b.boot, b.runs, b.up = b.boot+1, b.boots, now().Add(4*time.Minute)
 	}
 	return nil
+}
+
+func (c *fake) Halt(_ context.Context, nodes []Start) map[string]error {
+	pass(2 * time.Second)
+	defer c.lock("halt")()
+	failed := map[string]error{}
+	for _, n := range nodes {
+		b := c.boxes[n.Name]
+		if b.jobs > 0 || !b.drain && !n.Outside {
+			c.t.Errorf("%s is switched off with %d jobs, out %v", n.Name, b.jobs, b.drain)
+		}
+		switch {
+		case n.Within && b.hangs: // It says that it does it.
+		case !n.Within && b.silent:
+			failed[n.Name] = reason.New(reason.Refused, "timeout")
+		default:
+			b.off, b.up = true, now().Add(1000*time.Hour)
+		}
+	}
+	return failed
 }
 
 func (c *fake) Leave(context.Context, []*rollout.Node) map[string]error { return nil }
@@ -503,6 +524,28 @@ func TestNobodyAnswers(t *testing.T) {
 	j.want("done, ready 3")
 }
 
+// Nodes are asked to switch themselves off first, and then their BMCs.
+func TestSwitchedOff(t *testing.T) {
+	names := some(5)
+	c := newFake(t, names...)
+	c.boxes["n01"].hangs, c.boxes["n02"].silent = true, true
+	p := plan(names...)
+	p.Assign, p.Boot, p.Back, p.Off, p.Canary = false, false, false, true, 0
+	j := begin(t, c, p)
+	if err := j.run(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	j.want("done, ready 5")
+	for n, b := range c.boxes {
+		if !b.off || !b.drain || b.assigned != "old" || b.restarts > 0 {
+			t.Errorf("%s: %+v", n, b)
+		}
+	}
+	if c.asked["halt"] != 3 || c.asked["places"] > 0 { // Four, the fifth, and the BMC of the one that hangs.
+		t.Errorf("asked %v", c.asked)
+	}
+}
+
 // A person gives a node back in the moment in which it is about to be restarted.
 func TestTheLastLook(t *testing.T) {
 	n := &rollout.Node{Name: "n01"}
@@ -513,12 +556,12 @@ func TestTheLastLook(t *testing.T) {
 	c.boxes["n04"].drain, c.boxes["n04"].jobs = true, 1
 	nodes := []Start{{Node: n}, {Node: &rollout.Node{Name: "n02"}}, {Node: &rollout.Node{Name: "n03"}}, {Node: &rollout.Node{Name: "n04", Cut: true}}}
 	e := &Engine{Plan: &rollout.Plan{Drain: true}, run: &rollout.Run{Resumed: true}}
-	got := start(t.Context(), c, nodes, e.sure(nodes), 0)
+	got := last(t.Context(), c, nodes, e.sure(nodes), 0, c.Start)
 	if len(got) != 3 || got["n01"].Error() != "given-back" || got["n02"].Error() != "given-back" || c.boxes["n03"].restarts != 1 {
 		t.Errorf("got %v", got)
 	}
 	c.mute = true
-	if got := start(t.Context(), c, nodes, e.sure(nodes), 0); len(got) != 4 || c.boxes["n03"].restarts != 1 {
+	if got := last(t.Context(), c, nodes, e.sure(nodes), 0, c.Start); len(got) != 4 || c.boxes["n03"].restarts != 1 {
 		t.Errorf("got %v", got)
 	}
 }

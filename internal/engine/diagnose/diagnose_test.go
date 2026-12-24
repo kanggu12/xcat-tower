@@ -3,6 +3,7 @@
 package diagnose
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -35,6 +36,9 @@ type one struct {
 	silent bool
 	power  fact.Of[bool]
 	server string // The one that starts it.
+	far    string // What a service node has in its logs, or
+	farWhy error  // why it does not say it.
+	zone   *time.Location
 	queue  string
 	says   map[string]xcat.Answer // By a word in what is asked.
 	noAsk  error                  // Of its addresses.
@@ -45,7 +49,7 @@ func (o *one) Nodes(ctx context.Context) ([]cluster.Node, error) {
 	i := slices.IndexFunc(all, func(n cluster.Node) bool { return n.Name == "c001" })
 	n := all[i]
 	n.Status, n.StatusAt, n.TFTPServer = o.status, o.since, o.server
-	return []cluster.Node{n}, err
+	return []cluster.Node{n, {Name: "sn1"}}, err
 }
 
 func (o *one) Running(ctx context.Context, names []string, _ func(map[string]fact.Of[state.Running])) map[string]fact.Of[state.Running] {
@@ -72,6 +76,15 @@ func (o *one) Queue(context.Context) (look.Queue, error) {
 
 func (o *one) Addresses(context.Context, []string) ([]boot.Who, error) {
 	return []boot.Who{{Name: "c001", MACs: []string{"52:54:00:78:01:13"}, IPs: []string{"10.78.1.13"}}}, o.noAsk
+}
+
+func (o *one) Range(context.Context, string) ([]string, error) { return []string{"c001"}, nil }
+
+func (o *one) LogsOf(_ context.Context, server string, who []boot.Who, files []string, _ time.Time) ([]string, *time.Location, error) {
+	if server != "sn1" || len(who) != 1 || who[0].Name != "c001" || !slices.Contains(files, "/var/log/messages") {
+		return nil, nil, fmt.Errorf("asked %s for %v in %v", server, who, files)
+	}
+	return strings.Split(o.far, "\n"), cmp.Or(o.zone, time.Local), o.farWhy
 }
 
 func (o *one) Members(context.Context) (map[string]string, error) {
@@ -125,7 +138,11 @@ func TestLook(t *testing.T) {
 			want: "console-says it had no initrd(0,0); kernel-silent"},
 		"it is on its way":            {is: one{status: "powering-on", power: on, silent: true}, log: "badinitrd.log"},
 		"its console is from before":  {is: one{status: "powering-on", power: on, silent: true, since: now.Add(-3 * time.Hour)}, log: "badinitrd.log", console: "badinitrd.console", written: time.Hour, want: "kernel-silent"},
-		"another server starts it":    {is: one{status: "booted", power: on, silent: true, server: "sn1"}, want: "elsewhere sn1"},
+		"another server starts it":    {is: one{status: "booted", power: on, silent: true, server: "10.9.9.9"}, want: "elsewhere 10.9.9.9"},
+		"a service node starts it":    {is: one{status: "netbooting", power: on, silent: true, server: "sn1", far: "noroot.log"}, want: "file-refused 404 *"},
+		"in another time zone":        {is: one{status: "netbooting", power: on, silent: true, server: "sn1", far: "nodhcp.log", zone: time.FixedZone("", 5*3600+1800)}, want: "no-offer network prov0: no free leases"},
+		"its logs cannot be read":     {is: one{status: "booted", power: on, silent: true, server: "sn1", farWhy: reason.New(reason.CutShort, "")}, want: "logs-unread sn1: cut-short"},
+		"and what is known here":      {is: one{status: "powering-on", power: on, silent: true, server: "sn1", farWhy: reason.New(reason.CutShort, "")}, log: "nokernel.log", want: "file-refused 404 *"},
 		"it cannot be told from logs": {is: one{status: "booted", power: on, silent: true, noAsk: reason.New(reason.Refused, "lsdef")}, want: "refused lsdef"},
 		"Slurm has put it out":        {is: one{status: "booted", power: on, queue: "Node unexpectedly rebooted"}, log: "good.log", want: "slurm-out Node unexpectedly rebooted"},
 		"a step does not pass": {is: one{status: "booted", power: on, says: map[string]xcat.Answer{"mountpoint": {Exit: 1, Said: []string{"not mounted"}}, "last": {Exit: 1}}}, log: "good.log",
@@ -137,6 +154,9 @@ func TestLook(t *testing.T) {
 			root := t.TempDir()
 			if c.is.Cluster = demo.New(now, 20); c.is.since.IsZero() {
 				c.is.since = now.Add(-10 * time.Minute)
+			}
+			if c.is.far != "" {
+				c.is.far = shifted(t, c.is.far, now.Add(-3*time.Minute).In(cmp.Or(c.is.zone, time.Local)))
 			}
 			ends := now.Add(-3 * time.Minute)
 			if c.log != "" {
@@ -187,14 +207,26 @@ func TestLost(t *testing.T) {
 			put(t, filepath.Join(root, "var/log/consoles/c001"), read(t, c.console), ends)
 		}
 		d := Doctor{On: &one{Cluster: demo.New(now, 20)}, Set: settings.Default(), Now: func() time.Time { return now }, Root: root}
-		got := d.Lost(t.Context(), []string{"c001"}, now.Add(-time.Hour))["c001"]
+		none := func(string) []string { return nil }
+		got := d.Lost(t.Context(), []string{"c001"}, none, now.Add(-time.Hour))["c001"]
 		if text := fmt.Sprint(got); c.want == "" && got != nil || !strings.HasPrefix(text, c.want) {
 			t.Errorf("%s: got %q", name, text)
 		}
 		// What was before it was restarted is of no use.
-		if got := d.Lost(t.Context(), []string{"c001"}, now.Add(-time.Minute)); len(got) != 0 && c.console == "" {
+		if got := d.Lost(t.Context(), []string{"c001"}, none, now.Add(-time.Minute)); len(got) != 0 && c.console == "" {
 			t.Errorf("%s: got %v from before", name, got)
 		}
+	}
+}
+
+// One behind a service node has its trace there.
+func TestLostBehindAServiceNode(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	o := &one{Cluster: demo.New(now, 20), far: shifted(t, "noroot.log", now.Add(-3*time.Minute))}
+	d := Doctor{On: o, Set: settings.Default(), Now: func() time.Time { return now }, Root: t.TempDir()}
+	got := d.Lost(t.Context(), []string{"c001"}, func(string) []string { return []string{"sn1"} }, now.Add(-time.Hour))["c001"]
+	if got == nil || !strings.HasPrefix(got.Error(), "file-refused: 404 ") {
+		t.Errorf("got %v", got)
 	}
 }
 

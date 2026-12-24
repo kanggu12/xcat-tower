@@ -42,6 +42,10 @@ func NewReader(nodes []Who, now time.Time) *Reader {
 	return r
 }
 
+// In has the lines that follow come from a machine of another time zone. Most logs do not
+// say of which zone they are.
+func (r *Reader) In(zone *time.Location) { r.now = r.now.In(zone) }
+
 // Events is what was found about a node.
 func (r *Reader) Events(node string) []Event { return r.found[node] }
 

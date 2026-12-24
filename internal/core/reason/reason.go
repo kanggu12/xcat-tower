@@ -77,6 +77,7 @@ const (
 	WentSilent      = "went-silent"      // About: when its start was done.
 	NoTrace         = "no-trace"         // About: since when the logs were read.
 	Elsewhere       = "elsewhere"        // About: the service node that starts a node.
+	LogsUnread      = "logs-unread"      // About: the service node whose logs could not be read, and why.
 	ConsoleSays     = "console-says"     // About: a line, or what a rule of the site makes of it.
 	UnitsFailed     = "units-failed"     // About: their names.
 	LeftOut         = "left-out"         // About: the task that has left a node out of the scheduler, and has ended.

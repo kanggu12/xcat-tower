@@ -125,7 +125,11 @@ func (s *Site) Lost(ctx context.Context, nodes []*rollout.Node, since time.Time)
 	d := diagnose.Doctor{On: s.On, Set: s.On.Files.Settings, Rules: rules, Now: time.Now}
 	var found map[string]error
 	var wg sync.WaitGroup
-	wg.Go(func() { found = d.Lost(ctx, names(nodes), since) })
+	servers := map[string][]string{}
+	for _, n := range nodes {
+		servers[n.Name] = n.Servers
+	}
+	wg.Go(func() { found = d.Lost(ctx, names(nodes), func(n string) []string { return servers[n] }, since) })
 	power := s.Power(ctx, nodes)
 	wg.Wait()
 	for n, on := range power {

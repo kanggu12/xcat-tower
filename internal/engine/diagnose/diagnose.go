@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/boot"
@@ -38,6 +39,7 @@ type Source interface {
 	Addresses(ctx context.Context, names []string) ([]boot.Who, error)
 	Shell(ctx context.Context, names []string, line string, limit time.Duration) map[string]fact.Of[xcat.Answer]
 	Members(ctx context.Context) (map[string]string, error)
+	LogsOf(ctx context.Context, server string, who []boot.Who, files []string, since time.Time) ([]string, *time.Location, error)
 }
 
 // Doctor makes diagnoses.
@@ -97,7 +99,7 @@ func (d *Doctor) Look(ctx context.Context, noderange string) (*look.View, []Find
 	if len(found) == 0 {
 		return v, nil, nil
 	}
-	d.logs(ctx, found, names, d.since(found))
+	d.logs(ctx, found, names, d.since(found), v.Servers)
 	touched, err := d.Records.Touched(names)
 	if err != nil {
 		return nil, nil, err
@@ -124,13 +126,18 @@ func (d *Doctor) Look(ctx context.Context, noderange string) (*look.View, []Find
 }
 
 // Lost finds out what has become of nodes that were restarted at some time and have not
-// come back: what says most for each of which something is known.
-func (d *Doctor) Lost(ctx context.Context, names []string, since time.Time) map[string]error {
+// come back: what says most for each of which something is known. servers are the service
+// nodes of a node.
+func (d *Doctor) Lost(ctx context.Context, names []string, servers func(node string) []string, since time.Time) map[string]error {
 	found := make([]Finding, len(names))
+	asked := map[string]error{}
 	for i, n := range names {
-		found[i].Name, found[i].State = n, state.NoAnswer
+		found[i].Name, found[i].State, found[i].Servers = n, state.NoAnswer, servers(n)
+		for _, s := range found[i].Servers {
+			asked[s] = nil
+		}
 	}
-	d.logs(ctx, found, names, since)
+	d.logs(ctx, found, names, since, asked)
 	all := map[string]error{}
 	for i := range found {
 		f := &found[i]
@@ -186,8 +193,10 @@ func (d *Doctor) since(found []Finding) time.Time {
 	return since
 }
 
-// logs reads what the logs have about the last start of nodes since then.
-func (d *Doctor) logs(ctx context.Context, found []Finding, names []string, since time.Time) {
+// logs reads what the logs have about the last start of nodes since then: those of this
+// machine, and those of the service nodes that start them. servers has the ones that can be
+// asked, each with why it does not answer.
+func (d *Doctor) logs(ctx context.Context, found []Finding, names []string, since time.Time, servers map[string]error) {
 	fail := func(err error) {
 		for i := range found {
 			found[i].Since, found[i].LogsErr = since, err
@@ -205,6 +214,7 @@ func (d *Doctor) logs(ctx context.Context, found []Finding, names []string, sinc
 	}
 	r := boot.NewReader(who, d.Now())
 	_, err = logs.Read(ctx, d.Root, since, func(line string) time.Time { at, _ := r.When(line); return at }, r.Line)
+	far := d.far(ctx, r, found, who, since, servers)
 	size := sizes(site)
 	for i := range found {
 		f := &found[i]
@@ -216,11 +226,62 @@ func (d *Doctor) logs(ctx context.Context, found []Finding, names []string, sinc
 			}
 		}
 		f.Start = boot.Last(here)
-		f.Start.Whole(size)
-		if server := cmp.Or(f.TFTPServer, f.ServiceNode); server != "" && !d.On.Here(ctx, server) {
-			f.LogsErr = reason.New(reason.Elsewhere, server)
+		var why *reason.Reason
+		if !errors.As(f.Loads, &why) || why.Code != reason.ServerLacks { // Its files have other sizes than those here.
+			f.Start.Whole(size)
+		}
+		for _, s := range f.Servers {
+			f.LogsErr = cmp.Or(f.LogsErr, far[s])
 		}
 	}
+}
+
+// far reads the logs of the service nodes, and returns why those of some could not be.
+func (d *Doctor) far(ctx context.Context, r *boot.Reader, found []Finding, who []boot.Who, since time.Time, servers map[string]error) map[string]error {
+	known := make(map[string]boot.Who, len(who))
+	for _, w := range who {
+		known[w.Name] = w
+	}
+	behind := map[string][]boot.Who{}
+	for _, f := range found {
+		for _, s := range f.Servers {
+			if w, ok := known[f.Name]; ok {
+				behind[s] = append(behind[s], w)
+			}
+		}
+	}
+	failed := map[string]error{}
+	var mu sync.Mutex // For what is above, and for the reader.
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 16)
+	for s, nodes := range behind {
+		silent, ok := servers[s]
+		switch {
+		case !ok: // xCAT does not have it as a node.
+			failed[s] = reason.New(reason.Elsewhere, s)
+			continue
+		case silent != nil:
+			failed[s] = reason.New(reason.ServerSilent, s)
+			continue
+		}
+		wg.Go(func() {
+			slots <- struct{}{}
+			lines, zone, err := d.On.LogsOf(ctx, s, nodes, logs.Files(), since)
+			<-slots
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				failed[s] = reason.New(reason.LogsUnread, s+": "+err.Error())
+				return
+			}
+			r.In(zone)
+			for _, l := range lines {
+				r.Line(l)
+			}
+		})
+	}
+	wg.Wait()
+	return failed
 }
 
 // sizes returns how large the files are that nodes ask the web server for.

@@ -74,11 +74,13 @@ type Plan struct {
 
 // Node is a node as it was when the task was asked for.
 type Node struct {
-	Name    string `json:"name"`
-	To      string `json:"to"`    // The osimage that it is to run.
-	ToID    string `json:"to_id"` // Its build. "" is one that is not known, and then it is not compared.
-	TFTP    string `json:"tftp"`  // Where its boot files are.
-	Profile string `json:"profile,omitempty"`
+	Name string `json:"name"`
+	To   string `json:"to"`    // The osimage that it is to run.
+	ToID string `json:"to_id"` // Its build. "" is one that is not known, and then it is not compared.
+	TFTP string `json:"tftp"`  // Where its boot files are.
+	// Servers are the service nodes that it is started and reached by.
+	Servers []string `json:"servers,omitempty"`
+	Profile string   `json:"profile,omitempty"`
 
 	// How it can be handled.
 	Mgt       string `json:"mgt,omitempty"`        // What xCAT turns it on and off with.

@@ -242,7 +242,7 @@ func (m *making) copies(tftp, name string) error {
 func (m *making) node(ctx context.Context, n look.Node) (*rollout.Node, error) {
 	live, up := n.Running.Get()
 	profile := m.p.Settings.Profile[m.of[n.Name]]
-	r := &rollout.Node{Name: n.Name, TFTP: cmp.Or(n.TFTPDir, m.tftp), Profile: m.of[n.Name], Mgt: n.Mgt, UEFI: live.UEFI,
+	r := &rollout.Node{Name: n.Name, TFTP: cmp.Or(n.TFTPDir, m.tftp), Servers: n.Servers, Profile: m.of[n.Name], Mgt: n.Mgt, UEFI: live.UEFI,
 		Leave: len(profile.Leave) > 0, LeaveMust: profile.LeaveMustPass, InNode: profile.WhenBMCSilent != "",
 		Well: up, Had: n.Assigned, Ran: n.Runs, RanID: live.ID, Boot: live.BootID}
 	if !n.StatusAt.IsZero() {

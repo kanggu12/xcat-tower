@@ -257,5 +257,8 @@ func console(path string) (*Console, error) {
 	return c, nil
 }
 
+// Files are where the logs are looked for.
+func Files() []string { return slices.Clone(files) }
+
 // Where are the folders that consoles are looked for in.
 func Where() []string { return slices.Clone(consoles) }

@@ -90,7 +90,7 @@ func (p *Plan) Weight(l Left) Weight {
 		return Kept
 	case reason.Unscheduled, reason.Unseen, reason.Serves, reason.NodeArch, reason.OnServiceN, reason.HandStart, reason.NoStart,
 		reason.NoWayBack, reason.AssignedOther, reason.NoNode,
-		reason.Undefined, reason.NotLoaded, reason.Rejected, reason.Unfinished, reason.BeingDeleted, reason.NotPacked:
+		reason.Undefined, reason.NotLoaded, reason.Rejected, reason.Unfinished, reason.BeingDeleted, reason.NotPacked, reason.NewKernel:
 		return Missed
 	}
 	return Unread

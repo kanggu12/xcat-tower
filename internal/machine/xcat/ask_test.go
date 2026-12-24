@@ -240,6 +240,7 @@ func TestLoads(t *testing.T) {
 		{"made again with nothing new in it, not copied", file{"1", 20}, file{"1", 55}, 50, "same"},
 		{"made again with nothing new in it, and copied", file{"1", 20}, file{"1", 19}, 50, "new-kernel: i"},
 		{"made again, and something else was copied since", file{"22", 20}, file{"1", 10}, 50, "old-kernel: i"},
+		{"made again, and nobody was given it", file{"2", 20}, file{}, 50, "no-kernel: i"},
 		{"an image that is not packed at all", file{"2", 20}, file{"2", 19}, 0, "same"},
 	} {
 		// Once for each of the two files, with the other one as it should be.
@@ -267,6 +268,11 @@ func TestLoads(t *testing.T) {
 			}
 			if got != c.want {
 				t.Errorf("%s, the %s: got %s, want %s", c.what, odd, got, c.want)
+			}
+			// To copy it once more helps, but for one that has to be packed first.
+			err := (&XCAT{}).Copies(tftp, cluster.Image{Name: "i", Provmethod: "netboot", RootImgDir: dir}, packed)
+			if again := c.packed > 0 && c.made.at < c.packed && c.want != "same"; again != (err != nil) || again && err.Error() != "new-kernel: i" {
+				t.Errorf("%s, the %s: after nodeset it is %v", c.what, odd, err)
 			}
 		}
 	}

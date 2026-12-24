@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
@@ -71,6 +72,7 @@ type Machine interface {
 	Members(ctx context.Context) (map[string]string, error)
 	Packed(i cluster.Image) xcat.Packed
 	Stamps(i cluster.Image) (map[string]string, error)
+	Copies(tftp string, i cluster.Image, packed time.Time) error
 }
 
 // Planner makes plans.
@@ -123,7 +125,7 @@ func (p *Planner) Make(ctx context.Context, v *look.View, w Want) (*Plan, error)
 	if err != nil {
 		return nil, err
 	}
-	m := &making{p: p, v: v, w: w, k: k, of: of, tftp: cmp.Or(site["tftpdir"], "/tftpboot"), keeps: map[string]string{}, ids: map[string]string{},
+	m := &making{p: p, v: v, w: w, k: k, of: of, tftp: cmp.Or(site["tftpdir"], "/tftpboot"), keeps: map[string]string{}, ids: map[string]string{}, copied: map[[2]string]error{},
 		plan: &Plan{Kind: w.Kind, View: v, Files: map[string]map[string]string{}, Size: map[string]int64{}}}
 	set := p.Settings
 	r := k.make
@@ -172,17 +174,18 @@ func (p *Planner) Make(ctx context.Context, v *look.View, w Want) (*Plan, error)
 
 // making is a plan on its way.
 type making struct {
-	p     *Planner
-	v     *look.View
-	w     Want
-	k     kind
-	of    map[string]string // The profile of each node.
-	keeps map[string]string // Why the settings keep a node as it is.
-	seen  map[string]bool
-	taken map[string]string
-	tftp  string
-	ids   map[string]string // The build of each osimage that was looked at.
-	plan  *Plan
+	p      *Planner
+	v      *look.View
+	w      Want
+	k      kind
+	of     map[string]string // The profile of each node.
+	keeps  map[string]string // Why the settings keep a node as it is.
+	seen   map[string]bool
+	taken  map[string]string
+	tftp   string
+	ids    map[string]string   // The build of each osimage that was looked at.
+	copied map[[2]string]error // Why nodes that load from a folder cannot start an osimage.
+	plan   *Plan
 }
 
 // image makes sure that nodes can be given an osimage, and keeps what its files are like.
@@ -223,6 +226,16 @@ func (m *making) image(ctx context.Context, name string) error {
 	}
 	m.ids[name], m.plan.Files[name] = id, files
 	return nil
+}
+
+// copies returns why nodes that load their kernels from a folder could not start an osimage.
+func (m *making) copies(tftp, name string) error {
+	k := [2]string{tftp, name}
+	if _, ok := m.copied[k]; !ok {
+		i := m.v.Images[name].Image
+		m.copied[k] = m.p.Machine.Copies(tftp, i, m.p.Machine.Packed(i).At)
+	}
+	return m.copied[k]
 }
 
 // node decides about one node. An error says why it is left as it is.
@@ -336,6 +349,9 @@ func (m *making) given(ctx context.Context, n look.Node, r *rollout.Node, profil
 		return err
 	}
 	r.ToID = m.ids[r.To]
+	if err := m.copies(r.TFTP, r.To); err != nil {
+		return err
+	}
 	if arch := m.v.Images[r.To].Arch; arch != "" && n.Arch != "" && arch != n.Arch {
 		return reason.New(reason.NodeArch, n.Arch)
 	}

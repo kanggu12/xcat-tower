@@ -28,6 +28,7 @@ type ground struct {
 	site    map[string]string
 	ranges  map[string][]string
 	members map[string]string
+	stale   map[string]error // Of images that were not packed again.
 }
 
 func (g *ground) Site(context.Context) (map[string]string, error) { return g.site, nil }
@@ -41,6 +42,7 @@ func (g *ground) Members(context.Context) (map[string]string, error) { return g.
 func (g *ground) Packed(i cluster.Image) xcat.Packed {
 	return xcat.Packed{ID: fact.Some("id-" + i.Name), Size: 1 << 30}
 }
+func (g *ground) Copies(_ string, i cluster.Image, _ time.Time) error { return g.stale[i.Name] }
 func (g *ground) Stamps(i cluster.Image) (map[string]string, error) {
 	return map[string]string{"kernel": "of " + i.Name}, nil
 }
@@ -196,6 +198,12 @@ func TestImagesThatCannotBeUsed(t *testing.T) {
 			t.Errorf("%s: got %v", name, err)
 		}
 	}
+	// It could be copied to where nodes load it, and would not belong to what is packed.
+	s.g.stale = map[string]error{"new": reason.New(reason.NewKernel, "new")}
+	if p, got, err := s.make(t, want(task.Deploy, "new")); err != nil || len(p.Nodes) != 0 || len(got) != 1 || got[0] != "n1: new-kernel: new" {
+		t.Errorf("got %q, %v", got, err)
+	}
+	s.g.stale = nil
 	// Without the scheduler nobody knows whether there are jobs. To assign ends none.
 	s.v.QueueErr = reason.New(reason.NoSlurm, "")
 	if _, _, err := s.make(t, want(task.Deploy, "new")); !errors.Is(err, s.v.QueueErr) {

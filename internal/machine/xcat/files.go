@@ -108,11 +108,7 @@ func (x *XCAT) BootFile(tftp string, n cluster.Node) Boot {
 // nil means that they belong together, a Reason of OldKernel, NewKernel or NoKernel
 // that they do not, and any other error that it cannot be told.
 func (x *XCAT) Loads(tftp string, i cluster.Image, packed time.Time) error {
-	initrd := "initrd-stateless.gz"
-	if i.Mounted() {
-		initrd = "initrd-statelite.gz"
-	}
-	for _, name := range []string{"kernel", initrd} {
+	for _, name := range loaded(i) {
 		made, copied := filepath.Join(i.RootImgDir, name), filepath.Join(tftp, "xcat/osimage", i.Name, name)
 		from, err := os.Stat(made)
 		if err != nil {
@@ -139,6 +135,29 @@ func (x *XCAT) Loads(tftp string, i cluster.Image, packed time.Time) error {
 		}
 	}
 	return nil
+}
+
+// loaded are the files of an image that nodes load before its packed ones.
+func loaded(i cluster.Image) []string {
+	if i.Mounted() {
+		return []string{"kernel", "initrd-statelite.gz"}
+	}
+	return []string{"kernel", "initrd-stateless.gz"}
+}
+
+// Copies returns why a node could not start an image even after nodeset has copied what it
+// loads: a kernel or an initrd that was made after the image was packed. It is no matter
+// where the copy that is there already belongs to what is packed, since that stays then.
+func (x *XCAT) Copies(tftp string, i cluster.Image, packed time.Time) error {
+	if packed.IsZero() || x.Loads(tftp, i, packed) == nil {
+		return nil
+	}
+	for _, name := range loaded(i) {
+		if made, err := os.Stat(filepath.Join(i.RootImgDir, name)); err == nil && made.ModTime().After(packed) {
+			return reason.New(reason.NewKernel, i.Name)
+		}
+	}
+	return nil // Copying puts it right.
 }
 
 func loadErr(err error, i cluster.Image) error {

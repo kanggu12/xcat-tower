@@ -280,7 +280,7 @@ driver can be loaded there, and no kernel parameter set.`,
 	c.Flags().StringVar(&script, "script", "", "a file to run in the copy")
 	c.Flags().StringVarP(&line, "exec", "e", "", "a line to run in the copy, as in a script")
 	c.Flags().StringSliceVar(&install, "install", nil, "packages to install in the copy")
-	c.Flags().StringArrayVar(&copies, "copy", nil, "a file or folder to put into the copy, as FROM:TO")
+	c.Flags().StringArrayVar(&copies, "copy", nil, "FROM:TO, a file or folder to put into the copy. Folders above TO are made")
 	c.Flags().StringVar(&resume, "continue", "", "go on with an image that is not finished")
 	c.Flags().BoolVar(&initrd, "initrd", false, "make the initrd anew, also when the kernel stays as it is")
 	c.Flags().StringVar(&note, "note", "", "a line about it that is kept with the image")

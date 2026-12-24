@@ -49,7 +49,7 @@ type Room struct {
 // Copy is a file or folder of this machine that is put into the image.
 type Copy struct {
 	From string `json:"from"`
-	To   string `json:"to"` // As cp has it: into a folder that is there, or under this name.
+	To   string `json:"to"` // As cp has it: into a folder that is there, or under this name. Folders above it are made.
 }
 
 // Args are the arguments that this program has to be started with. It takes root, and
@@ -103,6 +103,11 @@ func Main(spec string) int {
 	}
 	defer take()
 	for i, c := range r.Copy {
+		// A file can be there before the package that brings its folder. After a / at the
+		// end, the folder is the whole path.
+		if code := do(false, "mkdir", "-p", "--", filepath.Dir(c.To)); code != 0 {
+			return code
+		}
 		// By the image's own cp, and from in there: a link in the image must not lead out.
 		// They will be root's, whoever has them here.
 		if code := do(false, "cp", "-dR", "--preserve=mode,timestamps,links", "--", filepath.Join("/", own, "copy", strconv.Itoa(i), filepath.Base(c.From)), c.To); code != 0 {

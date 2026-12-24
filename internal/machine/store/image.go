@@ -102,6 +102,14 @@ func (s *Store) Images() (map[string]*image.Record, error) {
 	return all, nil
 }
 
+// Alone keeps other processes from working at an image. It returns ErrHeld when one does.
+func (s *Store) Alone(name string) (*Lock, error) {
+	if _, err := file(name); err != nil {
+		return nil, err
+	}
+	return s.hold(filepath.Join("images", name+".lock"), false)
+}
+
 // Around brackets something that several processes need at the same time, such as a
 // tunnel: the first one opens it, and the last one closes it.
 type Around struct {

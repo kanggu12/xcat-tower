@@ -35,6 +35,34 @@ func TestOneNameIsForOneImage(t *testing.T) {
 	}
 }
 
+func TestOneProcessWorksAtAnImage(t *testing.T) {
+	s := open(t)
+	first, err := s.Alone("r.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Alone("r.1"); !errors.Is(err, ErrHeld) {
+		t.Errorf("a second one: %v", err)
+	}
+	other, err := s.Alone("r.2")
+	if err != nil {
+		t.Errorf("another image: %v", err)
+	}
+	other.Release()
+	first.Release()
+	again, err := s.Alone("r.1")
+	if err != nil {
+		t.Fatalf("after the first one: %v", err)
+	}
+	again.Release()
+	if _, err := s.Alone("../r"); err == nil {
+		t.Error("a path was taken for a name")
+	}
+	if all, err := s.Images(); err != nil || len(all) != 0 { // What locks them is no record.
+		t.Errorf("got %v, %v", all, err)
+	}
+}
+
 // A record is proof that an image may be deleted. A copy of one is not.
 func TestARecordIsOnlyAboutItsOwnImage(t *testing.T) {
 	s := open(t)

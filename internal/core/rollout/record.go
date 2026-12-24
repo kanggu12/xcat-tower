@@ -37,6 +37,7 @@ const (
 	Restart  Verb = "boot"
 	Halt     Verb = "off"
 	Prepare  Verb = "ready" // Make them ready to work.
+	Copy     Verb = "copy"  // Copy an osimage to a service node.
 	RunHooks Verb = "hook"
 )
 
@@ -81,6 +82,7 @@ type Run struct {
 	Cuts    map[string]bool // The nodes whose jobs may be ended.
 	Result  string          // "" until it has ended.
 	Hooks   map[string]Result
+	Copied  map[string]Result // How copying an osimage to a service node went, since this process has the task.
 	// Failures are the nodes that failed though they were well before, and Readies those
 	// that are ready, since the task last went on.
 	Failures, Readies int
@@ -91,7 +93,7 @@ type Run struct {
 
 // Fold adds up the events of a task.
 func Fold(p *Plan, events []task.Event) *Run {
-	r := &Run{Phase: Canary, Nodes: make(map[string]*At, len(p.Nodes)), Hooks: map[string]Result{},
+	r := &Run{Phase: Canary, Nodes: make(map[string]*At, len(p.Nodes)), Hooks: map[string]Result{}, Copied: map[string]Result{},
 		Cuts: map[string]bool{}, plan: make(map[string]*Node, len(p.Nodes))}
 	if p.Canary == 0 {
 		r.Phase, r.Passed = Window, true
@@ -115,6 +117,7 @@ func (r *Run) Add(e task.Event) {
 	case task.Started:
 		r.Owner, r.OwnerAt = e.Owner, e.At
 		delete(r.Hooks, Before) // What it looks at can have changed since.
+		clear(r.Copied)
 	case task.Asked:
 		r.asked(e)
 	case task.Turns:
@@ -129,6 +132,11 @@ func (r *Run) Add(e task.Event) {
 			}
 		}
 	case task.Did:
+		if Verb(e.Verb) == Copy {
+			k := copyKey(e.On, e.To)
+			r.Copied[k] = Result{At: e.At, Why: task.Why{Code: e.Code, About: e.About}, Times: r.Copied[k].Times + 1}
+			return
+		}
 		for _, name := range e.Nodes {
 			if at := r.Nodes[name]; at != nil {
 				at.did(Verb(e.Verb), e.At, e.Failed[name])
@@ -150,6 +158,9 @@ func hookKey(on string, nodes []string) string {
 	}
 	return on
 }
+
+// copyKey is what the result of a copy is kept under.
+func copyKey(server, image string) string { return server + " " + image }
 
 func (at *At) did(v Verb, when time.Time, why task.Why) {
 	if at.Did == nil {
@@ -197,6 +208,7 @@ func (r *Run) asked(e task.Event) {
 		r.Why = task.Why{}
 		// That was said for the jobs that there were then. Now it holds for those that
 		// were counted anew.
+		clear(r.Copied)
 		clear(r.Cuts)
 		for _, n := range e.Nodes {
 			r.Cuts[n] = true
@@ -250,7 +262,7 @@ func (r *Run) goes(n *Node, at *At, e task.Event) {
 	case Failed:
 		at.In = false
 		r.lost++
-		if n.Well {
+		if n.Well && e.Code != reason.ServerSilent { // That says nothing about the nodes of others.
 			r.Failures++
 		}
 	case Skipped:

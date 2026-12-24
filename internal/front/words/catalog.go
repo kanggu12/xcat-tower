@@ -95,6 +95,7 @@ var texts = map[string]string{
 	"why.went-silent":        "it had started by %s, and has stopped answering since",
 	"why.no-trace":           "the logs have no start of it since %s",
 	"why.elsewhere":          "it is started by %s, which has the logs about that",
+	"why.not-carried":        "the image could not be copied to its service node %s",
 	"why.logs-unread":        "the logs of its service node could not be read: %s",
 	"why.console-says":       "its console says: %s",
 	"why.units-failed":       "services have failed on it: %s",

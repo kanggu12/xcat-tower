@@ -98,7 +98,7 @@ type Event struct {
 	Had    map[string]string `json:"had,omitempty"`    // The osimage that each was assigned just then.
 	Verb   string            `json:"verb,omitempty"`   // What was done.
 	Failed map[string]Why    `json:"failed,omitempty"` // For which nodes it did not work.
-	On     string            `json:"on,omitempty"`     // The time that a hook is for.
+	On     string            `json:"on,omitempty"`     // The time that a hook is for, or the service node that something is copied to.
 	// Request is the file with what was asked for. A process that takes over reads only
 	// those after it.
 	Request string `json:"request,omitempty"`

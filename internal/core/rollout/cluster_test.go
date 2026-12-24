@@ -56,6 +56,15 @@ type machine struct {
 	stuckTo bool      // What it is assigned cannot be taken back.
 }
 
+// server is a service node. It has boot files of its own for the nodes behind it.
+type server struct {
+	up      bool
+	changed time.Time // When it last went or came, or lost something.
+	has     map[string]bool
+	files   map[string]string // What its boot file gives each node.
+	full    bool              // Nothing can be copied to it.
+}
+
 // event is something that comes to its end at a time.
 type event struct {
 	at    time.Time
@@ -74,6 +83,10 @@ type world struct {
 	run   *Run
 	nodes map[string]*machine
 	names []string
+
+	servers map[string]*server
+	known   map[string]Server
+	copies  int // How many run.
 
 	seen    map[string]Seen
 	kernel  map[string]bool // The images whose kernel is where nodes load it.
@@ -105,7 +118,7 @@ type world struct {
 
 func newWorld(t *testing.T, seed uint64, p *Plan) *world {
 	w := &world{t: t, rng: rand.New(rand.NewPCG(seed, 7)), now: time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC), plan: p,
-		nodes: map[string]*machine{}, seen: map[string]Seen{}, kernel: map[string]bool{"old": true}, hooks: map[string]bool{},
+		nodes: map[string]*machine{}, servers: map[string]*server{}, known: map[string]Server{}, seen: map[string]Seen{}, kernel: map[string]bool{"old": true}, hooks: map[string]bool{},
 		wrong: map[string]error{}, chaos: map[string]float64{}, restarts: map[string]int{}, cuts: map[string]bool{}, went: map[string]bool{}}
 	p.Task = "t47"
 	for i := range p.Nodes {
@@ -117,6 +130,12 @@ func newWorld(t *testing.T, seed uint64, p *Plan) *world {
 		w.nodes[n.Name] = m
 		n.Well, n.Boot, n.StatusAt = true, bootID(n.Name, 1), m.statusAt
 		w.names = append(w.names, n.Name)
+		for _, s := range n.Servers {
+			if w.servers[s] == nil {
+				w.servers[s] = &server{up: true, has: map[string]bool{"old": true}, files: map[string]string{}}
+			}
+			w.servers[s].files[n.Name] = "old"
+		}
 	}
 	w.run = Fold(p, nil)
 	return w
@@ -131,6 +150,51 @@ func plan(nodes int) *Plan {
 		p.Nodes = append(p.Nodes, Node{Name: fmt.Sprintf("n%03d", i+1)})
 	}
 	return p
+}
+
+// behind puts the nodes of a plan behind so many service nodes. Some have two.
+func behind(p *Plan, servers int) *Plan {
+	p.Copies = true
+	for i := range p.Nodes {
+		p.Nodes[i].Servers = []string{fmt.Sprintf("sn%d", 1+i%servers)}
+		if other := fmt.Sprintf("sn%d", 1+(i+1)%servers); i%5 == 4 && servers > 1 {
+			p.Nodes[i].Servers = append(p.Nodes[i].Servers, other)
+		}
+	}
+	return p
+}
+
+// starts are what a node would get from its service nodes, or what its boot file here has.
+// None: there is nobody who would start it.
+func (w *world) starts(n *Node) []string {
+	if len(n.Servers) == 0 {
+		return []string{w.nodes[n.Name].boots}
+	}
+	var all []string
+	for _, s := range n.Servers {
+		if w.servers[s].up {
+			all = append(all, w.servers[s].files[n.Name])
+		}
+	}
+	return all
+}
+
+// loads reports whether a node can load an osimage: from whichever starts it.
+func (w *world) loads(n *Node, image string) bool {
+	if len(n.Servers) == 0 {
+		return w.kernel[image]
+	}
+	return !slices.ContainsFunc(n.Servers, func(s string) bool { return w.servers[s].up && !w.servers[s].has[image] })
+}
+
+// cut reports whether a node cannot be reached at all.
+func (w *world) cutOff(n *Node) bool {
+	return len(n.Servers) > 0 && !slices.ContainsFunc(n.Servers, func(s string) bool { return w.servers[s].up })
+}
+
+// moved reports whether something has just changed on a service node of a node.
+func (w *world) moved(n *Node) bool {
+	return slices.ContainsFunc(n.Servers, func(s string) bool { return w.now.Sub(w.servers[s].changed) < seldom+recent+30*time.Second })
 }
 
 func (w *world) logf(format string, args ...any) {
@@ -164,7 +228,7 @@ func (w *world) start(ask string, cuts ...string) {
 	w.alive = true
 	clear(w.wrong) // It was made right.
 	// It knows nothing yet of what the one before has seen.
-	w.seen, w.noticed, w.unheard = map[string]Seen{}, time.Time{}, time.Time{}
+	w.seen, w.known, w.noticed, w.unheard = map[string]Seen{}, map[string]Server{}, time.Time{}, time.Time{}
 	w.add(task.Event{What: task.Started, Owner: w.owner})
 	if ask != "" {
 		w.ask(ask, cuts...)
@@ -221,7 +285,7 @@ func (w *world) before(e task.Event) {
 				w.fail("%s goes to %s while the task is %s", name, e.To, w.run.Phase)
 			}
 		case Ready:
-			if w.now.Sub(m.crashed) < recent+10*time.Second {
+			if w.now.Sub(m.crashed) < recent+10*time.Second || w.moved(n) {
 				break // Nobody can know that yet.
 			}
 			if w.plan.Off {
@@ -263,6 +327,18 @@ func (w *world) after(e task.Event) {
 		at := w.run.Nodes[n.Name]
 		if at.In && !w.plan.works(n) {
 			in++
+		}
+	}
+	if w.plan.ServerFanout > 0 && (w.plan.Boot || w.plan.Off) {
+		at := map[string]int{}
+		for i := range w.plan.Nodes {
+			if n := &w.plan.Nodes[i]; w.run.Nodes[n.Name].In && !w.plan.works(n) {
+				for _, s := range n.Servers {
+					if at[s]++; at[s] > w.plan.ServerFanout && w.run.Passed {
+						w.fail("%d nodes are on their way behind %s", at[s], s)
+					}
+				}
+			}
 		}
 	}
 	w.most = max(w.most, in)
@@ -349,7 +425,7 @@ func (w *world) doing() []Work {
 
 func (w *world) world() World {
 	// Nodes outside of the task load nothing here.
-	return World{Loading: w.loading, Nodes: w.seen, Wrong: w.wrong, Hooks: w.hooks, Mute: w.noticed, Down: w.unheard}
+	return World{Loading: w.loading, Nodes: w.seen, Servers: w.known, Wrong: w.wrong, Hooks: w.hooks, Mute: w.noticed, Down: w.unheard}
 }
 
 // happen is what others do, and what goes wrong by itself.
@@ -360,7 +436,12 @@ func (w *world) happen() {
 			m.up, m.comes, m.since = true, time.Time{}, w.now
 			m.boot++
 			if m.mounted = !m.sick; !m.stale {
-				m.runs = m.boots
+				from := w.starts(w.run.plan[name])
+				if len(from) == 0 { // Nobody answers it, and it tries again.
+					m.up, m.boot, m.comes = false, m.boot-1, w.now.Add(time.Minute)
+					continue
+				}
+				m.runs = from[w.rng.IntN(len(from))]
 			}
 			m.status, m.statusAt = "postbooting", w.now.Format("01-02-2006 15:04:05")
 			m.ended = w.now.Add(20 * time.Second)
@@ -421,6 +502,17 @@ func (w *world) happen() {
 			m.ours, m.crashed = false, w.now
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(w.servers)) {
+		s := w.servers[name]
+		switch {
+		case s.up && w.chance("server"), !s.up && w.chaos["server"] > 0 && w.rng.IntN(800) == 0:
+			s.up, s.changed = !s.up, w.now
+			w.logf("the service node %s is up: %v", name, s.up)
+		case s.has["new"] && w.chance("forget"):
+			w.logf("SOMEBODY deletes the image on %s", name)
+			s.has["new"], s.changed = false, w.now
+		}
+	}
 	if w.chance("mute") && w.mute.IsZero() {
 		w.logf("the scheduler falls silent")
 		w.mute = w.now.Add(time.Duration(w.rng.IntN(50)) * time.Minute)
@@ -472,6 +564,10 @@ func (w *world) begin(k Work) {
 			w.allowed(k, name)
 		}
 	}
+	if k.Verb == Copy {
+		w.copy(k)
+		return
+	}
 	if k.Fresh {
 		for name, at := range w.run.Nodes {
 			if at.State == Booting && !w.nodes[name].up {
@@ -498,6 +594,24 @@ func (w *world) begin(k Work) {
 	}})
 }
 
+// copy has an osimage copied to a service node.
+func (w *world) copy(k Work) {
+	if w.copies++; w.copies > copies || !w.plan.Copies || k.Image != "new" || w.wrong["new"] != nil {
+		w.fail("the %dth copy of %s, wrong: %v", w.copies, k.Image, w.wrong)
+	}
+	s := w.servers[k.On]
+	w.pending = append(w.pending, &event{at: w.now.Add(time.Duration(5+w.rng.IntN(120)) * time.Second), owner: w.owner, work: &k, do: func() *task.Event {
+		w.copies--
+		e := &task.Event{What: task.Did, Verb: string(Copy), On: k.On, To: k.Image}
+		if !s.up || s.full || w.chance("xcat") {
+			e.Code, e.About = reason.NotCarried, k.On+": made up"
+			return e
+		}
+		s.has[k.Image] = true
+		return e
+	}})
+}
+
 // allowed looks whether something may be done to a node.
 func (w *world) allowed(k Work, name string) {
 	at, m, n := w.run.Nodes[name], w.nodes[name], w.run.plan[name]
@@ -514,9 +628,9 @@ func (w *world) allowed(k Work, name string) {
 			w.fail("%s to %s with drain=%v and %d jobs", k.Verb, name, m.drain, m.jobs)
 		}
 		// It starts what it is meant to, unless somebody has changed that just now.
-		if k.Verb == Restart && w.plan.Assign && w.now.Sub(m.changed) > recent+10*time.Second && w.now.Sub(w.wiped) > recent+10*time.Second &&
-			(m.boots != "new" || !w.kernel["new"]) {
-			w.fail("%s is restarted and would start %s", name, m.boots)
+		if k.Verb == Restart && w.plan.Assign && w.now.Sub(m.changed) > recent+10*time.Second && w.now.Sub(w.wiped) > recent+10*time.Second && !w.moved(n) &&
+			(!w.loads(n, "new") || len(w.starts(n)) == 0 || slices.ContainsFunc(w.starts(n), func(i string) bool { return i != "new" })) {
+			w.fail("%s is restarted and would start %s", name, w.starts(n))
 		}
 		if k.Verb == Restart && m.up && m.runs == n.To && w.plan.Assign && w.restarts[name] > 0 && at.Boots != bootID(name, m.boot) {
 			w.fail("%s is restarted again", name)
@@ -575,12 +689,20 @@ func (w *world) done(k Work, name string, broken bool) task.Why {
 			w.kernel[k.Image] = w.kernel[k.Image] || k.Fresh
 		}
 		m.assigned, m.boots, m.touched = k.Image, k.Image, false
+		for _, s := range w.run.plan[name].Servers {
+			if w.servers[s].up {
+				w.servers[s].files[name] = k.Image
+			}
+		}
 	case Leave:
-		if broken {
+		if broken || w.cutOff(w.run.plan[name]) {
 			return no(reason.ScriptFailed)
 		}
 		m.mounted, m.ours = false, true
 	case Restart:
+		if w.cutOff(w.run.plan[name]) {
+			return no(reason.ServerSilent)
+		}
 		if !m.bmc || broken || !w.down.IsZero() {
 			return no(reason.Refused)
 		}
@@ -591,7 +713,7 @@ func (w *world) done(k Work, name string, broken bool) task.Why {
 		m.ours = true
 		w.restart(name, m, time.Duration(2+w.rng.IntN(6))*time.Minute)
 	case Halt:
-		if !m.up && (!m.bmc || !w.down.IsZero()) || broken {
+		if !m.up && (!m.bmc || !w.down.IsZero()) || broken || w.cutOff(w.run.plan[name]) {
 			return no(reason.Refused)
 		}
 		if m.up && (m.deaf || w.rng.IntN(4) == 0) { // It hangs on its way down.
@@ -599,7 +721,7 @@ func (w *world) done(k Work, name string, broken bool) task.Why {
 		}
 		m.up, m.power, m.jobs, m.mounted, m.ours, m.down, m.comes = false, false, 0, false, true, true, time.Time{}
 	case Prepare:
-		if !m.up || m.sick && m.runs == "new" {
+		if !m.up || m.sick && m.runs == "new" || w.cutOff(w.run.plan[name]) {
 			return no(reason.ScriptFailed)
 		}
 		m.mounted = true
@@ -617,6 +739,10 @@ func (w *world) read(r Read) {
 	if len(r.Nodes) == 0 {
 		return
 	}
+	if r.What == Serving {
+		w.serving(r)
+		return
+	}
 	began := w.now
 	got := map[string]Seen{}
 	takes := time.Second
@@ -631,20 +757,27 @@ func (w *world) read(r Read) {
 			}
 		case Live:
 			s.Status, s.StatusAt = m.status, m.statusAt
-			if m.up {
+			if m.up && !w.cutOff(w.run.plan[name]) {
 				s.Live = fact.Some(state.Running{Image: m.runs, ID: "id-" + m.runs, BootID: bootID(name, m.boot), Since: m.since})
 			} else {
 				s.Live = fact.Unknown[state.Running](reason.New(reason.Silent, ""))
 				takes = 6 * time.Second
 			}
 		case Placing:
-			s.Placed = Placed{Assigned: fact.Some(m.assigned), Boots: fact.Some(m.boots), Loads: fact.Some(w.kernel[m.boots]), Has: fact.Some(w.kernel["new"])}
-			if w.chance("unread") || m.blind || !w.down.IsZero() {
+			n := w.run.plan[name]
+			boots := m.boots
+			for i, b := range w.starts(n) { // One that gives something else tells more.
+				if i == 0 || b != m.assigned {
+					boots = b
+				}
+			}
+			s.Placed = Placed{Assigned: fact.Some(m.assigned), Boots: fact.Some(boots), Loads: fact.Some(w.loads(n, boots)), Has: fact.Some(w.loads(n, "new"))}
+			if w.chance("unread") || m.blind || !w.down.IsZero() || w.cutOff(n) {
 				why := reason.New(reason.Other, "it cannot be read")
 				s.Placed = Placed{Assigned: fact.Unknown[string](why), Boots: fact.Unknown[string](why)}
 			}
 		case Power:
-			if s.Power = fact.Some(m.power); !m.bmc {
+			if s.Power = fact.Some(m.power); !m.bmc || w.cutOff(w.run.plan[name]) {
 				s.Power = fact.Unknown[bool](reason.New(reason.Refused, "no answer"))
 			}
 		}
@@ -681,6 +814,34 @@ func (w *world) read(r Read) {
 			w.noticed = off(w.noticed, !silent)
 		case Placing:
 			w.unheard = off(w.unheard, !down)
+		}
+		return nil
+	}})
+}
+
+// serving has service nodes looked at.
+func (w *world) serving(r Read) {
+	began, takes := w.now, 2*time.Second
+	got := map[string]Server{}
+	for _, name := range r.Nodes {
+		s := w.servers[name]
+		is := Server{At: began, Has: map[string]error{"new": nil}}
+		if !s.has["new"] {
+			is.Has["new"] = reason.New(reason.ServerLacks, name)
+		}
+		if !s.up {
+			is, takes = Server{At: began, Why: reason.New(reason.SSH, "No route to host")}, 20*time.Second
+		}
+		got[name] = is
+	}
+	w.pending = append(w.pending, &event{at: w.now.Add(takes), owner: w.owner, read: &r, do: func() *task.Event {
+		for name, is := range got {
+			if is.Why != nil {
+				if is.Off = w.known[name].Off; is.Off.IsZero() {
+					is.Off = began
+				}
+			}
+			w.known[name] = is
 		}
 		return nil
 	}})
@@ -751,8 +912,10 @@ func (w *world) rest() {
 		if !at.State.Final() && at.State != Held && at.State != Waiting {
 			w.fail("%s is left as %s", name, at.State)
 		}
-		if n := w.run.plan[name]; w.plan.Assign && !m.touched && n.Had != "" && (at.State == Waiting || at.State == Skipped) && m.boots != n.Had {
-			w.fail("%s is %s, and would start %s", name, at.State, m.boots)
+		// One of two service nodes can have been gone while a node was given back what it had.
+		if n := w.run.plan[name]; w.plan.Assign && !m.touched && n.Had != "" && (at.State == Waiting || at.State == Skipped) && !w.moved(n) && len(n.Servers) < 2 &&
+			slices.ContainsFunc(w.starts(n), func(i string) bool { return i != n.Had }) {
+			w.fail("%s is %s, and would start %v", name, at.State, w.starts(n))
 		}
 		ours := m.drain && strings.HasPrefix(m.reason, "xcat-tower")
 		if ours && at.State != Failed && (at.State != Ready || w.plan.Back) {
@@ -760,7 +923,7 @@ func (w *world) rest() {
 		}
 		// One that came back and did not get ready stays out. Nobody can give back a node
 		// that Slurm finds unfit, nor one while Slurm is silent.
-		if ours && !w.plan.Off && !at.Booted && at.Checks == 0 && !m.unfit && !m.lost && at.Why.Code != reason.QueueSilent && at.Why.Code != reason.NotTaken && at.Why.Code != reason.ScriptFailed {
+		if ours && !w.plan.Off && !at.Booted && at.Checks == 0 && !m.unfit && !m.lost && at.Why.Code != reason.QueueSilent && at.Why.Code != reason.ServerSilent && at.Why.Code != reason.NotTaken && at.Why.Code != reason.ScriptFailed {
 			w.fail("%s was never restarted, has failed (%s %s) and is out", name, at.Why.Code, at.Why.About)
 		}
 	}

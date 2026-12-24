@@ -65,6 +65,10 @@ type Plan struct {
 	DrainAhead int  `json:"drain_ahead"` // How many are out of the scheduler and still have jobs.
 	StopAfter  int  `json:"stop_after"`  // How many failures are too many.
 	PerCall    int  `json:"per_call"`    // How many nodes one nodeset is given.
+	// ServerFanout is how many may be on their way behind one service node. 0: as many as at all.
+	ServerFanout int `json:"server_fanout,omitempty"`
+	// Copies: service nodes have files of their own, and images are copied to them.
+	Copies bool `json:"copies,omitempty"`
 
 	DrainWait   time.Duration `json:"drain_wait"`
 	BootTimeout time.Duration `json:"boot_timeout"`

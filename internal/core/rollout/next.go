@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
@@ -59,9 +60,19 @@ type Seen struct {
 	StatusAt            string // When, in its own words.
 }
 
+// Server is what was read about a service node.
+type Server struct {
+	At  time.Time
+	Why error     // Why it does not answer, or nil,
+	Off time.Time // and since when, or zero.
+	// Has tells by osimage why nodes cannot load it from there, or nil.
+	Has map[string]error
+}
+
 // World is everything outside of the task.
 type World struct {
-	Nodes map[string]Seen
+	Nodes   map[string]Seen
+	Servers map[string]Server
 	// Wrong has the osimages that must not be assigned now, and why: they have changed,
 	// are gone, or are about to be deleted.
 	Wrong map[string]error
@@ -78,27 +89,28 @@ type What string
 
 // The readings.
 const (
-	Queue   What = "queue"  // The scheduler.
-	Live    What = "live"   // What a node says about itself, and what xCAT heard from it.
-	Placing What = "placed" // Its assignment, its boot file and the kernel that this loads.
-	Power   What = "power"  // Its BMC.
+	Queue   What = "queue"   // The scheduler.
+	Live    What = "live"    // What a node says about itself, and what xCAT heard from it.
+	Placing What = "placed"  // Its assignment, its boot file and the kernel that this loads.
+	Power   What = "power"   // Its BMC.
+	Serving What = "serving" // Not a node: whether a service node answers, and what it has.
 )
 
 // Work is something to do. The record has it already, as the state that its nodes are in.
 type Work struct {
 	Verb  Verb
 	Nodes []string
-	Image string // For Give and Undo.
+	Image string // For Give, Undo and Copy.
 	// Fresh has nodeset copy the kernel to where nodes load it. It writes over the files
 	// that are there, so no node may be loading them.
 	Fresh bool
-	On    string // For RunHooks.
+	On    string // For RunHooks, and for Copy the service node.
 }
 
 // Read is something that has to be known before a node can go on.
 type Read struct {
 	What  What
-	Nodes []string
+	Nodes []string // Or service nodes, for Serving.
 }
 
 // Step is what comes next. Events are written first, and then there is another step.
@@ -131,13 +143,21 @@ const (
 	first = 5
 	// hooks is how many hooks for single nodes run side by side.
 	hooks = 4
+	// copies is how many service nodes get an osimage side by side. All of them load it from
+	// the same disk here.
+	copies = 4
 )
 
 // Next says what comes next. doing is what this process has started and what has not
 // come to an end yet: it is not asked for a second time.
 func Next(p *Plan, r *Run, doing []Work, w World, now time.Time) Step {
 	j := &judge{p: p, r: r, w: w, now: now, doing: doing, busy: map[string]bool{},
-		reads: map[What][]string{}, work: map[together][]string{}}
+		reads: map[What][]string{}, work: map[together][]string{}, inside: map[string]int{}}
+	for i := range p.Nodes {
+		if n := &p.Nodes[i]; !p.works(n) && r.Nodes[n.Name].In {
+			j.count(n)
+		}
+	}
 	for _, d := range doing {
 		for _, n := range d.Nodes {
 			if d.Verb != RunHooks {
@@ -155,6 +175,9 @@ func Next(p *Plan, r *Run, doing []Work, w World, now time.Time) Step {
 		if n := &p.Nodes[i]; !j.busy[n.Name] {
 			j.node(n, r.Nodes[n.Name])
 		}
+	}
+	for _, n := range j.ranked() { // Those that go first have theirs first.
+		j.served(n)
 	}
 	j.pick()
 	if len(j.events) == 0 {
@@ -194,8 +217,9 @@ type judge struct {
 	reads  map[What][]string
 	over   bool
 
-	empty []*Node // Out of the scheduler, without jobs, and waiting for a place.
-	asked bool    // A node that somebody has to switch on has not been asked yet whether that was done.
+	inside map[string]int // The nodes on their way, by service node.
+	empty  []*Node        // Out of the scheduler, without jobs, and waiting for a place.
+	asked  bool           // A node that somebody has to switch on has not been asked yet whether that was done.
 }
 
 // step puts together what was decided.
@@ -205,8 +229,8 @@ func (j *judge) step() Step {
 	}
 	s := Step{Over: j.over}
 	for _, k := range j.order {
-		if len(j.work[k]) == 0 { // A hook that is for no node.
-			s.Do = append(s.Do, Work{Verb: k.verb, On: k.on})
+		if len(j.work[k]) == 0 { // A hook that is for no node, or a copy.
+			s.Do = append(s.Do, Work{Verb: k.verb, On: k.on, Image: k.image})
 		}
 		most := max(1, len(j.work[k]))
 		if k.verb == Give || k.verb == Undo {
@@ -219,7 +243,7 @@ func (j *judge) step() Step {
 			}
 		}
 	}
-	for _, what := range []What{Queue, Live, Placing, Power} {
+	for _, what := range []What{Queue, Live, Placing, Power, Serving} {
 		if len(j.reads[what]) > 0 {
 			s.Read = append(s.Read, Read{what, j.reads[what]})
 		}
@@ -370,6 +394,9 @@ func (r *Run) untouched() bool {
 
 // node decides about a node that is on its way.
 func (j *judge) node(n *Node, at *At) {
+	if !j.reached(n, at) {
+		return
+	}
 	switch at.State {
 	case Draining:
 		j.draining(n, at)
@@ -392,6 +419,37 @@ func (j *judge) node(n *Node, at *At) {
 	case Held:
 		j.held(n, at)
 	}
+}
+
+// reached reports whether something can be said about a node that is on its way. Nobody can
+// ask one, and it asks nobody, while its service nodes are silent: then it is only waited,
+// for some time.
+func (j *judge) reached(n *Node, at *At) bool {
+	if len(j.behind(n)) == 0 || at.State.Final() || at.State == Waiting || at.State == Draining || at.State == Returning && at.Then != Ready {
+		return true // Its jobs and the scheduler are asked for by other ways.
+	}
+	j.served(n) // It is asked for, whatever comes next.
+	for _, s := range j.behind(n) {
+		if j.w.Servers[s].At.IsZero() {
+			return false
+		}
+	}
+	if j.silent(n, 0) == nil {
+		return true
+	}
+	why := j.silent(n, mute)
+	if why == nil {
+		return false
+	}
+	switch at.State {
+	case Booting, Halting, Checking:
+		j.goes(n, Failed, "", *why) // It may have done anything since.
+		return false
+	case Assigning, Leaving:
+		j.retreat(n, at, Skipped, *why)
+		return false
+	}
+	return true
 }
 
 // again reports whether something can be done once more that did not work. It gives up
@@ -430,11 +488,13 @@ func (j *judge) draining(n *Node, at *At) {
 	jobs, counted := q.Jobs.Get()
 	switch {
 	case counted && (jobs == 0 || j.cut(n)):
-		if why := j.dark(n, mute); why != nil {
+		if why := j.stuck(n, mute); why != nil {
 			j.goes(n, Returning, Skipped, *why)
 			return
 		}
-		j.empty = append(j.empty, n)
+		if j.served(n) {
+			j.empty = append(j.empty, n)
+		}
 	case j.now.Sub(at.Since) > j.p.DrainWait && j.p.Off:
 		// Somebody wants it to be off. It is left out, so that it is empty at some time.
 		j.goes(n, Failed, "", task.Why{Code: reason.JobsStay, About: strconv.Itoa(jobs)})
@@ -456,6 +516,9 @@ func latest(a, b time.Time) time.Time {
 // enter gives a node a place among those on their way, once everything is known that is
 // written down then.
 func (j *judge) enter(n *Node) bool {
+	if !j.served(n) {
+		return false
+	}
 	at := j.r.Nodes[n.Name]
 	live, _, read := j.live(n, at.Since, often)
 	var had string
@@ -514,6 +577,10 @@ func (j *judge) assigning(n *Node, at *At) {
 		j.give(n, placed)
 	case assigned != n.To && assigned != at.Had: // Somebody else wants it to run something else.
 		j.goes(n, Returning, Failed, task.Why{Code: reason.AssignedOther, About: assigned})
+	case did.OK() && did.Times < tries && len(n.Servers) > 0: // One of them was gone just then, and has not heard it.
+		if now, _ := j.again(did); now {
+			j.give(n, placed)
+		}
 	default:
 		why := did.Why
 		if why.Code == "" {
@@ -673,6 +740,10 @@ func (j *judge) clear(n *Node, at *At, after time.Time) bool {
 	if j.p.Assign {
 		placed, whole = j.placed(n, after)
 	}
+	if why := j.unserved(n, mute); why != nil { // It works as it did, for as long as nobody restarts it.
+		j.retreat(n, at, Skipped, *why)
+		return false
+	}
 	if why := j.dark(n, mute); why != nil {
 		j.retreat(n, at, Failed, *why)
 		return false
@@ -779,6 +850,12 @@ func (j *judge) booting(n *Node, at *At) {
 	taken := j.r.OwnerAt.After(at.Since) // By a process that does not know whether it was told.
 	if did.Times == 0 && !taken {
 		if !j.spared(n, at) {
+			j.do(n, together{verb: Restart})
+		}
+		return
+	}
+	if now, never := j.again(did); did.Why.Code == reason.ServerSilent && !never { // Nobody has told it.
+		if now && !j.spared(n, at) && j.clear(n, at, did.At) {
 			j.do(n, together{verb: Restart})
 		}
 		return
@@ -951,8 +1028,10 @@ func (j *judge) undoing(n *Node, at *At) {
 		on(at.Then, at.Why)
 	case at.Had == "" || j.w.Wrong[at.Had] != nil:
 		on(Failed, task.Why{Code: reason.NoWayBack, About: n.To})
-	case whole && did.Times == 0:
+	case did.Times == 0 && (whole || j.silent(n, mute) != nil): // xCAT's database is here in any case.
 		j.do(n, together{verb: Undo, image: at.Had, tftp: n.TFTP})
+	case j.silent(n, mute) != nil:
+		on(Failed, *j.silent(n, mute))
 	default:
 		switch now, never := j.again(did); {
 		case never && now:
@@ -990,8 +1069,8 @@ func (j *judge) held(n *Node, at *At) {
 	}
 }
 
-// inside counts the nodes that have a place among those on their way.
-func (j *judge) inside() int {
+// places counts the nodes that have one among those on their way.
+func (j *judge) places() int {
 	c := 0
 	for i := range j.p.Nodes {
 		if n := &j.p.Nodes[i]; !j.p.works(n) && j.r.Nodes[n.Name].In {
@@ -1043,7 +1122,7 @@ func (j *judge) dark(n *Node, long time.Duration) *task.Why {
 	switch {
 	case j.p.scheduled(n) && j.w.Mute.IsZero() && since(s.QueueOff):
 		why = s.Queue.Why()
-	case j.w.Down.IsZero() && since(s.PlacedOff):
+	case j.w.Down.IsZero() && since(s.PlacedOff) && j.silent(n, 0) == nil: // That is a reason of its own.
 		why = cmp.Or(s.Placed.Assigned.Why(), s.Placed.Boots.Why(), s.Placed.Loads.Why())
 	default:
 		return nil
@@ -1051,10 +1130,135 @@ func (j *judge) dark(n *Node, long time.Duration) *task.Why {
 	return &task.Why{Code: reason.NotRead, About: text(why)}
 }
 
+// stuck returns why nothing can be done to a node for now, when that has been so for some
+// time.
+func (j *judge) stuck(n *Node, long time.Duration) *task.Why {
+	if why := j.unserved(n, long); why != nil {
+		return why
+	}
+	return j.dark(n, long)
+}
+
+// behind are the service nodes that a node needs for what the task does to it.
+func (j *judge) behind(n *Node) []string {
+	if !j.p.Assign && !j.p.Boot && !j.p.Off {
+		return nil
+	}
+	return n.Servers
+}
+
+// served reports whether one of its service nodes answers, and each that does has the
+// osimage that a node is to get. Where one has not, it is copied there.
+func (j *judge) served(n *Node) bool {
+	all := j.behind(n)
+	answers, whole := len(all) == 0, true
+	for _, name := range all {
+		s, did := j.w.Servers[name], j.r.Copied[copyKey(name, n.To)]
+		old := j.now.Sub(s.At)
+		ok := !s.At.IsZero() && s.At.After(did.At) && old <= seldom+recent
+		if (!ok || old >= seldom) && !slices.Contains(j.reads[Serving], name) {
+			j.reads[Serving] = append(j.reads[Serving], name)
+		}
+		switch {
+		case !ok:
+			whole = false
+		case s.Why != nil: // Nodes are started by the others.
+		default:
+			answers = true
+			if j.p.Assign && s.Has[n.To] != nil {
+				whole = false
+				j.copy(name, n.To)
+			}
+		}
+	}
+	return answers && whole
+}
+
+// copy has an osimage copied to a service node.
+func (j *judge) copy(server, image string) {
+	k := together{verb: Copy, on: server, image: image}
+	if _, ok := j.work[k]; ok || !j.p.Copies || j.stops() || j.w.Wrong[image] != nil {
+		return
+	}
+	if did := j.r.Copied[copyKey(server, image)]; did.Times > 0 {
+		if now, never := j.again(did); never || !now {
+			return
+		}
+	}
+	side := 0
+	for _, d := range j.doing {
+		if d.Verb == Copy {
+			if side++; d.On == server { // It has enough to do with one.
+				return
+			}
+		}
+	}
+	for _, o := range j.order {
+		if o.verb == Copy {
+			if side++; o.on == server {
+				return
+			}
+		}
+	}
+	if side < copies {
+		j.order = append(j.order, k)
+		j.work[k] = nil
+	}
+}
+
+// silent returns that all service nodes of a node have not answered for some time, or nil.
+func (j *judge) silent(n *Node, long time.Duration) *task.Why {
+	all := j.behind(n)
+	if len(all) == 0 || slices.ContainsFunc(all, func(name string) bool {
+		s := j.w.Servers[name]
+		return s.Why == nil || j.now.Sub(s.Off) < long
+	}) {
+		return nil
+	}
+	return &task.Why{Code: reason.ServerSilent, About: strings.Join(all, ", ")}
+}
+
+// unserved returns why a node gets nothing from its service nodes: they have been silent for
+// some time, or its osimage cannot be copied to one that answers.
+func (j *judge) unserved(n *Node, long time.Duration) *task.Why {
+	if !j.p.Assign {
+		return j.silent(n, long)
+	}
+	for _, name := range j.behind(n) {
+		s, did := j.w.Servers[name], j.r.Copied[copyKey(name, n.To)]
+		if s.Why != nil || s.Has[n.To] == nil || !s.At.After(did.At) {
+			continue
+		}
+		switch _, never := j.again(did); {
+		case !j.p.Copies, never && did.OK(): // It is said to have it each time, and has not.
+			return &task.Why{Code: reason.ServerLacks, About: name}
+		case never:
+			return &did.Why
+		}
+	}
+	return j.silent(n, long)
+}
+
+// crowded reports whether so many nodes are on their way behind a service node of this one
+// that it has to wait.
+func (j *judge) crowded(n *Node) bool {
+	return j.p.ServerFanout > 0 && slices.ContainsFunc(j.behind(n), func(s string) bool { return j.inside[s] >= j.p.ServerFanout })
+}
+
+// count adds a node to those that are on their way behind its service nodes.
+func (j *judge) count(n *Node) {
+	for _, s := range j.behind(n) {
+		j.inside[s]++
+	}
+}
+
 // take begins with a node that waits. It reports whether that takes a place.
 func (j *judge) take(n *Node) bool {
-	if why := j.dark(n, mute); why != nil {
+	if why := j.stuck(n, mute); why != nil {
 		j.goes(n, Skipped, "", *why)
+		return false
+	}
+	if !j.served(n) {
 		return false
 	}
 	if !j.p.scheduled(n) || j.p.works(n) {
@@ -1095,8 +1299,18 @@ func (j *judge) batch(nodes []*Node, most int) {
 	if most <= 0 || j.p.Assign && most < j.p.PerCall && j.now.Sub(j.r.given) < gather {
 		return
 	}
-	for _, n := range nodes[:most] {
+	for _, n := range nodes {
+		if most == 0 {
+			return
+		}
+		if !j.p.works(n) {
+			if j.crowded(n) {
+				continue
+			}
+			j.count(n)
+		}
 		j.enter(n)
+		most--
 	}
 }
 
@@ -1144,7 +1358,7 @@ func (j *judge) canaries() {
 				}
 				found = true
 				// One that is only about to be read has its place, too.
-				if j.take(n) || !j.busy[n.Name] && j.dark(n, 0) == nil {
+				if j.take(n) || !j.busy[n.Name] && j.stuck(n, 0) == nil {
 					delete(open, n.Profile)
 					want--
 				}
@@ -1215,7 +1429,7 @@ func (j *judge) window() {
 	if !j.p.Boot && !j.p.Off { // Nothing goes down, so nothing has to be tried out.
 		wide = max(j.p.Fanout, 4*j.p.PerCall)
 	}
-	free := wide - j.inside()
+	free := wide - j.places()
 	j.batch(j.empty, free)
 	free -= len(j.empty)
 
@@ -1224,16 +1438,18 @@ func (j *judge) window() {
 		if n := &j.p.Nodes[i]; j.r.Nodes[n.Name].State == Draining {
 			if draining++; !j.used(n) && !slices.Contains(j.empty, n) {
 				idle++ // It is about to be empty.
+				j.count(n)
 			}
 		}
 	}
 	free -= idle
 	var hands, others []*Node
 	for _, n := range j.ranked() {
-		why := j.dark(n, mute)
+		why := j.stuck(n, mute)
 		switch {
 		case why != nil:
 			j.goes(n, Skipped, "", *why)
+		case !j.p.works(n) && !j.used(n) && j.crowded(n): // The next ones can be behind another.
 		case j.p.works(n):
 			hands = append(hands, n)
 		case !j.p.scheduled(n):
@@ -1247,6 +1463,7 @@ func (j *judge) window() {
 			if j.take(n) {
 				free--
 				draining++
+				j.count(n)
 			}
 		}
 	}

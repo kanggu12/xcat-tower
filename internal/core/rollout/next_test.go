@@ -474,6 +474,126 @@ func TestTheNamedOnesGoFirst(t *testing.T) {
 }
 
 // Nodes outside of the task load the kernel that is to be written over.
+// Every service node has the image before a node behind it is taken.
+func TestServiceNodes(t *testing.T) {
+	p := behind(plan(60), 6)
+	p.ServerFanout = 3
+	w := newWorld(t, 41, p)
+	w.start("")
+	w.till(12 * time.Hour)
+	w.want(task.OK, Window, map[State]int{Ready: 60})
+	carried := map[string]int{}
+	first := map[string]int{} // The number of the event with which a node was first taken.
+	for _, e := range w.events {
+		switch {
+		case e.Verb == string(Copy):
+			carried[e.On] = e.Seq
+		case e.What == task.Goes && State(e.To) == Draining:
+			for _, n := range e.Nodes {
+				first[n] = e.Seq
+			}
+		}
+	}
+	for i := range p.Nodes {
+		for _, s := range p.Nodes[i].Servers {
+			if n := p.Nodes[i].Name; carried[s] == 0 || first[n] < carried[s] {
+				t.Errorf("%s is taken at %d, and %s has the image from %d on", n, first[n], s, carried[s])
+			}
+		}
+	}
+	if w.most > 18 || w.most < 8 {
+		t.Errorf("%d nodes were on their way", w.most)
+	}
+}
+
+// One service node is gone. The nodes behind it are left as they are, and all others go.
+func TestAServiceNodeThatIsGone(t *testing.T) {
+	w := newWorld(t, 42, behind(plan(40), 4))
+	w.servers["sn3"].up = false
+	w.start("")
+	w.till(12 * time.Hour)
+	// The one with two servers is started by the other one.
+	w.want(task.Broke, Window, map[State]int{Ready: 32, Skipped: 8})
+	for name, at := range w.run.Nodes {
+		if at.State == Skipped && at.Why != (task.Why{Code: reason.ServerSilent, About: "sn3"}) {
+			t.Errorf("%s: %+v", name, at.Why)
+		}
+	}
+}
+
+// It goes while nodes behind it are on their way, and the task goes on with the others.
+func TestAServiceNodeThatGoesMeanwhile(t *testing.T) {
+	p := behind(plan(60), 4)
+	p.StopAfter = 2
+	for i := range p.Nodes { // None has two.
+		p.Nodes[i].Servers = p.Nodes[i].Servers[:1]
+	}
+	w := newWorld(t, 43, p)
+	w.start("")
+	for w.run.Readies < 12 || w.run.Phase != Window {
+		w.step(2 * time.Second)
+	}
+	w.servers["sn2"].up = false
+	w.till(24 * time.Hour)
+	if c := w.count(); w.run.Result != task.Broke || c[Ready] < 45 || c[Ready]+c[Failed]+c[Skipped] != 60 || c[Skipped] == 0 {
+		t.Errorf("%s %v", w.run.Result, c)
+	}
+	for i := range p.Nodes {
+		n := &p.Nodes[i]
+		if at := w.run.Nodes[n.Name]; at.State != Ready && (n.Servers[0] != "sn2" || at.Why.Code != reason.ServerSilent) {
+			t.Errorf("%s behind %v is %s: %+v", n.Name, n.Servers, at.State, at.Why)
+		}
+	}
+}
+
+// Nodes wait for a service node that is only restarted.
+func TestAServiceNodeThatComesBack(t *testing.T) {
+	w := newWorld(t, 44, behind(plan(20), 2))
+	w.start("")
+	for w.count()[Booting] == 0 {
+		w.step(time.Second)
+	}
+	w.servers["sn1"].up, w.servers["sn2"].up = false, false
+	for end := w.now.Add(20 * time.Minute); w.now.Before(end); {
+		w.step(2 * time.Second)
+	}
+	w.servers["sn1"].up, w.servers["sn2"].up = true, true
+	w.till(12 * time.Hour)
+	w.want(task.OK, Window, map[State]int{Ready: 20})
+}
+
+// Nothing can be copied to one of them.
+func TestAServiceNodeThatIsFull(t *testing.T) {
+	p := behind(plan(20), 2)
+	for i := range p.Nodes {
+		p.Nodes[i].Servers = p.Nodes[i].Servers[:1]
+	}
+	w := newWorld(t, 45, p)
+	w.servers["sn2"].full = true
+	w.start("")
+	w.till(12 * time.Hour)
+	w.want(task.Broke, Window, map[State]int{Ready: 10, Skipped: 10})
+	tried := 0
+	for _, e := range w.events {
+		if e.On == "sn2" {
+			tried++
+		}
+	}
+	if at := w.run.Nodes["n002"]; tried != tries || at.Why.Code != reason.NotCarried {
+		t.Errorf("tried %d times, %+v", tried, at.Why)
+	}
+	// Where all of them have one folder, there is nothing to copy.
+	p = behind(plan(4), 2)
+	p.Copies = false
+	w = newWorld(t, 46, p)
+	w.servers["sn1"].has["new"] = true
+	w.start("")
+	w.till(12 * time.Hour)
+	if c := w.count(); c[Ready] != 2 || c[Skipped] != 2 {
+		t.Errorf("got %v", c)
+	}
+}
+
 func TestAKernelThatIsLoaded(t *testing.T) {
 	w := newWorld(t, 23, plan(3))
 	w.loading = map[string]bool{"new": true}
@@ -622,6 +742,9 @@ func rough(t *testing.T, seed uint64) *world {
 			p.Nodes[i].To, p.Nodes[i].ToID = "old", "id-old"
 		}
 	}
+	if seed%4 == 1 {
+		behind(p, 1+int(seed%5)).ServerFanout = int(seed % 3)
+	}
 	w := newWorld(t, seed, p)
 	if seed%13 == 0 {
 		p.Nodes[w.rng.IntN(len(p.Nodes))].First = true
@@ -657,7 +780,7 @@ func rough(t *testing.T, seed uint64) *world {
 		what string
 		most float64 // In a thousand steps.
 	}{{"job", 1}, {"undrain", 20}, {"drain", 5}, {"nodeset", 5}, {"crash", 10}, {"change", 1}, {"bmc", 10}, {"wipe", 3}, {"lose", 2}, {"blind", 2}, {"mute", 1}, {"down", 1}, {"kill", 20}, {"pause", 2},
-		{"abort", 1}, {"xcat", 200}, {"unread", 200}, {"hook", 400}} {
+		{"abort", 1}, {"xcat", 200}, {"unread", 200}, {"hook", 400}, {"server", 1}, {"forget", 3}} {
 		if w.rng.IntN(2) == 0 {
 			w.chaos[c.what] = c.most * w.rng.Float64()
 		}
@@ -682,6 +805,11 @@ func rough(t *testing.T, seed uint64) *world {
 	}
 	// Now it is let be, and has to come to its end.
 	clear(w.chaos)
+	for _, s := range w.servers {
+		if !s.up {
+			s.up, s.changed = true, w.now
+		}
+	}
 	if w.run.Result == "" {
 		if !w.alive {
 			w.start(Abort)

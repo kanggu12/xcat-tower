@@ -3,6 +3,8 @@
 package xcat
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/csv"
@@ -13,9 +15,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/kanggu12/xcat-tower/internal/core/cluster"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/spare"
 	"github.com/kanggu12/xcat-tower/internal/machine/run"
@@ -29,8 +33,14 @@ var rmimages = map[string]string{
 	"66322845d9cd62ce4c43e75d561b23835d97401c6986890e73335dffd4160bf3": "xCAT 2.20",
 }
 
-// Rmimage returns an error when the rmimage of this xCAT is not one that is known.
-func (x *XCAT) Rmimage() error {
+// Rmimage returns an error when the rmimage of this xCAT is not one that is known, or would
+// work on another machine: what is mounted and who works there is not known here.
+func (x *XCAT) Rmimage(ctx context.Context) error {
+	for _, e := range x.Env {
+		if at, ok := strings.CutPrefix(e, "XCATHOST="); ok && at != "" && !x.Here(ctx, host(at)) {
+			return reason.New(reason.OtherDaemon, at)
+		}
+	}
 	text, err := os.ReadFile(x.Root + "/lib/perl/xCAT_plugin/rmimage.pm")
 	if err != nil {
 		return err
@@ -56,8 +66,22 @@ func (x *XCAT) Remove(ctx context.Context, name string, out io.Writer) (refused 
 	if !errors.As(err, &f) || strings.Contains(r.Stdout+r.Stderr, "Removing ") {
 		return false, err
 	}
+	if f.Exit > 0 && (strings.Contains(f.Stderr, "Error:") || strings.Contains(r.Stdout, "Unable to open socket connection to xcatd")) {
+		return true, err // The second is said before anything is asked for.
+	}
 	var missing *os.PathError // There is no such program, or it cannot be run.
-	return f.Exit > 0 && strings.Contains(f.Stderr, "Error:") || errors.As(f.Cause, &missing), err
+	return errors.As(f.Cause, &missing), err
+}
+
+// host is the name or the address in "mn1:3001", "[fd00::1%eth0]:3001" and "mn1".
+func host(at string) string {
+	if in, ok := strings.CutPrefix(at, "["); ok {
+		at, _, _ = strings.Cut(in, "]")
+	} else if strings.Count(at, ":") == 1 {
+		at, _, _ = strings.Cut(at, ":")
+	}
+	at, _, _ = strings.Cut(at, "%")
+	return at
 }
 
 // Stage is how the names of folders begin that a packimage on a machine leaves in that
@@ -113,7 +137,10 @@ func (x *XCAT) table(ctx context.Context, name string, columns ...string) ([]map
 // Given returns every line of xCAT's that names an osimage for nodes: what each node has
 // from all its groups, and what the tables have, also for groups that are empty.
 func (x *XCAT) Given(ctx context.Context) ([]spare.Given, error) {
-	attrs := []string{"arch", "groups", "os", "profile", "provmethod"}
+	// The last four are what a node does one after the other when it is new. An osimage can
+	// be one of these.
+	then := []string{"chain", "currchain", "currstate", "ondiscover"}
+	attrs := append([]string{"arch", "groups", "os", "profile", "provmethod"}, then...)
 	out, err := x.call(ctx, answer, "lsdef", "-t", "node", "-l", "-i", strings.Join(attrs, ","))
 	if err != nil {
 		return nil, err
@@ -132,7 +159,16 @@ func (x *XCAT) Given(ctx context.Context) ([]spare.Given, error) {
 		for _, g := range list(n.attrs["groups"]) {
 			has[g] = true
 		}
-		all = append(all, spare.Given{To: n.name, Image: n.attrs["provmethod"], OS: n.attrs["os"], Arch: n.attrs["arch"], Profile: n.attrs["profile"]})
+		g := spare.Given{To: n.name, Image: n.attrs["provmethod"], OS: n.attrs["os"], Arch: n.attrs["arch"], Profile: n.attrs["profile"]}
+		for _, a := range then {
+			g.Words += n.attrs[a] + "\n"
+		}
+		all = append(all, g)
+	}
+	// xCAT can make a value from the name of a node: "|(.*)|image-($1)|" or "/a/b/". For
+	// those that are there it did, above.
+	made := func(to, v string) bool {
+		return !has[to] && (strings.HasPrefix(v, "|") || strings.HasPrefix(v, "/"))
 	}
 	rows, err := x.table(ctx, "nodetype", "node", "os", "arch", "profile", "provmethod")
 	if err != nil {
@@ -141,23 +177,25 @@ func (x *XCAT) Given(ctx context.Context) ([]spare.Given, error) {
 	for _, r := range rows {
 		g := spare.Given{To: r["node"], Image: r["provmethod"], OS: r["os"], Arch: r["arch"], Profile: r["profile"]}
 		for _, v := range []string{g.Image, g.OS, g.Arch, g.Profile} {
-			// "|(.*)|image-($1)|" or "/a/b/": xCAT makes the value from the name of the node.
-			// For those that are there it did, above.
-			g.Pattern = g.Pattern || !has[g.To] && (strings.HasPrefix(v, "|") || strings.HasPrefix(v, "/"))
+			g.Pattern = g.Pattern || made(g.To, v)
 		}
 		all = append(all, g)
 	}
-	if rows, err = x.table(ctx, "chain", "node"); err != nil {
-		return nil, err
-	}
-	for _, r := range rows {
-		g := spare.Given{To: r["node"]}
-		for name, v := range r {
-			if name != "node" && name != "comments" {
-				g.Words += v + "\n"
+	// Some of these are seldom used. They have kernels and command lines by their paths.
+	for _, t := range []struct{ name, key string }{{"chain", "node"}, {"bootparams", "node"}, {"iscsi", "node"}, {"boottarget", "bprofile"}} {
+		if rows, err = x.table(ctx, t.name, t.key); err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			g := spare.Given{To: r[t.key] + " (" + t.name + ")", Table: true}
+			for name, v := range r {
+				if name != t.key && name != "comments" {
+					g.Words += v + "\n"
+					g.Pattern = g.Pattern || t.name == "chain" && made(r[t.key], v)
+				}
 			}
+			all = append(all, g)
 		}
-		all = append(all, g)
 	}
 	return all, nil
 }
@@ -197,11 +235,15 @@ func (x *XCAT) Others(ctx context.Context, site map[string]string) ([]spare.Othe
 // loader that it knows, below the folder that they load from.
 var bootDirs = []string{"boot/grub2", "etc", "petitboot", "pxelinux.cfg", "xcat/ipxe/nets", "xcat/ipxe/nodes", "xcat/xnba/nets", "xcat/xnba/nodes"}
 
+// bootTop are the names of those right in it, which nodes of the Power kind load: by their
+// address and by that of their network card.
+var bootTop = regexp.MustCompile(`^([0-9A-F]{8}|yaboot\.conf-.*)$`)
+
 // BootFiles reads all of them, also those of nodes that are gone. nodes are the names
 // of those that are there.
 func (x *XCAT) BootFiles(tftp string, nodes map[string]bool) ([]spare.Boot, error) {
 	var all []spare.Boot
-	for _, dir := range bootDirs {
+	for _, dir := range append([]string{"."}, bootDirs...) {
 		at := filepath.Join(tftp, dir)
 		found, err := os.ReadDir(at)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -211,6 +253,9 @@ func (x *XCAT) BootFiles(tftp string, nodes map[string]bool) ([]spare.Boot, erro
 			return nil, err
 		}
 		for _, d := range found {
+			if dir == "." && !bootTop.MatchString(d.Name()) {
+				continue
+			}
 			file := filepath.Join(at, d.Name())
 			st, err := os.Stat(file)
 			if errors.Is(err, fs.ErrNotExist) { // Gone since, or a link to nothing.
@@ -219,8 +264,14 @@ func (x *XCAT) BootFiles(tftp string, nodes map[string]bool) ([]spare.Boot, erro
 			if err != nil {
 				return nil, err
 			}
-			if !st.Mode().IsRegular() || st.Size() > maxFile { // The loaders themselves.
+			if !st.Mode().IsRegular() {
 				continue
+			}
+			if st.Size() > maxFile {
+				if is, err := program(file); err != nil || !is {
+					return nil, cmp.Or(err, fmt.Errorf("%s is larger than any boot file", file))
+				}
+				continue // The loaders are there, too.
 			}
 			text, _, err := read(func() (*os.File, error) { return os.Open(file) })
 			if errors.Is(err, fs.ErrNotExist) {
@@ -235,10 +286,22 @@ func (x *XCAT) BootFiles(tftp string, nodes map[string]bool) ([]spare.Boot, erro
 	return all, nil
 }
 
+// program reports whether a file is one, and no text.
+func program(file string) (bool, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	head := make([]byte, 4096)
+	n, err := io.ReadFull(f, head)
+	return bytes.IndexByte(head[:n], 0) >= 0, err
+}
+
 // stale reports whether a boot file has the name of a node that is not there. A name
 // that is made of an address says nothing about whose it is.
 func stale(dir, name string, nodes map[string]bool) bool {
-	if filepath.Base(dir) == "nets" || dir == "etc" || strings.HasPrefix(name, "grub") {
+	if filepath.Base(dir) == "nets" || dir == "etc" || dir == "." || strings.HasPrefix(name, "grub") {
 		return false
 	}
 	for _, end := range []string{".uefi", ".elilo", ".pxelinux"} {
@@ -258,6 +321,20 @@ func SharedTFTP(site map[string]string) bool {
 		return false
 	}
 	return true
+}
+
+// Elsewhere returns the other machine that has the boot files of a node, or "". here tells
+// of a name whether it is this machine.
+func Elsewhere(n cluster.Node, site map[string]string, here func(string) bool) string {
+	if SharedTFTP(site) {
+		return ""
+	}
+	for _, server := range []string{n.ServiceNode, n.TFTPServer} {
+		if server != "" && server != "<xcatmaster>" && server != site["master"] && !here(server) {
+			return server
+		}
+	}
+	return ""
 }
 
 // TFTPDir is where nodes load from.

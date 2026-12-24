@@ -1,18 +1,30 @@
 Object name: cn1
     arch=x86_64
+    chain=
+    currchain=
+    currstate=netboot rocky9.9-x86_64-compute
     groups=compute,all
+    ondiscover=
     os=rocky9.9
     profile=compute
     provmethod=rocky9.9-x86_64-netboot-compute
 Object name: cn2
     arch=x86_64
+    chain=
+    currchain=
+    currstate=netboot rocky9.9-x86_64-compute
     groups=compute,all
+    ondiscover=
     os=rocky9.9
     profile=compute
     provmethod=rocky9.9-x86_64-netboot-compute
 Object name: cn3
     arch=x86_64
+    chain=
+    currchain=
+    currstate=netboot rocky9.9-x86_64-compute
     groups=compute,all
+    ondiscover=
     os=rocky9.9
     profile=compute
     provmethod=rocky9.9-x86_64-netboot-compute.20261224-17

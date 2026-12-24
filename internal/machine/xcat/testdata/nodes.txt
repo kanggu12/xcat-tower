@@ -10,6 +10,7 @@ Object name: cn1
     status=booted
     statustime=12-24-2026 13:45:16
     tftpdir=
+    tftpserver=
     xcatmaster=
 Object name: cn2
     arch=x86_64
@@ -23,6 +24,7 @@ Object name: cn2
     status=booted
     statustime=12-24-2026 13:26:06
     tftpdir=
+    tftpserver=
     xcatmaster=
 Object name: cn3
     arch=x86_64
@@ -36,4 +38,5 @@ Object name: cn3
     status=booted
     statustime=12-24-2026 13:45:17
     tftpdir=
+    tftpserver=
     xcatmaster=

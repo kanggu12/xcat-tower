@@ -36,7 +36,7 @@ import (
 
 // Machine is xCAT.
 type Machine interface {
-	Rmimage() error
+	Rmimage(ctx context.Context) error
 	Site(ctx context.Context) (map[string]string, error)
 	Images(ctx context.Context) ([]cluster.Image, error)
 	Others(ctx context.Context, site map[string]string) ([]spare.Other, error)
@@ -158,7 +158,7 @@ type world struct {
 func (p *Pruner) read(ctx context.Context) (*world, error) {
 	w := &world{Pruner: p, images: map[string]cluster.Image{}}
 	// Each time: somebody can have brought xCAT up to date since.
-	err := p.Machine.Rmimage()
+	err := p.Machine.Rmimage(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -178,8 +178,8 @@ func (p *Pruner) read(ctx context.Context) (*world, error) {
 		if n.TFTPDir != "" {
 			tftp[n.TFTPDir] = true
 		}
-		if n.ServiceNode != "" && !xcat.SharedTFTP(w.site) && n.ServiceNode != w.site["master"] && !p.Machine.Here(ctx, n.ServiceNode) {
-			return nil, reason.New(reason.OnServiceN, n.ServiceNode)
+		if server := xcat.Elsewhere(n, w.site, func(s string) bool { return p.Machine.Here(ctx, s) }); server != "" {
+			return nil, reason.New(reason.OnServiceN, server)
 		}
 	}
 	for _, dir := range slices.Sorted(maps.Keys(tftp)) {

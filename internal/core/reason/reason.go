@@ -73,6 +73,7 @@ const (
 	NoNodes         = "no-nodes"         // xCAT names no node at all.
 	Pattern         = "pattern"          // About: a group whose osimage is a pattern, and that has no node.
 	OtherRmimage    = "other-rmimage"    // About: the SHA-256 of an rmimage that nobody has read.
+	OtherDaemon     = "other-daemon"     // About: the machine whose xCAT is asked, which is not this one.
 	OddFile         = "odd-file"         // About: a file of an image that is none, or a link that leads out of it.
 	PackedElsewhere = "packed-elsewhere" // About: the file by which another machine shows that it packs an image.
 	WideFolder      = "wide-folder"      // About: a folder that has more in it than one image.

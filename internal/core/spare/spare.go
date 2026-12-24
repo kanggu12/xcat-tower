@@ -40,7 +40,8 @@ type Given struct {
 	OS      string
 	Arch    string
 	Profile string
-	Words   string // The rest of a line that can have a name in it.
+	Words   string // The rest of a line that can have a name or a folder in it.
+	Table   bool   // It is a line of a table that nodes are seldom given an image by.
 	Pattern bool   // xCAT works the name out from that of a node, and there is no node to ask for.
 }
 
@@ -147,22 +148,32 @@ func used(code string, by []string) error {
 
 // given are the nodes and groups that an image is assigned to.
 func (u *Uses) given(i Image, in In) ([]string, error) {
-	var to []string
+	var to, tables []string
 	for _, g := range u.Given {
-		yes := g.Image == i.Name || word(g.Words, i.Name)
+		yes, err := Boot{Text: g.Words}.starts(i, in)
+		if err != nil {
+			return nil, err
+		}
+		yes = yes || strings.EqualFold(g.Image, i.Name) // Some databases do not tell them apart.
 		if g.Image == "netboot" || g.Image == "statelite" {
 			same := func(a, b string) bool { return a == "" || a == b } // What is not set comes from elsewhere.
 			yes = yes || same(g.OS, i.OS) && same(g.Arch, i.Arch) && same(g.Profile, i.Profile)
 			if !yes && g.OS != "" && g.Arch != "" && g.Profile != "" {
-				var err error
 				if yes, err = in(path.Join("netboot", g.OS, g.Arch, g.Profile), i.Folder); err != nil {
 					return nil, err
 				}
 			}
 		}
-		if yes && !slices.Contains(to, g.To) {
+		switch {
+		case !yes || slices.Contains(to, g.To):
+		case g.Table:
+			tables = append(tables, g.To)
+		default:
 			to = append(to, g.To)
 		}
+	}
+	if len(to) == 0 { // They mostly say again what a node has.
+		return tables, nil
 	}
 	return to, nil
 }
@@ -209,10 +220,12 @@ func (n Node) runs(i Image, in In) (bool, error) {
 	return in(r.Root.Folder, i.Folder)
 }
 
-// word reports whether a text has a name in it that is not a part of a longer one.
+// word reports whether a text has a name in it that is not a part of a longer one. Capital
+// letters are taken for small ones.
 func word(text, name string) bool {
+	text, name = strings.ToLower(text), strings.ToLower(name)
 	part := func(c byte) bool {
-		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'
+		return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'
 	}
 	for from := 0; ; {
 		at := strings.Index(text[from:], name)

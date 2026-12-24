@@ -21,6 +21,7 @@ type Node struct {
 	StatusAt time.Time
 	// The service node it boots from, or "" for the management node.
 	ServiceNode string
+	TFTPServer  string // The machine that it loads its files from, when somebody has set one.
 	NodeType    string // "mn", "service", ... among others, or "".
 	HWType      string // "blade", "lpar", "cec", ... or "".
 	TFTPDir     string // Where its boot files are, when that is not the site's folder.

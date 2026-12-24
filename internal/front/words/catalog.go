@@ -89,6 +89,7 @@ var texts = map[string]string{
 	"why.no-nodes":          "xCAT has no nodes, so nobody knows what is in use",
 	"why.pattern":           "the osimage of the group %s is a pattern, and no node is in it to tell what it means",
 	"why.other-rmimage":     "the rmimage of this xCAT is not one that xcat-tower knows, so it is not run. Its SHA-256 is %s",
+	"why.other-daemon":      "XCATHOST is %s, which is not this machine. What is in use there is not known here",
 	"why.odd-file":          "%s is not what xCAT puts there",
 	"why.packed-elsewhere":  "another machine packs it, or has not finished: %s",
 	"why.wide-folder":       "its folder %s has more in it than this image",

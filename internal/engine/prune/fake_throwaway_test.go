@@ -64,7 +64,7 @@ func (f *fake) at(step string) error {
 	return f.fail[step]
 }
 
-func (f *fake) Rmimage() error { return f.at("rmimage.pm") }
+func (f *fake) Rmimage(context.Context) error { return f.at("rmimage.pm") }
 
 func (f *fake) Site(context.Context) (map[string]string, error) { return f.site, f.at("site") }
 

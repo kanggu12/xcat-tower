@@ -69,6 +69,10 @@ func TestWhatHasAnImageInUse(t *testing.T) {
 		{"another one by these words", Uses{Given: []Given{{To: "cn1", Image: "netboot", OS: "os", Arch: "x86_64", Profile: "gpu"}}}, ""},
 		{"the same words for a disk", Uses{Given: []Given{{To: "cn1", Image: "install", OS: "os", Arch: "x86_64", Profile: "compute"}}}, ""},
 		{"a chain", Uses{Given: []Given{{To: "chain cn1", Words: "runcmd=bmcsetup,osimage=" + name + ":reboot"}}}, "assigned chain cn1"},
+		{"by a database that takes capitals for small letters", Uses{Given: []Given{{To: "cn1", Image: strings.ToUpper(name)}, {To: "x", Words: "osimage=" + strings.ToUpper(name)}}}, "assigned cn1,x"},
+		{"a command line in a table", Uses{Given: []Given{{To: "gpu (bootparams)", Table: true, Words: "imgurl=http://mn:80/" + one.Folder + "/rootimg.cpio.gz XCAT=mn:3001"}}}, "assigned gpu (bootparams)"},
+		{"a kernel in a table", Uses{Given: []Given{{To: "gpu (iscsi)", Table: true, Words: "xcat/osimage/" + name + "/kernel"}}}, "assigned gpu (iscsi)"},
+		{"a node, and a table that says it again", Uses{Given: []Given{{To: "cn1 (chain)", Table: true, Words: name}, {To: "cn1", Image: name}}}, "assigned cn1"},
 		{"a chain with a longer name", Uses{Given: []Given{{To: "chain cn1", Words: "osimage=" + name + "0"}, {To: "x", Words: "gpu-" + name}}}, ""},
 
 		{"a boot file", Uses{Boots: []Boot{{Path: "/tftpboot/a", Text: "imgfetch http://x/tftpboot/xcat/osimage/" + name + "/kernel\n"}}}, "in-boot-file /tftpboot/a"},
@@ -179,6 +183,8 @@ func TestShares(t *testing.T) {
 		{"an osimage for a disk, that says where nothing is", Other{Folder: one.Folder, Installs: true}, ""},
 		{"no folder", Other{}, ""},
 		{"a list of packages", Other{Attrs: map[string]string{"pkglist": "/opt/a.pkglist, " + one.Folder + "/b.pkglist"}}, "shared o"},
+		{"a script for the disk", Other{Installs: true, Attrs: map[string]string{"partitionfile": "s:" + one.Folder + "/part.sh"}}, "shared o"},
+		{"one that names the disk", Other{Installs: true, Attrs: map[string]string{"partitionfile": "d:" + one.Folder + "/disk"}}, "shared o"},
 		{"packages", Other{Installs: true, Attrs: map[string]string{"pkgdir": one.Folder + "/rootimg/repo"}}, "shared o"},
 	} {
 		if c.o.Name == "" {

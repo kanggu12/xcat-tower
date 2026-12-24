@@ -54,6 +54,9 @@ func (o Other) needs(folder string, in In) (bool, error) {
 	}
 	for _, a := range Files {
 		for _, p := range strings.FieldsFunc(o.Attrs[a], func(r rune) bool { return r == ',' || r == ' ' }) {
+			if a == "partitionfile" { // "s:/install/custom/part.sh" is a script, and "d:..." names the disk.
+				p = strings.TrimPrefix(strings.TrimPrefix(p, "s:"), "d:")
+			}
 			if path.IsAbs(p) {
 				paths = append(paths, p)
 			}

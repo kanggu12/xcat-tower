@@ -299,12 +299,12 @@ func loaded(err error) fact.Of[bool] {
 
 // boot reads the boot file of a node that is assigned something.
 func (r *reading) boot(ctx context.Context, tftp string, n cluster.Node) xcat.Boot {
-	switch {
-	case n.Assigned == "":
+	if n.Assigned == "" {
 		return xcat.Boot{}
+	}
 	// The node's server can be the management node itself, by one of its addresses.
-	case n.ServiceNode != "" && off(r.site["sharedtftp"]) && !r.here(ctx, n.ServiceNode):
-		return xcat.Boot{Image: fact.Unknown[string](reason.New(reason.OnServiceN, n.ServiceNode))}
+	if server := xcat.Elsewhere(n, r.site, func(s string) bool { return r.here(ctx, s) }); server != "" {
+		return xcat.Boot{Image: fact.Unknown[string](reason.New(reason.OnServiceN, server))}
 	}
 	return r.src.BootFile(tftp, n)
 }
@@ -560,13 +560,4 @@ func later(a, b time.Time) time.Time {
 		return a
 	}
 	return b
-}
-
-// off reads a switch of the site table. What is not set is on.
-func off(value string) bool {
-	switch strings.ToLower(value) {
-	case "0", "no", "n", "off":
-		return true
-	}
-	return false
 }

@@ -138,7 +138,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 var refusals = map[string]bool{
 	reason.IsBuild: true, reason.NotDiskless: true, reason.OtherArch: true, reason.NotPlain: true, reason.NoFolder: true, reason.NoRoom: true,
 	reason.Demo: true, reason.NotRoot: true, reason.NotOurs: true, reason.Finished: true, reason.NotCopied: true, reason.NotPacked: true, reason.NotAtWork: true, reason.NewerRecords: true,
-	reason.OtherRmimage: true, reason.BeingDeleted: true,
+	reason.OtherRmimage: true, reason.OtherDaemon: true, reason.BeingDeleted: true,
 }
 
 func (a *app) command(ctx context.Context, args []string) int {

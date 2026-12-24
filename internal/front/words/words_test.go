@@ -82,6 +82,36 @@ func TestWhy(t *testing.T) {
 	}
 }
 
+// A reason that names something has a place for the name in its text, and one that has
+// none is never given a name.
+func TestReasonsNameWhatTheirTextsHave(t *testing.T) {
+	made := regexp.MustCompile(`(?:reason\.New|stays)\(reason\.(\w+), ([^)\n]+)\)`)
+	codes, err := os.ReadFile("../../core/reason/reason.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?m)^\t([A-Z]\w+) += "([a-z-]+)"`).FindAllSubmatch(codes, -1) {
+		code[string(m[1])] = string(m[2])
+	}
+	err = filepath.WalkDir("../..", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		for _, m := range made.FindAllSubmatch(b, -1) {
+			text := texts["why."+code[string(m[1])]]
+			if named := string(m[2]) != `""`; named && !strings.Contains(text, "%") {
+				t.Errorf("%s: %s is given %s, and its text has no place for it: %q", p, m[1], m[2], text)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCount(t *testing.T) {
 	for n, want := range map[int]string{0: "0", 999: "999", 1000: "1,000", 1234567: "1,234,567"} {
 		if got := Count(n); got != want {

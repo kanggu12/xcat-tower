@@ -301,6 +301,72 @@ func TestEveryFolderOnTheWayCounts(t *testing.T) {
 	}
 }
 
+// plain needs nothing from another file.
+const plain = "[remote]\nfanout = 8\n"
+
+// The kernel goes up from where a link leads, and not from where it stands. What is
+// looked at has to be the file that it opens.
+func TestALinkAndTheWayUp(t *testing.T) {
+	dir := write(t, map[string]string{"etc/f.toml": plain, "far/away/x": "", "far/f.toml": plain})
+	etc := filepath.Join(dir, "etc")
+	for name, to := range map[string]string{"l": "../far/away", "config.toml": "l/../f.toml"} {
+		if err := os.Symlink(to, filepath.Join(etc, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Read(etc); err != nil {
+		t.Fatalf("with both of them safe: %v", err)
+	}
+	if err := os.Chmod(filepath.Join(dir, "far", "f.toml"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if got := problems(t, etc); !strings.Contains(got, " exposed ") {
+		t.Errorf("got\n%s", got)
+	}
+}
+
+// In a folder like /tmp anybody can make a link. It takes root to make one of
+// somebody else.
+func TestALinkOfSomebodyElseIsNotFollowed(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("only root can give a link away")
+	}
+	dir := write(t, map[string]string{"tmp/x": "", "safe/config.toml": plain})
+	tmp := filepath.Join(dir, "tmp")
+	link := filepath.Join(tmp, "config.toml")
+	if err := os.Symlink("../safe/config.toml", link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(tmp, 0o777|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Read(tmp); err != nil {
+		t.Fatalf("a link of its own: %v", err)
+	}
+	if err := os.Lchown(link, 1234, 0); err != nil {
+		t.Fatal(err)
+	}
+	// Most kernels refuse to open it by themselves.
+	if f, err := Read(tmp); err == nil {
+		t.Errorf("got %+v", f)
+	}
+	if _, ok := guarded(link); ok {
+		t.Error("the link counts as safe")
+	}
+}
+
+// Tables in one line are part of the same list as those with a head of their own.
+func TestTablesInOneLineAreCounted(t *testing.T) {
+	dir := write(t, map[string]string{
+		"conf.d/a.toml": "\nhook = [{on = \"nothing\", run = [\"/a\"]}]\n",
+		"conf.d/b.toml": "\n\n[[hook]]\non = \"build.done\"\nrun = [\"/b\"]\n",
+	})
+	got := problems(t, dir)
+	if !strings.Contains(got, "a.toml:2 hook[0].on ") || !strings.Contains(got, "b.toml:5 hook[1].run ") {
+		t.Errorf("got\n%s", got)
+	}
+}
+
 // A file of somebody else is not read, whoever may write to it. It takes root to
 // make one.
 func TestAFileOfSomebodyElseIsNotRead(t *testing.T) {

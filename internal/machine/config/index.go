@@ -35,9 +35,22 @@ func index(text []byte, at func(int) place, count map[string]int) map[string]pla
 func value(p *unstable.Parser, table string, e *unstable.Node, count map[string]int, at func(int) place, found map[string]place) {
 	path := join(table, e, count)
 	found[path] = at(line(p, e))
-	if v := e.Value(); v.Kind == unstable.InlineTable {
-		for it := v.Children(); it.Next(); {
+	inline := func(path string, table *unstable.Node) {
+		for it := table.Children(); it.Next(); {
 			value(p, path, it.Node(), count, at, found)
+		}
+	}
+	switch v := e.Value(); v.Kind {
+	case unstable.InlineTable:
+		inline(path, v)
+	case unstable.Array:
+		for it := v.Children(); it.Next(); { // hook = [{...}, {...}] adds to the same list as [[hook]].
+			if it.Node().Kind == unstable.InlineTable {
+				count[path]++
+				item := fmt.Sprintf("%s[%d]", path, count[path]-1)
+				found[item] = at(line(p, e))
+				inline(item, it.Node())
+			}
 		}
 	}
 }

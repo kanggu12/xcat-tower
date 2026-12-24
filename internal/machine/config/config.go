@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -92,16 +93,13 @@ func Read(dir string) (*Files, error) {
 	f.lines = map[string]place{}
 	count := map[string]int{}
 	for _, name := range names {
-		if _, err := os.Stat(name); err != nil { // A link that leads nowhere, as a rule.
+		text, safe, err := load(name)
+		if err != nil { // A link that leads nowhere, as a rule.
 			return nil, err
 		}
-		if exposed(name) {
+		if !safe {
 			bad = append(bad, Problem{Problem: settings.Problem{Code: Exposed}, File: name})
 			continue
-		}
-		text, err := os.ReadFile(name)
-		if err != nil {
-			return nil, err
 		}
 		text = bytes.TrimPrefix(text, []byte("\xef\xbb\xbf")) // Some editors on Windows put it there.
 		at := func(line int) place { return place{name, line} }
@@ -216,51 +214,87 @@ func list(dir string) ([]string, error) {
 	return names, nil
 }
 
-// exposed reports whether somebody else could write commands into a file, which
-// root would then run. Every folder on the way to it counts, and on the way to where
-// a link leads: who can write to one of them can put another file in its place.
-func exposed(name string) bool {
-	full, err := filepath.Abs(name)
-	return err != nil || !guarded(full, 0)
-}
-
-func guarded(file string, links int) bool {
-	if links > 40 { // As many as the kernel follows.
-		return false
+// guarded finds the file that a name leads to, and reports whether only root or the
+// user that runs this could have put it there: somebody else could write commands into
+// it, which root would then run. Every folder on the way counts, and every link: who can
+// change one of them can put another file in its place.
+func guarded(name string) (fs.FileInfo, bool) {
+	at, links := "/", 0
+	rest := strings.Split(name, "/")
+	if !filepath.IsAbs(name) {
+		here, err := os.Getwd()
+		if err != nil {
+			return nil, false
+		}
+		rest = append(strings.Split(here, "/"), rest...)
 	}
-	at := "/"
-	parts := strings.Split(strings.Trim(filepath.Clean(file), "/"), "/")
-	for i, part := range parts {
-		if info, err := os.Stat(at); err != nil || !ours(info) {
-			return false
+	for len(rest) > 0 {
+		part := rest[0]
+		rest = rest[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..": // No link is left in at, so this is where the system goes too.
+			at = filepath.Dir(at)
+			continue
+		}
+		if info, err := os.Lstat(at); err != nil || !ours(info) {
+			return nil, false
 		}
 		next := filepath.Join(at, part)
 		info, err := os.Lstat(next)
 		if err != nil {
-			return false
+			return nil, false
 		}
 		if info.Mode()&fs.ModeSymlink == 0 {
 			at = next
 			continue
 		}
+		// In a folder like /tmp somebody else can have made the link, and lead it to
+		// another file of root's tomorrow.
 		to, err := os.Readlink(next)
-		if err != nil {
-			return false
+		if links++; err != nil || links > 40 || !owned(info) { // As many as the kernel follows.
+			return nil, false
 		}
-		if !filepath.IsAbs(to) {
-			to = filepath.Join(at, to)
+		if filepath.IsAbs(to) {
+			at = "/"
 		}
-		return guarded(filepath.Join(append([]string{to}, parts[i+1:]...)...), links+1)
+		rest = append(strings.Split(to, "/"), rest...)
 	}
-	info, err := os.Stat(at)
-	return err == nil && ours(info)
+	info, err := os.Lstat(at)
+	return info, err == nil && ours(info)
+}
+
+// load reads a file that nobody else could have written to.
+func load(name string) (text []byte, safe bool, err error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	// What was looked at has to be what is read.
+	if found, ok := guarded(name); !ok || !os.SameFile(found, info) {
+		return nil, false, nil
+	}
+	text, err = io.ReadAll(f)
+	return text, true, err
+}
+
+// owned reports whether a file is root's, or that of the user that runs this.
+func owned(info fs.FileInfo) bool {
+	uid := info.Sys().(*syscall.Stat_t).Uid
+	return uid == 0 || int(uid) == os.Geteuid()
 }
 
 // ours reports whether only root, or the user that runs this, can change a file or
 // what is in a folder.
 func ours(info fs.FileInfo) bool {
 	st := info.Sys().(*syscall.Stat_t)
-	if st.Uid != 0 && int(st.Uid) != os.Geteuid() {
+	if !owned(info) {
 		return false
 	}
 	writers := info.Mode().Perm() & 0o022

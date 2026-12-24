@@ -331,11 +331,11 @@ var onWay = []rollout.State{rollout.Draining, rollout.Assigning, rollout.Leaving
 
 // Line is how it stands, in one line: "◐ 31 of 203 ready, 20 draining, 131 waiting".
 func (r *Rolling) Line(went mark.Went) string {
-	return "  " + mark.OfTask(went, r.ASCII) + " " + r.Sum()
+	return "  " + mark.OfTask(went, r.ASCII) + " " + r.Sum(false)
 }
 
-// Sum is the same without a sign.
-func (r *Rolling) Sum() string {
+// Sum is the same without a sign. over is set when nothing more comes.
+func (r *Rolling) Sum(over bool) string {
 	counts := r.Counts()
 	key := "roll.ready"
 	if r.plan.Off {
@@ -343,8 +343,12 @@ func (r *Rolling) Sum() string {
 	}
 	parts := []string{words.T(key, words.Count(counts[string(rollout.Ready)]), words.Count(len(r.plan.Nodes)))}
 	for _, s := range onWay {
+		key := "roll." + string(s)
+		if s == rollout.Waiting && over { // Nothing comes any more.
+			key = "roll.never"
+		}
 		if n := counts[string(s)]; n > 0 {
-			parts = append(parts, words.Count(n)+" "+words.T("roll."+string(s)))
+			parts = append(parts, words.Count(n)+" "+words.T(key))
 		}
 	}
 	return strings.Join(parts, ", ")
@@ -358,7 +362,7 @@ func (r *Rolling) Rolled(k *store.Task) {
 	if !k.Ended.IsZero() {
 		line += "  " + took(k.Ended.Sub(k.Began))
 	}
-	fmt.Fprintln(r.W, line+"  "+r.Sum())
+	fmt.Fprintln(r.W, line+"  "+r.Sum(k.Result != ""))
 	if k.Err != nil && (went == mark.Paused || k.Result != "") {
 		fmt.Fprintln(r.W, "  "+words.Why(k.Err))
 	}

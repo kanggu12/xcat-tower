@@ -267,6 +267,8 @@ var texts = map[string]string{
 	"task.failed":       "failed",
 	"task.stopped":      "stopped",
 	"task.cut-off":      "cut off",
+	"task.paused":       "paused",
+	"task.held":         "waits for nodes to be switched on",
 	"task.goes-on":      "%[1]s goes on. xcat-tower attach %[1]s follows it",
 	"tasks.none":        "Nothing was done yet.",
 	"history.none":      "No image was made yet.",

@@ -11,6 +11,7 @@ import (
 
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/rollout"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
 	"github.com/kanggu12/xcat-tower/internal/core/visible"
 	"github.com/kanggu12/xcat-tower/internal/front/mark"
@@ -39,6 +40,13 @@ func doing(result string, running bool) *store.Task {
 	return k
 }
 
+// stopped is a task that was last said to be in a phase.
+func stopped(phase rollout.Phase, running bool) *store.Task {
+	k := doing("", running)
+	k.Phase = string(phase)
+	return k
+}
+
 func TestHowFarATaskHasCome(t *testing.T) {
 	for _, c := range []struct {
 		k    *store.Task
@@ -46,6 +54,8 @@ func TestHowFarATaskHasCome(t *testing.T) {
 	}{
 		{doing("", true), mark.Going}, {doing("", false), mark.Cut}, {doing(task.OK, false), mark.Done},
 		{doing(task.Broke, false), mark.Failed}, {doing(task.Stopped, false), mark.Stopped},
+		{stopped(rollout.Paused, true), mark.Going}, {stopped(rollout.Paused, false), mark.Paused}, {stopped(rollout.Resting, false), mark.Held},
+		{stopped(rollout.Window, false), mark.Cut},
 	} {
 		if got := Went(c.k); got != c.want {
 			t.Errorf("%q, running %v: got %s", c.k.Result, c.k.Running, got)

@@ -91,7 +91,7 @@ type Event struct {
 	Result string    `json:"result,omitempty"`
 
 	// Of the events in which nodes are on their way.
-	Nodes  []string          `json:"nodes,omitempty"`
+	Nodes  []string          `json:"nodes,omitempty"`  // Of a request: those whose jobs may be ended.
 	To     string            `json:"to,omitempty"`     // The state they go on to, or the task.
 	Then   string            `json:"then,omitempty"`   // The state after that one, when that is settled already.
 	Boots  map[string]string `json:"boots,omitempty"`  // The boot that each node was in just then.
@@ -136,6 +136,9 @@ type State struct {
 	Result string // "" until it has ended.
 	Err    error  // Why it did not go well.
 	Asked  string // What it was asked for last.
+	// Phase is what a task that is about nodes was last said to be doing: "paused", for one,
+	// and then Err says why.
+	Phase string
 }
 
 // Fold adds the events up.
@@ -158,8 +161,13 @@ func Fold(events []Event) State {
 			if last >= 0 && s.Steps[last].Name == e.Step {
 				s.Steps[last].Ended, s.Steps[last].Err = e.At, e.Why()
 			}
+		case Turns:
+			s.Phase, s.Err = e.To, e.Why()
 		case Asked:
 			s.Asked = e.About
+			if e.About != "pause" { // Whatever else it is asked for has it go on.
+				s.Phase, s.Err = "", nil
+			}
 		case Ended:
 			s.Ended, s.Result, s.Err = e.At, e.Result, e.Why()
 		}

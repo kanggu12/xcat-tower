@@ -74,12 +74,12 @@ type Run struct {
 	Phase   Phase
 	Why     task.Why // Why it stops or has stopped.
 	Nodes   map[string]*At
-	Owner   int       // How many processes have had it.
-	OwnerAt time.Time // Since when this one has.
-	Request string    // The last thing that it was asked for and knows of.
-	Passed  bool      // The first nodes were ready, or go without.
-	Resumed bool      // Somebody had it go on after it had stopped.
-	Result  string    // "" until it has ended.
+	Owner   int             // How many processes have had it.
+	OwnerAt time.Time       // Since when this one has.
+	Request string          // The last thing that it was asked for and knows of.
+	Passed  bool            // The first nodes were ready, or go without.
+	Cuts    map[string]bool // The nodes whose jobs may be ended.
+	Result  string          // "" until it has ended.
 	Hooks   map[string]Result
 	// Failures are the nodes that failed though they were well before, and Readies those
 	// that are ready, since the task last went on.
@@ -92,13 +92,16 @@ type Run struct {
 // Fold adds up the events of a task.
 func Fold(p *Plan, events []task.Event) *Run {
 	r := &Run{Phase: Canary, Nodes: make(map[string]*At, len(p.Nodes)), Hooks: map[string]Result{},
-		plan: make(map[string]*Node, len(p.Nodes))}
+		Cuts: map[string]bool{}, plan: make(map[string]*Node, len(p.Nodes))}
 	if p.Canary == 0 {
 		r.Phase, r.Passed = Window, true
 	}
 	for i := range p.Nodes {
 		n := &p.Nodes[i]
 		r.Nodes[n.Name], r.plan[n.Name] = &At{State: Waiting}, n
+		if n.Cut {
+			r.Cuts[n.Name] = true
+		}
 	}
 	for _, e := range events {
 		r.Add(e)
@@ -191,7 +194,13 @@ func (r *Run) asked(e task.Event) {
 		if r.Phase = Canary; r.Passed {
 			r.Phase = Window
 		}
-		r.Why, r.Resumed = task.Why{}, true
+		r.Why = task.Why{}
+		// That was said for the jobs that there were then. Now it holds for those that
+		// were counted anew.
+		clear(r.Cuts)
+		for _, n := range e.Nodes {
+			r.Cuts[n] = true
+		}
 		// Whoever has it go on has seen what went wrong.
 		r.Failures, r.Readies, r.lost = 0, 0, 0
 		delete(r.Hooks, CanaryDone)

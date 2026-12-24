@@ -182,7 +182,7 @@ func (c *fake) Start(_ context.Context, nodes []Start) map[string]error {
 	defer c.lock("start")()
 	for _, n := range nodes {
 		b := c.boxes[n.Name]
-		if b.jobs > 0 || !b.drain && !n.Outside {
+		if b.jobs > 0 && !n.Cut || !b.drain && !n.Outside {
 			c.t.Errorf("%s is restarted with %d jobs, out %v", n.Name, b.jobs, b.drain)
 		}
 		b.restarts++
@@ -555,11 +555,16 @@ func TestTheLastLook(t *testing.T) {
 	c.boxes["n03"].drain = true
 	c.boxes["n04"].drain, c.boxes["n04"].jobs = true, 1
 	nodes := []Start{{Node: n}, {Node: &rollout.Node{Name: "n02"}}, {Node: &rollout.Node{Name: "n03"}}, {Node: &rollout.Node{Name: "n04", Cut: true}}}
-	e := &Engine{Plan: &rollout.Plan{Drain: true}, run: &rollout.Run{Resumed: true}}
+	e := &Engine{Plan: &rollout.Plan{Drain: true}, run: &rollout.Run{Cuts: map[string]bool{}}}
 	got := last(t.Context(), c, nodes, e.sure(nodes), 0, c.Start)
 	if len(got) != 3 || got["n01"].Error() != "given-back" || got["n02"].Error() != "given-back" || c.boxes["n03"].restarts != 1 {
 		t.Errorf("got %v", got)
 	}
+	e.run.Cuts["n04"] = true
+	if got := last(t.Context(), c, nodes, e.sure(nodes), 0, c.Start); len(got) != 2 || c.boxes["n04"].restarts != 1 {
+		t.Errorf("got %v", got)
+	}
+	c.boxes["n03"].restarts = 1
 	c.mute = true
 	if got := last(t.Context(), c, nodes, e.sure(nodes), 0, c.Start); len(got) != 4 || c.boxes["n03"].restarts != 1 {
 		t.Errorf("got %v", got)

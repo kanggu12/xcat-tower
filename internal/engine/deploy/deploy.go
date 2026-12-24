@@ -294,7 +294,7 @@ func (e *Engine) add(v task.Event) error {
 func (e *Engine) requests() error {
 	all, _ := e.Record.Requests() // Not to know it is no reason to stop.
 	for _, q := range all {
-		if err := e.add(task.Event{What: task.Asked, About: q.What, By: q.By, Request: q.Name}); err != nil {
+		if err := e.add(task.Event{What: task.Asked, About: q.What, By: q.By, Request: q.Name, Nodes: q.Nodes}); err != nil {
 			return err
 		}
 	}
@@ -461,7 +461,7 @@ func (e *Engine) sure(nodes []Start) map[*rollout.Node]bool {
 	all := map[*rollout.Node]bool{}
 	for _, n := range nodes {
 		if e.Plan.Drain && !n.Outside {
-			all[n.Node] = n.Cut && !e.run.Resumed
+			all[n.Node] = e.run.Cuts[n.Name]
 		}
 	}
 	return all

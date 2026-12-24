@@ -340,10 +340,11 @@ func (r *Record) Close() {
 
 // Request is something that somebody asks a task for.
 type Request struct {
-	What string    `json:"what"` // "abort".
-	By   string    `json:"by"`
-	At   time.Time `json:"at"`
-	Name string    `json:"-"` // Its file, by which the record says that the task knows of it.
+	What  string    `json:"what"` // "abort".
+	By    string    `json:"by"`
+	At    time.Time `json:"at"`
+	Nodes []string  `json:"nodes,omitempty"` // Those whose jobs may be ended.
+	Name  string    `json:"-"`               // Its file, by which the record says that the task knows of it.
 }
 
 // Ask leaves a request where the process that works at a task finds it, and returns the

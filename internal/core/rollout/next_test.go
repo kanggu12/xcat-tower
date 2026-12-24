@@ -152,6 +152,26 @@ func TestJobsThatMayBeEnded(t *testing.T) {
 	}
 }
 
+// After a stop only those may be ended that were counted anew.
+func TestJobsThatAreCountedAnew(t *testing.T) {
+	p := plan(4)
+	p.DrainWait = 2 * time.Hour
+	w := newWorld(t, 7, p)
+	p.Nodes[1].Cut = true
+	w.nodes["n002"].jobs, w.nodes["n002"].stuck = 2, true
+	w.nodes["n003"].jobs, w.nodes["n003"].stuck = 1, true
+	w.start("")
+	w.ask(Pause)
+	w.till(time.Hour)
+	w.want("", Paused, map[State]int{Waiting: 4})
+	w.start(Resume, "n003")
+	w.till(4 * time.Hour)
+	w.want(task.Broke, Window, map[State]int{Ready: 3, Skipped: 1})
+	if at := w.run.Nodes["n002"]; at.State != Skipped || at.Why.Code != reason.JobsStay {
+		t.Errorf("got %+v", at)
+	}
+}
+
 // How a node is in the scheduler when it is its turn.
 func TestNodesThatAreOut(t *testing.T) {
 	w := newWorld(t, 8, plan(6))
@@ -607,7 +627,13 @@ func rough(t *testing.T, seed uint64) *world {
 		for range w.rng.IntN(200) {
 			w.step(time.Second)
 		}
-		w.start([]string{Resume, Resume, Resume, Skip, Abort}[w.rng.IntN(5)])
+		var cuts []string
+		for _, n := range w.names {
+			if w.rng.IntN(15) == 0 {
+				cuts = append(cuts, n)
+			}
+		}
+		w.start([]string{Resume, Resume, Resume, Skip, Abort}[w.rng.IntN(5)], cuts...)
 	}
 	// Now it is let be, and has to come to its end.
 	clear(w.chaos)

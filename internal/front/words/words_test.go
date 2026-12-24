@@ -19,7 +19,7 @@ func TestEveryTextIsUsed(t *testing.T) {
 	for s := state.Unread; s <= state.Unassigned; s++ {
 		used["state."+s.String()] = true
 	}
-	for w := mark.Going; w <= mark.Cut; w++ {
+	for w := mark.Going; w <= mark.Held; w++ {
 		used["task."+w.String()] = true
 	}
 	for _, fit := range []string{"ready", "rejected", "unchecked", "unfinished", "deleted", "half-gone"} { // As report.Fitness has them.

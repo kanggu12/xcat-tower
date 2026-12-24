@@ -12,6 +12,7 @@ import (
 
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/nodes"
+	"github.com/kanggu12/xcat-tower/internal/core/rollout"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
 	"github.com/kanggu12/xcat-tower/internal/core/visible"
 	"github.com/kanggu12/xcat-tower/internal/engine/build"
@@ -31,6 +32,10 @@ func Went(t *store.Task) mark.Went {
 		return mark.Stopped
 	case t.Running:
 		return mark.Going
+	case t.Phase == string(rollout.Paused):
+		return mark.Paused
+	case t.Phase == string(rollout.Resting):
+		return mark.Held
 	}
 	return mark.Cut // Nobody works at it, and it has not ended.
 }

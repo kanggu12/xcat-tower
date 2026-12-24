@@ -428,9 +428,8 @@ func (j *judge) draining(n *Node, at *At) {
 	}
 }
 
-// cut reports whether the jobs of a node may be ended. That was said for the jobs that
-// it had then, and does not hold any more after the task has stopped for a while.
-func (j *judge) cut(n *Node) bool { return n.Cut && !j.r.Resumed }
+// cut reports whether the jobs of a node may be ended.
+func (j *judge) cut(n *Node) bool { return j.r.Cuts[n.Name] }
 
 func latest(a, b time.Time) time.Time {
 	if a.After(b) {

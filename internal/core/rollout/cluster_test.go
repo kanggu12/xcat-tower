@@ -95,6 +95,7 @@ type world struct {
 	chaos map[string]float64
 	// What is looked at on the way.
 	restarts map[string]int
+	cuts     map[string]bool // The nodes whose jobs somebody has said may be ended.
 	went     map[string]bool // The nodes that were taken, and not let go again.
 	most     int
 }
@@ -102,7 +103,7 @@ type world struct {
 func newWorld(t *testing.T, seed uint64, p *Plan) *world {
 	w := &world{t: t, rng: rand.New(rand.NewPCG(seed, 7)), now: time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC), plan: p,
 		nodes: map[string]*machine{}, seen: map[string]Seen{}, kernel: map[string]bool{"old": true}, hooks: map[string]bool{},
-		wrong: map[string]error{}, chaos: map[string]float64{}, restarts: map[string]int{}, went: map[string]bool{}}
+		wrong: map[string]error{}, chaos: map[string]float64{}, restarts: map[string]int{}, cuts: map[string]bool{}, went: map[string]bool{}}
 	p.Task = "t47"
 	for i := range p.Nodes {
 		n := &p.Nodes[i]
@@ -148,19 +149,32 @@ func (w *world) some() (string, *machine) {
 }
 
 // start has a process take the task, after a request.
-func (w *world) start(ask string) {
-	w.owner++
+func (w *world) start(ask string, cuts ...string) {
+	if w.owner++; w.owner == 1 { // The plan is whole now.
+		w.run = Fold(w.plan, nil)
+		for _, n := range w.plan.Nodes {
+			if n.Cut {
+				w.cuts[n.Name] = true
+			}
+		}
+	}
 	w.alive = true
 	clear(w.wrong) // It was made right.
 	w.add(task.Event{What: task.Started, Owner: w.owner})
 	if ask != "" {
-		w.ask(ask)
+		w.ask(ask, cuts...)
 	}
 }
 
-func (w *world) ask(what string) {
+func (w *world) ask(what string, cuts ...string) {
 	w.asks++
-	w.add(task.Event{What: task.Asked, About: what, By: "me", Request: fmt.Sprint(w.asks)})
+	if what != Pause && what != Abort {
+		clear(w.cuts)
+		for _, n := range cuts {
+			w.cuts[n] = true
+		}
+	}
+	w.add(task.Event{What: task.Asked, About: what, By: "me", Request: fmt.Sprint(w.asks), Nodes: cuts})
 }
 
 // kill ends the process. What it has begun goes on, and nobody writes down how it went.
@@ -258,7 +272,7 @@ func (w *world) after(e task.Event) {
 	if w.chaos["unread"] > 0 { // One of a kind may come later, when it can be read.
 		most = w.plan.Canary + len(kinds)
 	}
-	if !w.run.Passed && w.run.Phase == Canary && !w.run.Resumed && len(w.went) > most {
+	if !w.run.Passed && w.run.Phase == Canary && w.asks == 0 && len(w.went) > most {
 		w.fail("%d nodes go first", len(w.went))
 	}
 }
@@ -489,7 +503,7 @@ func (w *world) allowed(k Work, name string) {
 	fresh := w.now.Sub(m.freed) < recent+10*time.Second
 	switch k.Verb {
 	case Restart, Leave, Halt:
-		if w.plan.scheduled(n) && !fresh && (!m.drain || m.jobs > 0 && (!n.Cut || w.run.Resumed)) {
+		if w.plan.scheduled(n) && !fresh && (!m.drain || m.jobs > 0 && !w.cuts[name]) {
 			w.fail("%s to %s with drain=%v and %d jobs", k.Verb, name, m.drain, m.jobs)
 		}
 		// It starts what it is meant to, unless somebody has changed that just now.

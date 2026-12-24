@@ -58,6 +58,9 @@ func TestUnload(t *testing.T) {
 			t.Errorf("deleted below %s", dir)
 		}
 	}
+	if _, err := x.Unload(t.Context(), "sn1", "other", "", []string{""}); err == nil {
+		t.Error("deleted below the folder that a login starts in")
+	}
 	for _, name := range []string{"", ".", "..", "a/b", "../x"} {
 		if _, err := x.Unload(t.Context(), "sn1", name, other.RootImgDir, c.TFTP); err == nil {
 			t.Errorf("deleted %q", name)

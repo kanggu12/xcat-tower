@@ -94,12 +94,16 @@ rmdir -- "$d" 2>/dev/null || for f in "$d"/* "$d"/.[!.]*; do if [ -e "$f" ] || [
 // of the osimage, or "" when the service nodes have the one of this machine.
 func (x *XCAT) Unload(ctx context.Context, server, name, folder string, tftp []string) ([]string, error) {
 	// Paths come from what is on record. Whatever is wrong with that must not get to rm.
-	for _, dir := range append(slices.Clone(tftp), folder) {
-		if dir != "" && (!filepath.IsAbs(dir) || filepath.Clean(dir) != dir || strings.Count(dir, "/") < 1 || dir == "/") {
+	for i, dir := range append(slices.Clone(tftp), folder) {
+		if dir == "" && i == len(tftp) { // Only the folder of the osimage may be left out.
+			continue
+		}
+		if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/" {
 			return nil, errors.New("not a folder of an image: " + dir)
 		}
 	}
-	if !image.Plain(name) || strings.ContainsAny(name, "/") || name == "" || name[0] == '.' {
+	// A plain one can still have a "/", or lead up with "..".
+	if !image.Plain(name) || strings.Contains(name, "/") || name[0] == '.' {
 		return nil, errors.New("not a name of an image: " + name)
 	}
 	kernels := []string{"kernel", "initrd-stateless.gz", "initrd-statelite.gz"}

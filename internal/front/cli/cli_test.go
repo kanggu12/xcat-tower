@@ -5,21 +5,26 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
 	"github.com/kanggu12/xcat-tower/internal/engine/demo"
+	"github.com/kanggu12/xcat-tower/internal/engine/doctor"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
+	"github.com/kanggu12/xcat-tower/internal/machine/config"
 )
 
 // call runs one command line on a cluster.
-func call(t *testing.T, src look.Source, args ...string) (exit int, out, errOut string) {
+func call(t *testing.T, src doctor.Source, args ...string) (exit int, out, errOut string) {
 	t.Helper()
 	var o, e bytes.Buffer
 	a := &app{out: &o, err: &e, host: "mn1", lookup: func(string) (string, bool) { return "", false },
-		source: func() (look.Source, error) {
+		settings: t.TempDir(),
+		open: func(*config.Files) (doctor.Source, error) {
 			if src == nil {
 				return nil, errors.New("there is no xCAT")
 			}
@@ -72,18 +77,31 @@ func TestANoderangeNarrowsIt(t *testing.T) {
 // Every command ends with a result line, however it ends.
 func TestTheLastLineOfJSONIsTheResult(t *testing.T) {
 	for _, c := range []struct {
-		src  look.Source
+		src  doctor.Source
 		args string
 		exit int
+		part bool // Only a part could not be read. The lines before say which.
 	}{
-		{demo.New(time.Now(), 200), "status", exitSome},
-		{demo.New(time.Now(), 200), "nodes gpu01", exitDone},
-		{demo.New(time.Now(), 200), "nodes nosuch", exitUnknown},
-		{nil, "status", exitUnknown},
-		{broken{demo.New(time.Now(), 20)}, "status", exitUnknown},
-		{demo.New(time.Now(), 20), "nodes a b", exitUsage},
-		{demo.New(time.Now(), 20), "nodes --nosuch", exitUsage},
-		{demo.New(time.Now(), 20), "nodes --lang xx", exitUsage},
+		{demo.New(time.Now(), 200), "status", exitSome, false},
+		{demo.New(time.Now(), 200), "nodes gpu01", exitDone, false},
+		{demo.New(time.Now(), 200), "nodes nosuch", exitUnknown, false},
+		{nil, "status", exitUnknown, false},
+		{broken{demo.New(time.Now(), 20)}, "status", exitUnknown, false},
+		{demo.New(time.Now(), 200), "node c016", exitDone, false},
+		{demo.New(time.Now(), 200), "node c017", exitSome, false},
+		{demo.New(time.Now(), 200), "images", exitSome, false},
+		{demo.New(time.Now(), 200), "show nosuch", exitUnknown, false},
+		{demo.New(time.Now(), 200), "show " + gpuImage, exitDone, false},
+		{demo.New(time.Now(), 200), "doctor", exitSome, false},
+		{queueless{demo.New(time.Now(), 200)}, "nodes gpu01", exitUnknown, true},
+		{nil, "config check", exitDone, false},
+		{nil, "config show", exitDone, false},
+		{nil, "config show n1", exitUnknown, false},
+		{demo.New(time.Now(), 20), "nodes a b", exitUsage, false},
+		{demo.New(time.Now(), 20), "node", exitUsage, false},
+		{demo.New(time.Now(), 20), "nosuch", exitUsage, false},
+		{demo.New(time.Now(), 20), "nodes --nosuch", exitUsage, false},
+		{demo.New(time.Now(), 20), "nodes --lang xx", exitUsage, false},
 	} {
 		// --json comes first: a mistake after it does not stop it from being read.
 		exit, out, errOut := call(t, c.src, append([]string{"--json"}, strings.Fields(c.args)...)...)
@@ -97,9 +115,92 @@ func TestTheLastLineOfJSONIsTheResult(t *testing.T) {
 			t.Errorf("%s: %v in %q, %q", c.args, err, out, errOut)
 			continue
 		}
-		if exit != c.exit || r.Exit != c.exit || r.Type != "result" || r.Format != 1 || (c.exit >= exitUsage) != (r.Error != nil) || errOut != "" {
+		if exit != c.exit || r.Exit != c.exit || r.Type != "result" || r.Format != 1 || (c.exit >= exitUsage && !c.part) != (r.Error != nil) || errOut != "" {
 			t.Errorf("%s: exit %d, %+v, %q", c.args, exit, r, errOut)
 		}
+	}
+}
+
+const gpuImage = "rocky9.6-x86_64-netboot-gpu.20261222-1"
+
+// queueless is a cluster whose scheduler does not answer.
+type queueless struct{ *demo.Cluster }
+
+func (queueless) Queue(context.Context) (look.Queue, error) {
+	return look.Queue{Kind: "slurm"}, errors.New("scontrol ended with 1")
+}
+
+// A node must not look free because nobody could say what runs on it.
+func TestWithoutTheSchedulerTheJobsAreNotKnown(t *testing.T) {
+	exit, out, _ := call(t, queueless{demo.New(time.Now(), 200)}, "nodes", "gpu01")
+	if exit != exitUnknown || !strings.Contains(out, "the same     ?  20 days") {
+		t.Errorf("exit %d\n%s", exit, out)
+	}
+	if _, out, _ = call(t, queueless{demo.New(time.Now(), 200)}, "status"); !strings.Contains(out, "The scheduler is not known: scontrol ended with 1") {
+		t.Errorf("got\n%s", out)
+	}
+}
+
+func TestOneNodeAndOneImage(t *testing.T) {
+	_, out, _ := call(t, demo.New(time.Now(), 200), "node", "c017")
+	for _, want := range []string{"▲ c017  no answer\n", "Power        on\n", "DOWN+NOT_RESPONDING", "0 jobs  Not responding", "booted"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%q is not in\n%s", want, out)
+		}
+	}
+	_, out, _ = call(t, demo.New(time.Now(), 200), "show", gpuImage)
+	for _, want := range []string{gpuImage + "\n", "Assigned          4  gpu05-gpu08\n", "Running           no node\n", "1.5G"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%q is not in\n%s", want, out)
+		}
+	}
+}
+
+func TestDoctor(t *testing.T) {
+	_, out, _ := call(t, demo.New(time.Now(), 200), "doctor")
+	for _, want := range []string{"■ xCAT        2.20.1\n", "▲ Boot files  these start something else than they are assigned: c041\n", "■ Scheduler   Slurm\n", "/install has 412G free"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%q is not in\n%s", want, out)
+		}
+	}
+}
+
+func TestConfig(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(text string) {
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("[rollout]\nfanout = 0\nfast = true\n")
+	exit, out, _ := call(t, nil, "config", "check", dir)
+	if want := dir + "/config.toml:3: rollout.fast: there is no such setting\n"; exit != exitSome || out != want {
+		t.Errorf("exit %d\n%s", exit, out)
+	}
+	write("[rollout]\nfanout = 0\n")
+	if exit, out, _ = call(t, nil, "config", "check", dir); exit != exitSome || out != dir+"/config.toml:2: rollout.fanout: has to be 1 or more\n" {
+		t.Errorf("exit %d\n%s", exit, out)
+	}
+	write("[rollout]\nfanout = 9\n")
+	if exit, out, _ = call(t, nil, "config", "check", dir); exit != exitDone || !strings.HasPrefix(out, "Nothing is wrong with "+dir) {
+		t.Errorf("exit %d\n%s", exit, out)
+	}
+}
+
+// With settings that are wrong nothing is read, let alone done.
+func TestWrongSettingsStopEveryCommand(t *testing.T) {
+	var o, e bytes.Buffer
+	dir := t.TempDir()
+	if err := errors.Join(os.Chmod(dir, 0o755), os.WriteFile(filepath.Join(dir, "config.toml"), []byte("x = 1\n"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	a := &app{out: &o, err: &e, lookup: func(string) (string, bool) { return "", false }, settings: dir,
+		open: func(*config.Files) (doctor.Source, error) { t.Error("opened"); return nil, errors.New("no") }}
+	if exit := a.run(t.Context(), []string{"status"}); exit != exitUnknown || o.Len() > 0 || !strings.Contains(e.String(), "config.toml:1: x: there is no such setting") {
+		t.Errorf("exit %d, %q, %q", exit, o.String(), e.String())
 	}
 }
 

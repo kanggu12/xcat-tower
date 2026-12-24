@@ -88,7 +88,8 @@ func Why(err error) string {
 	}
 	var r *reason.Reason
 	if !errors.As(err, &r) {
-		return err.Error()
+		// Every place this is shown in is one line.
+		return strings.ReplaceAll(err.Error(), "\n", "; ")
 	}
 	if r.About == "" {
 		return T("why." + r.Code)

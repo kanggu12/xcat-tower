@@ -11,7 +11,10 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
 	"github.com/kanggu12/xcat-tower/internal/core/nodes"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/state"
+	"github.com/kanggu12/xcat-tower/internal/engine/doctor"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
+	"github.com/kanggu12/xcat-tower/internal/machine/config"
 )
 
 // Format is the version of the --json output. A change that a program could
@@ -64,6 +67,14 @@ type node struct {
 	On       *bool      `json:"on"`      // null when nobody asked, or nobody answered.
 	Status   string     `json:"xcat_status"`
 	StatusAt *time.Time `json:"xcat_status_at"`
+	Queue    *queued    `json:"scheduler"` // null when it is not known, or not there.
+}
+
+type queued struct {
+	State  string `json:"state"`
+	Reason string `json:"reason"`
+	Jobs   int    `json:"jobs"`
+	Out    bool   `json:"out"`
 }
 
 // Nodes writes a line for each node.
@@ -76,6 +87,9 @@ func (l Lines) Nodes(v *look.View) {
 		if !n.StatusAt.IsZero() {
 			at := n.StatusAt.UTC()
 			o.StatusAt = &at
+		}
+		if q, ok := n.Queue.Get(); ok {
+			o.Queue = &queued{q.State, q.Reason, q.Jobs, q.Out()}
 		}
 		_ = l.enc.Encode(o)
 	}
@@ -92,30 +106,90 @@ func pointer[T any](o fact.Of[T]) *T {
 type image struct {
 	Type     string         `json:"type"`
 	Name     string         `json:"name"` // "" for the nodes that are assigned none.
+	Kind     string         `json:"kind,omitempty"`
 	Nodes    int            `json:"nodes"`
+	Runs     int            `json:"runs"`
 	States   map[string]int `json:"states"`
 	ID       *string        `json:"id"`
+	Why      *why           `json:"why,omitempty"`
 	PackedAt *time.Time     `json:"packed_at"`
 	Size     int64          `json:"size"`
+	Folder   string         `json:"folder,omitempty"`
+}
+
+func (l Lines) image(v *look.View, name string, counts map[string]map[state.State]int, used map[string]*Uses) {
+	i := v.Images[name]
+	o := image{Type: "image", Name: name, Kind: i.Provmethod, States: map[string]int{}, Folder: i.RootImgDir}
+	for s, n := range counts[name] {
+		o.States[s.String()] = n
+		o.Nodes += n
+	}
+	if u := used[name]; u != nil {
+		o.Runs = len(u.Running)
+	}
+	o.ID, o.Size = pointer(i.Packed.ID), i.Packed.Size
+	if i.Diskless() && !i.Packed.ID.Known() {
+		o.Why = whyOf(i.Packed.ID.Why())
+	}
+	if !i.Packed.At.IsZero() {
+		at := i.Packed.At.UTC().Truncate(time.Second)
+		o.PackedAt = &at
+	}
+	_ = l.enc.Encode(o)
 }
 
 // Assigned writes a line for each osimage that nodes are given.
 func (l Lines) Assigned(v *look.View) {
-	counts := Counts(v)
+	counts, used := Counts(v), Used(v)
 	for _, name := range slices.SortedFunc(maps.Keys(counts), nodes.Compare) {
-		o := image{Type: "image", Name: name, States: map[string]int{}}
-		for s, n := range counts[name] {
-			o.States[s.String()] = n
-			o.Nodes += n
-		}
-		p := v.Images[name].Packed
-		o.ID, o.Size = pointer(p.ID), p.Size
-		if !p.At.IsZero() {
-			at := p.At.UTC().Truncate(time.Second)
-			o.PackedAt = &at
-		}
-		_ = l.enc.Encode(o)
+		l.image(v, name, counts, used)
 	}
+}
+
+// Images writes a line for each osimage there is.
+func (l Lines) Images(v *look.View) {
+	counts, used := Counts(v), Used(v)
+	for _, i := range Sorted(v) {
+		l.image(v, i.Name, counts, used)
+	}
+}
+
+// Image writes the line of one osimage.
+func (l Lines) Image(v *look.View, i look.Image) { l.image(v, i.Name, Counts(v), Used(v)) }
+
+// Doctor writes a line for each check.
+func (l Lines) Doctor(all []doctor.Check) {
+	for _, c := range all {
+		_ = l.enc.Encode(struct {
+			Type  string `json:"type"`
+			Name  string `json:"name"`
+			OK    *bool  `json:"ok"` // null when it could not be found out.
+			About string `json:"about"`
+			Why   *why   `json:"why"`
+		}{"check", c.Name, pointer(c.OK), c.About, whyOf(c.Err)})
+	}
+}
+
+// Setting writes the line of a setting.
+func (l Lines) Setting(path, value, from string) {
+	_ = l.enc.Encode(struct {
+		Type  string `json:"type"`
+		Path  string `json:"path"`
+		Value string `json:"value"`
+		From  string `json:"from"` // "" is what holds without a file.
+	}{"setting", path, value, from})
+}
+
+// Problem writes the line of something wrong in the settings.
+func (l Lines) Problem(p config.Problem) {
+	_ = l.enc.Encode(struct {
+		Type  string `json:"type"`
+		File  string `json:"file"`
+		Line  int    `json:"line"`
+		Path  string `json:"path"`
+		Code  string `json:"code"`
+		About string `json:"about,omitempty"`
+	}{"problem", p.File, p.Line, p.Path, p.Code, p.About})
 }
 
 // Result is the last line of every command.
@@ -129,6 +203,8 @@ type Result struct {
 	At      *time.Time     `json:"at,omitempty"`
 	Nodes   *int           `json:"nodes,omitempty"`
 	States  map[string]int `json:"states,omitempty"`
+	Queue   string         `json:"scheduler,omitempty"`
+	QueueNo *why           `json:"scheduler_why,omitempty"`
 }
 
 // Result writes the last line. v and err may be nil.
@@ -137,6 +213,7 @@ func (l Lines) Result(command string, exit int, v *look.View, err error) {
 	if v != nil {
 		at, n := v.At.UTC().Truncate(time.Second), len(v.Nodes)
 		r.XCAT, r.At, r.Nodes, r.States = v.Version, &at, &n, map[string]int{}
+		r.Queue, r.QueueNo = v.Scheduler, whyOf(v.QueueErr)
 		for _, n := range v.Nodes {
 			r.States[n.State.String()]++
 		}

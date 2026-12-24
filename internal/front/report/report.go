@@ -92,6 +92,50 @@ func (t Text) Status(v *look.View) {
 	}
 	fmt.Fprintln(t.W)
 	t.assigned(v)
+	if line := Scheduler(v); line != "" {
+		fmt.Fprintln(t.W, "\n"+line)
+	}
+}
+
+// Scheduler is one line about the scheduler, or "" where there is none.
+func Scheduler(v *look.View) string {
+	if v.QueueErr != nil {
+		return i18n.T("scheduler.unknown", i18n.Why(v.QueueErr))
+	}
+	if v.Scheduler == "" {
+		return ""
+	}
+	busy, out := 0, 0
+	for _, n := range v.Nodes {
+		q, _ := n.Queue.Get()
+		if q.Jobs > 0 {
+			busy++
+		}
+		if q.Out() {
+			out++
+		}
+	}
+	return i18n.T("scheduler.line", SchedulerName(v.Scheduler), i18n.Count(busy), i18n.Count(out))
+}
+
+// SchedulerName is a scheduler as it writes itself.
+func SchedulerName(kind string) string {
+	if kind == "slurm" {
+		return "Slurm"
+	}
+	return kind
+}
+
+// Jobs is a node's cell for its jobs.
+func Jobs(n look.Node) string {
+	q, ok := n.Queue.Get()
+	switch {
+	case ok:
+		return i18n.Count(q.Jobs)
+	case n.Queue.IsNone():
+		return "-"
+	}
+	return "?"
 }
 
 func (t Text) groups(all []group) {
@@ -161,6 +205,7 @@ func (t Text) Nodes(v *look.View) {
 		return
 	}
 	sorted := slices.SortedFunc(slices.Values(v.Nodes), func(a, b look.Node) int { return nodes.Compare(a.Name, b.Name) })
+	jobs := v.Scheduler != "" || v.QueueErr != nil
 	var rows [][]string
 	for _, n := range sorted {
 		running, up := "", ""
@@ -175,10 +220,22 @@ func (t Text) Nodes(v *look.View) {
 		if running == n.Assigned && running != "" && n.State != state.Reboot && n.State != state.Different {
 			running = i18n.T("nodes.same")
 		}
-		rows = append(rows, []string{mark.Of(n.State, t.ASCII) + " " + n.Name, i18n.State(n.State), n.Assigned, running, up, i18n.Why(n.Why)})
+		why := i18n.Why(n.Why)
+		if n.State == state.Different && running != "" && running != n.Assigned {
+			why = "" // The column with what it runs says so.
+		}
+		row := []string{mark.Of(n.State, t.ASCII) + " " + n.Name, i18n.State(n.State), n.Assigned, running, up, why}
+		if jobs {
+			row = slices.Insert(row, 4, Jobs(n))
+		}
+		rows = append(rows, row)
 	}
-	table(t.W, "", []column{{"  " + i18n.T("col.node"), false}, {i18n.T("col.state"), false}, {i18n.T("col.assigned"), false},
-		{i18n.T("col.running"), false}, {i18n.T("col.up"), true}, {i18n.T("col.why"), false}}, rows)
+	cols := []column{{"  " + i18n.T("col.node"), false}, {i18n.T("col.state"), false}, {i18n.T("col.assigned"), false},
+		{i18n.T("col.running"), false}, {i18n.T("col.up"), true}, {i18n.T("col.why"), false}}
+	if jobs {
+		cols = slices.Insert(cols, 4, column{i18n.T("col.jobs"), true})
+	}
+	table(t.W, "", cols, rows)
 }
 
 // Age writes a length of time in its largest unit.

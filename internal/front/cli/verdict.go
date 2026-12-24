@@ -8,6 +8,9 @@ import (
 // verdict is the exit status for what a view shows.
 func verdict(v *look.View) int {
 	exit := exitDone
+	if v.QueueErr != nil {
+		return exitUnknown
+	}
 	for _, n := range v.Nodes {
 		switch {
 		// Not knowing weighs more than knowing of a fault: whoever acts on the

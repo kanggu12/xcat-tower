@@ -38,21 +38,28 @@ func TestEveryTextIsUsed(t *testing.T) {
 	for s := state.Unread; s <= state.Unassigned; s++ {
 		used["state."+s.String()] = true
 	}
-	codes, err := os.ReadFile("../../core/reason/reason.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range regexp.MustCompile(`(?m)^\t\w+ += "([a-z-]+)"`).FindAllSubmatch(codes, -1) {
-		used["why."+string(m[1])] = true
+	for file, prefix := range map[string]string{ // The texts for the codes that these have.
+		"../../core/reason/reason.go": "why.", "../../core/settings/check.go": "setting.",
+		"../../machine/config/config.go": "setting.", "../../engine/doctor/doctor.go": "doctor.",
+	} {
+		codes, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range regexp.MustCompile(`(?m)^\t[A-Z]\w+ += "([a-z-]+)"`).FindAllSubmatch(codes, -1) {
+			used[prefix+string(m[1])] = true
+		}
 	}
 	call := regexp.MustCompile(`i18n\.[TN]\(\s*"([^"]+)"`)
-	err = filepath.WalkDir("..", func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir("..", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 			return err
 		}
 		b, err := os.ReadFile(p)
 		for _, m := range call.FindAllSubmatch(b, -1) {
-			used[string(m[1])] = true
+			if k := string(m[1]); !strings.HasSuffix(k, ".") { // The rest of that one is a code.
+				used[k] = true
+			}
 		}
 		return err
 	})

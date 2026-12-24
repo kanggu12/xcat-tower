@@ -1,0 +1,158 @@
+// Package demo is a cluster that does not exist, with a little of everything that
+// can be seen on a real one.
+package demo
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/kanggu12/xcat-tower/internal/core/cluster"
+	"github.com/kanggu12/xcat-tower/internal/core/fact"
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/state"
+	"github.com/kanggu12/xcat-tower/internal/machine/xcat"
+)
+
+const (
+	compute = "rocky9.6-x86_64-netboot-compute"
+	gpu     = "rocky9.6-x86_64-netboot-gpu"
+	service = "rocky9.6-x86_64-install-service"
+)
+
+// Cluster is the demo. It answers what look asks.
+type Cluster struct {
+	now    time.Time
+	nodes  []cluster.Node
+	images []cluster.Image
+	runs   map[string]fact.Of[state.Running]
+	off    map[string]bool
+	boots  map[string]string
+}
+
+// New makes a cluster with that many compute nodes, and a tenth as many with GPUs.
+func New(now time.Time, size int) *Cluster {
+	c := &Cluster{now: now, runs: map[string]fact.Of[state.Running]{}, off: map[string]bool{}, boots: map[string]string{}}
+	for _, i := range []struct{ name, profile string }{
+		{compute + ".20261218-1", "compute"}, {compute + ".20261120-2", "compute"},
+		{gpu + ".20261222-1", "gpu"}, {gpu + ".20261201-1", "gpu"},
+	} {
+		c.images = append(c.images, cluster.Image{Name: i.name, Provmethod: "netboot", Profile: i.profile, Arch: "x86_64",
+			OS: "rocky9.6", RootImgDir: "/install/netboot/" + i.name, KernelArgs: "quiet"})
+	}
+	c.images = append(c.images, cluster.Image{Name: service, Provmethod: "install", Profile: "service", Arch: "x86_64", OS: "rocky9.6"})
+
+	width := len(fmt.Sprint(size))
+	at := func(i int) string { return fmt.Sprintf("c%0*d", max(width, 3), i) }
+	for i := 1; i <= size; i++ {
+		image := compute + ".20261218-1"
+		if i > size-size/20 {
+			image = compute + ".20261120-2"
+		}
+		c.add(at(i), "compute", image, 26*time.Hour)
+	}
+	// A few that are not as they should be.
+	c.runs[at(17)] = fact.Unknown[state.Running](reason.New(reason.SSH, "Connection timed out"))
+	c.off[at(23)], c.runs[at(23)] = true, fact.Unknown[state.Running](reason.New(reason.SSH, "No route to host"))
+	for i := 30; i < 34 && i <= size; i++ { // They started after the change, and got the image from before.
+		c.runs[at(i)] = running(compute+".20261120-2", now.Add(-20*time.Minute))
+	}
+	c.boots[at(41)] = compute + ".20261120-2"
+
+	for i := 1; i <= max(size/10, 8); i++ {
+		c.add(fmt.Sprintf("gpu%02d", i), "gpu", gpu+".20261201-1", 20*24*time.Hour)
+	}
+	for i := 5; i <= 8; i++ { // Given a new image, and still at work with the old one.
+		n := fmt.Sprintf("gpu%02d", i)
+		c.boots[n] = gpu + ".20261222-1"
+		for j := range c.nodes {
+			if c.nodes[j].Name == n {
+				c.nodes[j].Assigned = gpu + ".20261222-1"
+			}
+		}
+	}
+	for i := 1; i <= 2; i++ {
+		n := fmt.Sprintf("sn%d", i)
+		c.add(n, "service", service, 90*24*time.Hour)
+		c.runs[n] = fact.Some(state.Running{BootID: n, Since: now.Add(-90 * 24 * time.Hour), Disk: true})
+	}
+	return c
+}
+
+func (c *Cluster) add(name, group, image string, up time.Duration) {
+	c.nodes = append(c.nodes, cluster.Node{Name: name, Groups: []string{group, "all"}, Arch: "x86_64", Mgt: "ipmi", Netboot: "xnba",
+		Assigned: image, Status: "booted", StatusAt: c.now.Add(-up)})
+	c.runs[name] = running(image, c.now.Add(-up))
+	c.boots[name] = image
+}
+
+// id is the number of an image: any that differs between images will do.
+func id(image string) string { return "demo-" + image }
+
+func running(image string, since time.Time) fact.Of[state.Running] {
+	return fact.Some(state.Running{Image: image, ID: id(image), BootID: since.String(), Since: since, Args: "quiet"})
+}
+
+// Version is the xCAT that the demo stands for.
+func (c *Cluster) Version(context.Context) (string, error) { return "2.20.1", nil }
+
+// Site is an empty site table: everything as xCAT has it by default.
+func (c *Cluster) Site(context.Context) (map[string]string, error) { return map[string]string{}, nil }
+
+// Nodes returns the nodes.
+func (c *Cluster) Nodes(context.Context) ([]cluster.Node, error) { return slices.Clone(c.nodes), nil }
+
+// Images returns the osimages.
+func (c *Cluster) Images(context.Context) ([]cluster.Image, error) {
+	return slices.Clone(c.images), nil
+}
+
+// Range knows names and groups with commas between them, which is enough to try.
+func (c *Cluster) Range(_ context.Context, noderange string) ([]string, error) {
+	var names []string
+	for _, item := range strings.Split(noderange, ",") {
+		before := len(names)
+		for _, n := range c.nodes {
+			if n.Name == item || slices.Contains(n.Groups, item) {
+				names = append(names, n.Name)
+			}
+		}
+		if len(names) == before {
+			return nil, reason.New(reason.Refused, "Error: Invalid nodes and/or groups in noderange: "+item)
+		}
+	}
+	return names, nil
+}
+
+// Running returns what the nodes run.
+func (c *Cluster) Running(_ context.Context, names []string, heard func(map[string]fact.Of[state.Running])) map[string]fact.Of[state.Running] {
+	all := make(map[string]fact.Of[state.Running], len(names))
+	for _, n := range names {
+		all[n] = c.runs[n]
+	}
+	if heard != nil {
+		heard(all)
+	}
+	return all
+}
+
+// Power returns which nodes are on.
+func (c *Cluster) Power(_ context.Context, names []string) map[string]fact.Of[bool] {
+	all := make(map[string]fact.Of[bool], len(names))
+	for _, n := range names {
+		all[n] = fact.Some(!c.off[n])
+	}
+	return all
+}
+
+// BootFile returns what a node gets at its next boot.
+func (c *Cluster) BootFile(_ string, n cluster.Node) xcat.Boot {
+	return xcat.Boot{Image: fact.Some(c.boots[n.Name]), At: c.now.Add(-24 * time.Hour)}
+}
+
+// Packed returns what is packed under an osimage's name.
+func (c *Cluster) Packed(i cluster.Image) xcat.Packed {
+	return xcat.Packed{ID: fact.Some(id(i.Name)), At: c.now.Add(-48 * time.Hour), Size: 1_640_000_000}
+}

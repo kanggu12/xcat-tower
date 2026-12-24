@@ -2,6 +2,7 @@
 package queue
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -105,11 +106,27 @@ var (
 		"Reported active features ", "RestrictedCoresPerGPU"}
 )
 
+// said is the reason, or "" when there is none.
+func (n Node) said() string {
+	if words := n.Words(); words != "(null)" && words != "none" {
+		return words
+	}
+	return ""
+}
+
+// Alone is why the scheduler gives the node no jobs although nobody has told it that, or "".
+func (n Node) Alone() string {
+	if n.Takes() || n.Restarts() || n.ByHand() || n.Marked() != "" || n.Drain() && n.said() == "" {
+		return ""
+	}
+	return cmp.Or(n.said(), n.State)
+}
+
 // ByHand reports whether somebody has said why the node is out. Every part of the reason
 // has to be Slurm's to be no word of a person's.
 func (n Node) ByHand() bool {
-	words := n.Words()
-	if words == "" || words == "(null)" || words == "none" {
+	words := n.said()
+	if words == "" {
 		return false
 	}
 	return slices.ContainsFunc(strings.Split(words, " : "), func(part string) bool {

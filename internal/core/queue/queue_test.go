@@ -98,3 +98,24 @@ func TestByHand(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// A node that gets no jobs, and nobody has said that it should not.
+func TestAlone(t *testing.T) {
+	for _, c := range []struct{ state, reason, want string }{
+		{"IDLE", "", ""},
+		{"IDLE", "Not responding [slurm@now]", ""}, // It is back, and the reason was left behind.
+		{"DOWN", "Node unexpectedly rebooted [slurm@now]", "Node unexpectedly rebooted"},
+		{"DOWN", "none", "DOWN"},
+		{"IDLE+NOT_RESPONDING", "", "IDLE+NOT_RESPONDING"},
+		{"UNKNOWN+DRAIN+INVALID_REG", "Low RealMemory (reported:1 < 100.00% of configured:2) [slurm@now]", "Low RealMemory (reported:1 < 100.00% of configured:2)"},
+		{"DOWN", "bad fan [ann@now]", ""},
+		{"IDLE+DRAIN", "bad fan [ann@now]", ""},
+		{"IDLE+DRAIN", "", ""}, // Slurm never does that without a word.
+		{"IDLE+DRAIN", Mark("t47", "deploy"), ""},
+		{"DOWN+REBOOT_ISSUED", "", ""},
+	} {
+		if got := (Node{State: c.state, Reason: c.reason}).Alone(); got != c.want {
+			t.Errorf("%s %q: got %q", c.state, c.reason, got)
+		}
+	}
+}

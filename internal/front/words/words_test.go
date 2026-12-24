@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kanggu12/xcat-tower/internal/core/boot"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/rollout"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
@@ -26,6 +27,9 @@ func TestEveryTextIsUsed(t *testing.T) {
 	for _, s := range []rollout.State{rollout.Draining, rollout.Assigning, rollout.Leaving, rollout.Booting, rollout.Halting, rollout.Checking, rollout.Returning,
 		rollout.Undoing, rollout.Mending, rollout.Held, rollout.Failed, rollout.Skipped, rollout.Waiting} {
 		used["roll."+string(s)] = true
+	}
+	for s := boot.Nowhere; s <= boot.Done; s++ {
+		used["step."+s.String()] = true
 	}
 	for _, fit := range []string{"ready", "rejected", "unchecked", "unfinished", "deleted", "half-gone"} { // As report.Fitness has them.
 		used["build."+fit] = true

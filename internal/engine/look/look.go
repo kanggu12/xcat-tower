@@ -94,15 +94,15 @@ func (v *View) BootErr() error {
 		if n.Assigned == "" {
 			continue
 		}
-		if why := n.bootErr(); why != nil {
+		if why := n.BootErr(); why != nil {
 			return why
 		}
 	}
 	return nil
 }
 
-// bootErr is why it is not known what the node starts next.
-func (n Node) bootErr() error {
+// BootErr is why it is not known what the node starts next.
+func (n Node) BootErr() error {
 	if why := n.Boot.Image.Why(); why != nil {
 		return why
 	}
@@ -499,7 +499,7 @@ func (v *View) judge(node *Node, same fact.Of[bool]) {
 	// Files on service nodes are not read by this version. That is said once for all
 	// of them, and is no fault of the node.
 	var on *reason.Reason
-	why := node.bootErr()
+	why := node.BootErr()
 	if n.Assigned != "" && why != nil && !(errors.As(why, &on) && on.Code == reason.OnServiceN) {
 		if node.Blind = true; node.Why == nil {
 			node.Why = why

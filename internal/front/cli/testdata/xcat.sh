@@ -51,7 +51,7 @@ lsdef)
     exit
   fi
   if [ -n "${6:-}" ]; then
-    for n in $(each "$6"); do show "$kind" "$n" "$5"; done
+    for n in $(each "${7:-$6}"); do show "$kind" "$n" "$5"; done
     exit
   fi
   for f in "$at/$kind"/*; do show "$kind" "${f##*/}" "$5"; done ;;

@@ -221,7 +221,7 @@ func (a *app) root() *cobra.Command {
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "one JSON object to a line, the last one with the result")
 	root.PersistentFlags().BoolVar(&a.ascii, "ascii", a.ascii, "signs that every terminal can draw")
 	root.PersistentFlags().BoolVar(&a.demo, "demo", false, "a cluster that does not exist, to look around in")
-	root.AddCommand(a.status(), a.nodes(), a.node(), a.images(), a.image(), a.watch(), a.doctor(), a.config(),
+	root.AddCommand(a.status(), a.nodes(), a.node(), a.images(), a.image(), a.watch(), a.diagnose(), a.doctor(), a.config(),
 		a.build(), a.commit(), a.prune(), a.history(), a.diff(), a.imports(),
 		a.assign(), a.deploy(), a.pause(), a.resume(), a.retry(), a.rollback(), a.power(), a.ready(), a.recover(), a.locks(), a.profile(), a.tasks(), a.attach(), a.abort(), a.audit(), a.work())
 	return root

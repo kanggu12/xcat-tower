@@ -147,12 +147,8 @@ func (w *walk) step(name string, s settings.Step, nodes []string, passed func([]
 			// A check that did not answer says nothing about the step.
 			case !known:
 				at.is = "the node does not answer"
-			case a.Late():
-				at.is = "its check does not end"
-			case strings.TrimSpace(strings.Join(a.Said, "")) == "":
-				at.is = fmt.Sprintf("its check ends with %d", a.Exit)
 			default:
-				at.is = a.Last()
+				at.is = Came(a)
 			}
 			switch {
 			case known && !a.Late() && acts && (at.tries == 0 || late) && at.tries < most:
@@ -189,6 +185,17 @@ func (w *walk) step(name string, s settings.Step, nodes []string, passed func([]
 		}
 		left = append(wait, now...)
 	}
+}
+
+// Came is what a check came to that did not pass, in words.
+func Came(a xcat.Answer) string {
+	switch {
+	case a.Late():
+		return "its check does not end"
+	case strings.TrimSpace(strings.Join(a.Said, "")) == "":
+		return fmt.Sprintf("its check ends with %d", a.Exit)
+	}
+	return a.Last()
 }
 
 // act does what a step has for nodes that do not pass its check, and returns what it came

@@ -1,18 +1,20 @@
 Object name: cn1
     arch=x86_64
     groups=compute,all
+    hwtype=
     mgt=ipmi
     netboot=xnba
     nodetype=
     provmethod=rocky9.9-x86_64-netboot-compute
     servicenode=
     status=booted
-    statustime=12-24-2026 13:26:07
+    statustime=12-24-2026 13:45:16
     tftpdir=
     xcatmaster=
 Object name: cn2
     arch=x86_64
     groups=compute,all
+    hwtype=
     mgt=ipmi
     netboot=xnba
     nodetype=
@@ -25,12 +27,13 @@ Object name: cn2
 Object name: cn3
     arch=x86_64
     groups=compute,all
+    hwtype=
     mgt=ipmi
     netboot=xnba
     nodetype=
     provmethod=rocky9.9-x86_64-netboot-compute
     servicenode=
     status=booted
-    statustime=12-24-2026 13:26:07
+    statustime=12-24-2026 13:45:17
     tftpdir=
     xcatmaster=

@@ -22,16 +22,22 @@ type Node struct {
 	// The service node it boots from, or "" for the management node.
 	ServiceNode string
 	NodeType    string // "mn", "service", ... among others, or "".
+	HWType      string // "blade", "lpar", "cec", ... or "".
 	TFTPDir     string // Where its boot files are, when that is not the site's folder.
 }
 
 // Device reports whether it is a switch, a power strip or a management controller:
 // something in xCAT's list of nodes that no shell can be opened on.
 func (n Node) Device() bool {
-	kinds := strings.FieldsFunc(n.NodeType+","+n.Mgt, func(r rune) bool { return r == ',' || r == ' ' })
+	// mgt says what turns a node on. A partition of a Power machine has "hmc" or "fsp"
+	// there and is a node like any other. Only these two manage nothing but themselves.
+	if n.Mgt == "switch" || n.Mgt == "pdu" {
+		return true
+	}
+	kinds := strings.FieldsFunc(n.NodeType+","+n.HWType, func(r rune) bool { return r == ',' || r == ' ' })
 	return slices.ContainsFunc(kinds, func(k string) bool {
 		switch k {
-		case "switch", "pdu", "cec", "bpa", "fsp", "hmc", "frame", "cmm", "ivm":
+		case "switch", "pdu", "cec", "bpa", "fsp", "hmc", "frame", "cmm", "mp", "ivm":
 			return true
 		}
 		return false

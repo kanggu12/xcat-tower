@@ -58,7 +58,7 @@ func TestNodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := cluster.Node{Name: "cn1", Groups: []string{"compute", "all"}, Arch: "x86_64", Mgt: "ipmi", Netboot: "xnba",
-		Assigned: "rocky9.9-x86_64-netboot-compute", Status: "booted", StatusAt: time.Date(2026, 12, 24, 13, 26, 7, 0, time.UTC)}
+		Assigned: "rocky9.9-x86_64-netboot-compute", Status: "booted", StatusAt: time.Date(2026, 12, 24, 13, 45, 16, 0, time.UTC)}
 	if len(got) != 3 || !reflect.DeepEqual(got[0], want) {
 		t.Errorf("got %+v", got)
 	}

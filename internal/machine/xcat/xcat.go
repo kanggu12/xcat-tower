@@ -70,7 +70,7 @@ func (x *XCAT) call(ctx context.Context, limit time.Duration, name string, args 
 	return r.Stdout, err
 }
 
-var nodeAttrs = []string{"arch", "groups", "mgt", "netboot", "nodetype", "provmethod", "servicenode", "status", "statustime", "tftpdir", "xcatmaster"}
+var nodeAttrs = []string{"arch", "groups", "hwtype", "mgt", "netboot", "nodetype", "provmethod", "servicenode", "status", "statustime", "tftpdir", "xcatmaster"}
 
 // Nodes returns every node, in the order of xCAT.
 func (x *XCAT) Nodes(ctx context.Context) ([]cluster.Node, error) {
@@ -116,7 +116,7 @@ func (x *XCAT) node(o object) cluster.Node {
 	n := cluster.Node{
 		Name: o.name, Groups: list(o.attrs["groups"]), Arch: o.attrs["arch"], Mgt: o.attrs["mgt"],
 		Netboot: o.attrs["netboot"], Assigned: o.attrs["provmethod"], Status: o.attrs["status"],
-		ServiceNode: o.attrs["servicenode"], NodeType: o.attrs["nodetype"], TFTPDir: o.attrs["tftpdir"],
+		ServiceNode: o.attrs["servicenode"], NodeType: o.attrs["nodetype"], HWType: o.attrs["hwtype"], TFTPDir: o.attrs["tftpdir"],
 	}
 	if n.ServiceNode == "" {
 		n.ServiceNode = o.attrs["xcatmaster"]

@@ -1,0 +1,613 @@
+package rollout
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/task"
+)
+
+// want looks at how a task has ended.
+func (w *world) want(result string, phase Phase, counts map[State]int) {
+	w.t.Helper()
+	w.rest()
+	c := w.count()
+	same := len(c) == len(counts)
+	for s, n := range counts {
+		same = same && c[s] == n
+	}
+	if w.run.Result != result || w.run.Phase != phase || !same {
+		w.fail("got %q, %s, %v", w.run.Result, w.run.Phase, c)
+	}
+}
+
+func TestAllGoesWell(t *testing.T) {
+	w := newWorld(t, 1, plan(200))
+	began := w.now
+	w.start("")
+	w.till(24 * time.Hour)
+	w.want(task.OK, Window, map[State]int{Ready: 200})
+	if w.most != 25 {
+		t.Errorf("at most %d nodes were on their way", w.most)
+	}
+	if took := w.now.Sub(began); took > 100*time.Minute {
+		t.Errorf("it took %s", took)
+	}
+	for n, c := range w.restarts {
+		if c != 1 {
+			t.Errorf("%s was restarted %d times", n, c)
+		}
+	}
+	if len(w.events) > 1500 {
+		t.Errorf("%d events for 200 nodes", len(w.events))
+	}
+}
+
+func TestOneNode(t *testing.T) {
+	w := newWorld(t, 1, plan(1))
+	w.start("")
+	w.till(time.Hour)
+	w.want(task.OK, Canary, map[State]int{Ready: 1})
+}
+
+// An image that does not start costs one node, and nothing else is changed.
+func TestABadImage(t *testing.T) {
+	w := newWorld(t, 2, plan(50))
+	for _, m := range w.nodes {
+		m.broken = true
+	}
+	w.start("")
+	w.till(3 * time.Hour)
+	w.want("", Paused, map[State]int{Failed: 1, Waiting: 49})
+	if w.run.Why.Code != reason.CanaryFailed {
+		t.Errorf("got %+v", w.run.Why)
+	}
+	// Going on does not open the window either.
+	w.start(Resume)
+	w.till(3 * time.Hour)
+	w.want("", Paused, map[State]int{Failed: 2, Waiting: 48})
+	w.start(Abort)
+	w.till(time.Hour)
+	w.want(task.Stopped, Aborting, map[State]int{Failed: 2, Waiting: 48})
+}
+
+// Those that come after the first ones fail, up to the number that is too many.
+func TestTooMany(t *testing.T) {
+	w := newWorld(t, 3, plan(100))
+	for i, name := range w.names {
+		w.nodes[name].sick = i > 0
+	}
+	w.start("")
+	w.till(6 * time.Hour)
+	w.rest()
+	c := w.count()
+	if w.run.Phase != Paused || w.run.Why.Code != reason.TooMany || c[Failed] < 5 || c[Failed] > 10 || c[Ready] != 1 || c[Failed]+c[Ready]+c[Waiting] != 100 {
+		w.fail("got %s, %+v, %v", w.run.Phase, w.run.Why, c)
+	}
+}
+
+func TestStopAfterTheFirst(t *testing.T) {
+	p := plan(30)
+	p.StopThere, p.Canary = true, 2
+	w := newWorld(t, 4, p)
+	w.start("")
+	w.till(2 * time.Hour)
+	w.want("", Paused, map[State]int{Ready: 2, Waiting: 28})
+	w.now = w.now.Add(72 * time.Hour)
+	w.start(Resume)
+	w.till(3 * time.Hour)
+	w.want(task.OK, Window, map[State]int{Ready: 30})
+}
+
+// Each kind of node has one that goes first.
+func TestKindsOfNodes(t *testing.T) {
+	p := plan(12)
+	for i := range p.Nodes {
+		p.Nodes[i].Profile = []string{"cpu", "gpu", "fat"}[i/4]
+	}
+	p.StopThere = true
+	w := newWorld(t, 5, p)
+	w.start("")
+	w.till(2 * time.Hour)
+	w.want("", Paused, map[State]int{Ready: 3, Waiting: 9})
+	for _, n := range []string{"n001", "n005", "n009"} {
+		if w.run.Nodes[n].State != Ready {
+			t.Errorf("%s is %s", n, w.run.Nodes[n].State)
+		}
+	}
+}
+
+// Jobs are waited for, and a node that does not get empty in time is left alone.
+func TestJobs(t *testing.T) {
+	p := plan(10)
+	p.DrainWait = 2 * time.Hour
+	w := newWorld(t, 6, p)
+	w.nodes["n003"].jobs, w.nodes["n004"].jobs, w.nodes["n004"].stuck = 1, 1, true
+	w.start("")
+	w.till(6 * time.Hour)
+	w.want(task.Broke, Window, map[State]int{Ready: 9, Skipped: 1})
+	if at := w.run.Nodes["n004"]; at.State != Skipped || at.Why.Code != reason.JobsStay || at.Why.About != "1" || w.nodes["n004"].drain {
+		t.Errorf("got %+v", at)
+	}
+}
+
+// The jobs that somebody has counted may be ended, and no others.
+func TestJobsThatMayBeEnded(t *testing.T) {
+	p := plan(4)
+	p.DrainWait = time.Hour
+	w := newWorld(t, 7, p)
+	p.Nodes[1].Cut = true
+	for _, n := range []string{"n002", "n003"} {
+		w.nodes[n].jobs, w.nodes[n].stuck = 2, true
+	}
+	w.start("")
+	w.till(3 * time.Hour)
+	w.want(task.Broke, Window, map[State]int{Ready: 3, Skipped: 1})
+	if w.run.Nodes["n003"].State != Skipped {
+		t.Errorf("got %+v", w.run.Nodes["n003"])
+	}
+}
+
+// How a node is in the scheduler when it is its turn.
+func TestNodesThatAreOut(t *testing.T) {
+	w := newWorld(t, 8, plan(6))
+	w.nodes["n002"].drain, w.nodes["n002"].reason = true, "broken disk [root@now]"
+	w.nodes["n003"].down, w.nodes["n003"].reason = true, "Not responding [slurm@now]"
+	w.nodes["n004"].down, w.nodes["n004"].reason = true, "smells of smoke [root@now]"
+	w.nodes["n005"].drain, w.nodes["n005"].reason = true, "xcat-tower t12: off for the weekend [root@now]"
+	w.nodes["n006"].unfit = true
+	w.start("")
+	w.till(3 * time.Hour)
+	w.want(task.Broke, Window, map[State]int{Ready: 4, Skipped: 1, Failed: 1})
+	if m := w.nodes["n002"]; !m.drain || m.reason != "broken disk [root@now]" {
+		t.Errorf("n002 is not as it was: %+v", m)
+	}
+	if at, m := w.run.Nodes["n004"], w.nodes["n004"]; at.State != Skipped || at.Why.Code != reason.DownByHand || at.Why.About != "smells of smoke" || m.assigned != "old" {
+		t.Errorf("got %+v", at)
+	}
+	if w.nodes["n003"].drain || w.nodes["n005"].drain {
+		t.Error("n003 or n005 is still out")
+	}
+	if at := w.run.Nodes["n006"]; at.State != Failed || at.Why.Code != reason.LowReg {
+		t.Errorf("got %+v", at)
+	}
+}
+
+// A node whose BMC does not answer keeps working with its image for the next boot.
+func TestNoBMC(t *testing.T) {
+	p := plan(8)
+	p.StopAfter = 3
+	p.Nodes[4].InNode = true
+	w := newWorld(t, 9, p)
+	w.nodes["n002"].bmc = false
+	w.start("")
+	w.till(3 * time.Hour)
+	w.want("", Resting, map[State]int{Ready: 7, Held: 1})
+	m := w.nodes["n002"]
+	if m.drain || m.assigned != "new" || m.runs != "old" {
+		t.Errorf("got %+v", m)
+	}
+	// Somebody pushes the button days later.
+	w.now = w.now.Add(50 * time.Hour)
+	w.restart("n002", m, 5*time.Minute)
+	for range 300 {
+		w.step(2 * time.Second)
+	}
+	w.start(Resume)
+	w.till(time.Hour)
+	w.want(task.OK, Window, map[State]int{Ready: 8})
+}
+
+// Nodes without a BMC that anybody asks all get their image at once, and go on working.
+func TestByHand(t *testing.T) {
+	p := plan(60)
+	p.Canary = 0
+	for i := range p.Nodes {
+		p.Nodes[i].ByHand = true
+	}
+	w := newWorld(t, 10, p)
+	for _, m := range w.nodes {
+		m.jobs = 1
+	}
+	w.start("")
+	w.till(time.Hour)
+	w.want("", Resting, map[State]int{Held: 60})
+	for n, m := range w.nodes {
+		if m.assigned != "new" || m.drain || w.restarts[n] > 0 {
+			t.Errorf("%s: %+v", n, m)
+		}
+	}
+	for _, n := range w.names[:40] {
+		w.restart(n, w.nodes[n], time.Minute)
+	}
+	for range 100 {
+		w.step(2 * time.Second)
+	}
+	// It was not wanted after all. What runs the image keeps it.
+	w.start(Abort)
+	w.till(time.Hour)
+	w.want(task.Stopped, Aborting, map[State]int{Ready: 40, Waiting: 20})
+}
+
+// Only the first of them get it, when that was asked for.
+func TestByHandWithAFirstOne(t *testing.T) {
+	p := plan(10)
+	for i := range p.Nodes {
+		p.Nodes[i].ByHand = true
+	}
+	w := newWorld(t, 11, p)
+	w.start("")
+	w.till(time.Hour)
+	w.want("", Resting, map[State]int{Held: 1, Waiting: 9})
+	w.restart("n001", w.nodes["n001"], time.Minute)
+	for range 100 {
+		w.step(2 * time.Second)
+	}
+	w.start(Resume)
+	w.till(time.Hour)
+	w.want("", Resting, map[State]int{Ready: 1, Held: 9})
+}
+
+// Without a scheduler there is nothing to wait for.
+func TestNoScheduler(t *testing.T) {
+	p := plan(40)
+	p.Drain = false
+	w := newWorld(t, 12, p)
+	w.start("")
+	w.till(5 * time.Hour)
+	w.want(task.OK, Window, map[State]int{Ready: 40})
+	for n, m := range w.nodes {
+		if m.drain {
+			t.Errorf("%s was taken out", n)
+		}
+	}
+}
+
+// Only the assignment changes: nothing goes down, and nobody has to wait.
+func TestAssignOnly(t *testing.T) {
+	p := plan(150)
+	p.Drain, p.Boot, p.Canary = false, false, 0
+	w := newWorld(t, 13, p)
+	for _, m := range w.nodes {
+		m.jobs = 1
+	}
+	w.start("")
+	w.till(20 * time.Minute)
+	w.want(task.OK, Window, map[State]int{Ready: 150})
+	if len(w.restarts) > 0 {
+		t.Errorf("restarted %v", w.restarts)
+	}
+	for n, m := range w.nodes {
+		if m.assigned != "new" || m.boots != "new" || m.drain {
+			t.Errorf("%s: %+v", n, m)
+		}
+	}
+}
+
+// They are restarted with what they are assigned.
+func TestRestartOnly(t *testing.T) {
+	p := plan(30)
+	p.Assign, p.Canary = false, 0
+	w := newWorld(t, 14, p)
+	w.kernel["new"] = true
+	for i := range p.Nodes {
+		n := &p.Nodes[i]
+		m := w.nodes[n.Name]
+		m.assigned, m.boots, m.runs = "new", "new", "new"
+		n.Again, n.Leave = true, true
+	}
+	w.start("")
+	w.till(5 * time.Hour)
+	w.want(task.OK, Window, map[State]int{Ready: 30})
+	for _, n := range w.names {
+		if w.restarts[n] != 1 {
+			t.Errorf("%s was restarted %d times", n, w.restarts[n])
+		}
+	}
+}
+
+// Nodes that are up are made ready to work, and nothing else is done to them.
+func TestOnlyMakeReady(t *testing.T) {
+	p := plan(30)
+	p.Assign, p.Boot, p.Canary = false, false, 0
+	w := newWorld(t, 15, p)
+	for i := range p.Nodes {
+		p.Nodes[i].ToID = ""
+	}
+	for _, m := range w.nodes {
+		m.mounted, m.down, m.reason = false, true, "Node unexpectedly rebooted [slurm@now]"
+	}
+	w.start("")
+	w.till(time.Hour)
+	w.want(task.OK, Window, map[State]int{Ready: 30})
+	for n, m := range w.nodes {
+		if !m.mounted || m.down || m.drain || w.restarts[n] > 0 {
+			t.Errorf("%s: %+v", n, m)
+		}
+	}
+}
+
+// The site gives its nodes back by itself.
+func TestNodesThatStayOut(t *testing.T) {
+	p := plan(6)
+	p.Back = false
+	w := newWorld(t, 20, p)
+	w.nodes["n003"].bmc = false // It was never restarted, so it goes back as it was.
+	w.start("")
+	w.till(2 * time.Hour)
+	w.want("", Resting, map[State]int{Ready: 5, Held: 1})
+	for n, m := range w.nodes {
+		if m.drain != (n != "n003") {
+			t.Errorf("%s: %+v", n, m)
+		}
+	}
+}
+
+// It was made ready, and then the process was killed. What happened to it meanwhile counts.
+func TestARestartWhileNobodyLooks(t *testing.T) {
+	w := newWorld(t, 25, plan(1))
+	w.start("")
+	for w.run.Nodes["n001"].State != Returning {
+		w.step(time.Second)
+	}
+	w.kill()
+	w.restart("n001", w.nodes["n001"], time.Minute)
+	for range 300 {
+		w.step(2 * time.Second)
+	}
+	w.start("")
+	w.till(time.Hour)
+	w.want(task.OK, Canary, map[State]int{Ready: 1})
+	readies := 0
+	for _, e := range w.events {
+		if e.What == task.Did && e.Verb == string(Prepare) {
+			readies++
+		}
+	}
+	if readies != 2 || w.restarts["n001"] != 1 {
+		t.Errorf("made ready %d times, and restarted %d times", readies, w.restarts["n001"])
+	}
+}
+
+// Slurm is about to restart a node by itself, and that one is left alone.
+func TestANodeThatSlurmRestarts(t *testing.T) {
+	w := newWorld(t, 21, plan(3))
+	w.nodes["n001"].reboot = true
+	w.start("")
+	w.till(2 * time.Hour)
+	w.want(task.Broke, Window, map[State]int{Ready: 2, Skipped: 1})
+	if at := w.run.Nodes["n001"]; at.Why.Code != reason.SlurmRestarts || w.nodes["n001"].drain {
+		t.Errorf("got %+v", at)
+	}
+}
+
+// Somebody has said which nodes go first.
+func TestTheNamedOnesGoFirst(t *testing.T) {
+	for _, c := range []struct {
+		out  bool
+		why  string
+		want map[State]int
+	}{
+		{false, reason.CanaryIsReady, map[State]int{Ready: 2, Waiting: 8}},
+		{true, reason.NoCanary, map[State]int{Skipped: 2, Waiting: 8}},
+	} {
+		p := plan(10)
+		p.Canary, p.StopThere, p.Nodes[7].First, p.Nodes[8].First = 2, true, true, true
+		w := newWorld(t, 22, p)
+		w.nodes["n008"].reboot, w.nodes["n009"].reboot = c.out, c.out
+		w.start("")
+		w.till(2 * time.Hour)
+		w.want("", Paused, c.want)
+		if w.run.Why.Code != c.why || w.run.Nodes["n008"].State == Waiting || w.run.Nodes["n009"].State == Waiting {
+			t.Errorf("got %+v", w.run.Why)
+		}
+	}
+}
+
+// Nodes outside of the task load the kernel that is to be written over.
+func TestAKernelThatIsLoaded(t *testing.T) {
+	w := newWorld(t, 23, plan(3))
+	w.loading = map[string]bool{"new": true}
+	w.start("")
+	for end := w.now.Add(20 * time.Minute); w.now.Before(end); {
+		w.step(2 * time.Second)
+	}
+	if w.kernel["new"] || w.run.Nodes["n001"].State != Assigning {
+		w.fail("n001 is %s", w.run.Nodes["n001"].State)
+	}
+	w.loading = nil
+	w.till(2 * time.Hour)
+	w.want(task.OK, Window, map[State]int{Ready: 3})
+}
+
+// A node that had no image before, and one whose image is gone, have none to go back to.
+func TestNoWayBack(t *testing.T) {
+	p := plan(3)
+	p.Canary, p.StopAfter = 0, 10
+	w := newWorld(t, 24, p)
+	w.nodes["n001"].assigned, p.Nodes[0].Had = "", ""
+	for _, m := range w.nodes {
+		m.bmc = false
+	}
+	w.wrong["old"] = errors.New("it was deleted")
+	w.start("")
+	w.wrong["old"] = errors.New("it was deleted")
+	w.till(3 * time.Hour)
+	w.want("", Resting, map[State]int{Held: 3})
+	w.start(Abort)
+	w.wrong["old"] = errors.New("it was deleted")
+	w.till(3 * time.Hour)
+	w.want(task.Stopped, Aborting, map[State]int{Failed: 3})
+	for n, at := range w.run.Nodes {
+		if at.Why.Code != reason.NoWayBack || w.nodes[n].assigned != "new" || w.nodes[n].drain {
+			t.Errorf("%s: %+v", n, at)
+		}
+	}
+}
+
+// Nobody can tell how some nodes are, and the others do not wait for that.
+func TestNodesThatCannotBeRead(t *testing.T) {
+	for _, canary := range []int{0, 1} {
+		p := plan(12)
+		p.Canary = canary
+		w := newWorld(t, 19, p)
+		w.nodes["n001"].blind, w.nodes["n002"].lost, w.nodes["n007"].blind = true, true, true
+		w.start("")
+		w.till(3 * time.Hour)
+		w.want(task.Broke, Window, map[State]int{Ready: 9, Skipped: 3})
+		for _, n := range []string{"n001", "n002", "n007"} {
+			if at, m := w.run.Nodes[n], w.nodes[n]; at.Why.Code != reason.NotRead || at.Why.About == "" || m.drain || m.assigned != "old" {
+				t.Errorf("%s: %+v", n, at)
+			}
+		}
+	}
+}
+
+func TestHooks(t *testing.T) {
+	for _, c := range []struct {
+		on, result string
+		phase      Phase
+	}{
+		{Before, task.Broke, Canary},
+		{CanaryDone, "", Paused},
+		{NodeFailed, task.OK, Window}, // Nobody waits for that.
+	} {
+		w := newWorld(t, 16, plan(5))
+		w.hooks[c.on], w.chaos["hook"] = true, 1000
+		w.start("")
+		w.till(3 * time.Hour)
+		w.rest()
+		if w.run.Result != c.result || w.run.Phase != c.phase {
+			w.fail("%s: got %q, %s", c.on, w.run.Result, w.run.Phase)
+		}
+		if c.on != CanaryDone {
+			continue
+		}
+		w.chaos["hook"] = 0
+		w.start(Resume)
+		w.till(3 * time.Hour)
+		w.want(task.OK, Window, map[State]int{Ready: 5})
+	}
+	w := newWorld(t, 17, plan(8))
+	w.hooks = map[string]bool{Before: true, CanaryDone: true, NodeFailed: true, Done: true, Stopped: true}
+	w.nodes["n005"].sick = true
+	w.start("")
+	w.till(3 * time.Hour)
+	w.want(task.Broke, Window, map[State]int{Ready: 7, Failed: 1})
+	for _, on := range []string{Before, CanaryDone, NodeFailed + " n005", Done} {
+		if w.run.Hooks[on].Times != 1 {
+			t.Errorf("%s was run %d times", on, w.run.Hooks[on].Times)
+		}
+	}
+}
+
+// The files of the image are not those that they were.
+func TestTheImageChanges(t *testing.T) {
+	w := newWorld(t, 18, plan(40))
+	w.start("")
+	for w.run.Readies < 3 || w.run.Phase != Window {
+		w.step(2 * time.Second)
+	}
+	w.wrong["new"] = errors.New("packed again")
+	w.till(2 * time.Hour)
+	w.rest()
+	c := w.count()
+	if w.run.Phase != Paused || w.run.Why.Code != reason.Changed || c[Waiting] == 0 || c[Waiting]+c[Ready] != 40 {
+		w.fail("got %s, %+v, %v", w.run.Phase, w.run.Why, c)
+	}
+}
+
+// Whatever goes wrong, and whenever: nothing is lost, and in the end every node is in a
+// state that somebody can understand.
+func TestChaos(t *testing.T) {
+	seeds := 400
+	if testing.Short() {
+		seeds = 40
+	}
+	// ROLLOUT_SEEDS="5000 20000" goes through 20000 others, from the 5000th on.
+	from := 0
+	if _, err := fmt.Sscan(os.Getenv("ROLLOUT_SEEDS"), &from, &seeds); err == nil {
+		t.Logf("%d from %d on", seeds, from)
+	}
+	for seed := range uint64(seeds) {
+		rough(t, uint64(from)+seed)
+	}
+}
+
+// rough goes through a task in which much goes wrong, and what that is comes from a
+// number.
+func rough(t *testing.T, seed uint64) *world {
+	t.Helper()
+	p := plan(5 + int(seed%40))
+	p.Canary = int(seed % 3)
+	p.StopThere = seed%5 == 0
+	p.Drain = seed%7 != 0
+	p.DrainWait = time.Hour
+	p.Back = seed%11 != 0
+	w := newWorld(t, seed, p)
+	if seed%13 == 0 {
+		p.Nodes[w.rng.IntN(len(p.Nodes))].First = true
+	}
+	for i := range p.Nodes {
+		n := &p.Nodes[i]
+		m := w.nodes[n.Name]
+		n.Leave, n.LeaveMust = w.rng.IntN(3) == 0, w.rng.IntN(2) == 0
+		n.InNode = w.rng.IntN(10) == 0
+		n.Outside = w.rng.IntN(15) == 0
+		n.Cut = w.rng.IntN(15) == 0
+		n.Profile = []string{"", "gpu"}[w.rng.IntN(2)]
+		n.ByHand = seed%6 == 0 && w.rng.IntN(3) == 0
+		m.bmc = w.rng.IntN(20) > 0
+		m.broken = w.rng.IntN(25) == 0
+		m.sick = w.rng.IntN(25) == 0
+		m.unfit = w.rng.IntN(40) == 0
+		m.lost = w.rng.IntN(40) == 0
+		m.reboot = w.rng.IntN(40) == 0
+		m.slips = w.rng.IntN(40) == 0
+		m.blind = w.rng.IntN(40) == 0
+		if w.rng.IntN(20) == 0 {
+			m.up, m.power, n.Well, n.Boot = false, false, false, ""
+		}
+	}
+	if w.rng.IntN(3) == 0 {
+		w.hooks = map[string]bool{Before: true, CanaryDone: true, NodeFailed: true, Done: true, Stopped: true}
+	}
+	for _, c := range []struct {
+		what string
+		most float64 // In a thousand steps.
+	}{{"job", 1}, {"undrain", 20}, {"drain", 5}, {"nodeset", 5}, {"crash", 10}, {"change", 1}, {"bmc", 10}, {"wipe", 3}, {"lose", 2}, {"blind", 2}, {"mute", 1}, {"down", 1}, {"kill", 20}, {"pause", 2},
+		{"abort", 1}, {"xcat", 200}, {"unread", 200}, {"hook", 400}} {
+		if w.rng.IntN(2) == 0 {
+			w.chaos[c.what] = c.most * w.rng.Float64()
+		}
+	}
+	w.start("")
+	for range 60 {
+		w.till(20 * 24 * time.Hour)
+		if w.run.Result != "" {
+			break
+		}
+		// It was stopped, or cut off. Somebody comes back to it after a while.
+		for range w.rng.IntN(200) {
+			w.step(time.Second)
+		}
+		w.start([]string{Resume, Resume, Resume, Skip, Abort}[w.rng.IntN(5)])
+	}
+	// Now it is let be, and has to come to its end.
+	clear(w.chaos)
+	if w.run.Result == "" {
+		if !w.alive {
+			w.start(Abort)
+		}
+		w.till(3 * 24 * time.Hour)
+	}
+	w.rest()
+	if w.run.Result == "" {
+		w.fail("seed %d: it has not ended: %s %v", seed, w.run.Phase, w.count())
+	}
+	return w
+}

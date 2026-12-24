@@ -10,8 +10,8 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/nodes"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
-	"github.com/kanggu12/xcat-tower/internal/front/i18n"
 	"github.com/kanggu12/xcat-tower/internal/front/report"
+	"github.com/kanggu12/xcat-tower/internal/front/words"
 	"github.com/kanggu12/xcat-tower/internal/version"
 )
 
@@ -29,7 +29,7 @@ func (m model) View() tea.View {
 // draw returns the whole screen: every line as wide as it, and as many as it has.
 func (m model) draw() string {
 	if m.w < smallestW || m.h < smallestH {
-		return m.frame([]string{" " + i18n.T("small", smallestW, smallestH)})
+		return m.frame([]string{" " + words.T("small", smallestW, smallestH)})
 	}
 	var body []string
 	switch {
@@ -41,7 +41,7 @@ func (m model) draw() string {
 	case m.page == checks:
 		body = m.checkLines()
 	case m.view == nil:
-		body = []string{"   " + fg(m.th.Muted, i18n.T("reading.first"))}
+		body = []string{"   " + fg(m.th.Muted, words.T("reading.first"))}
 	case len(m.view.Nodes) == 0:
 		body = m.emptyLines()
 	case m.page == single:
@@ -94,16 +94,16 @@ func (m model) header() string {
 	where := m.o.Host
 	switch m.page {
 	case list:
-		where = i18n.T("head.list")
+		where = words.T("head.list")
 		if m.pick.name != "" {
 			where = m.pick.name
 		}
 	case single:
 		where = m.node
 	case checks:
-		where = i18n.T("key.checks")
+		where = words.T("key.checks")
 	case help:
-		where = i18n.T("key.help")
+		where = words.T("key.help")
 	}
 	var r []string
 	switch {
@@ -114,25 +114,25 @@ func (m model) header() string {
 				read++
 			}
 		}
-		r = append(r, fg(m.th.Move, i18n.T("reading.of", i18n.Count(read), i18n.Count(len(m.view.Nodes)))))
+		r = append(r, fg(m.th.Move, words.T("reading.of", words.Count(read), words.Count(len(m.view.Nodes)))))
 	case m.page == checks: // How old the checks are, which is not the age of the nodes.
 		if m.checking && m.all != nil {
-			r = append(r, fg(m.th.Move, i18n.T("checks.again")))
+			r = append(r, fg(m.th.Move, words.T("checks.again")))
 		}
 		if m.all != nil {
 			r = append(r, fg(m.th.Muted, report.Ago(m.now().Sub(m.checked))))
 		}
 	case m.view == nil:
 		if m.reading {
-			r = append(r, fg(m.th.Move, i18n.T("reading.again")))
+			r = append(r, fg(m.th.Move, words.T("reading.again")))
 		}
 	default:
 		if m.reading {
-			r = append(r, fg(m.th.Move, i18n.T("reading.again")))
+			r = append(r, fg(m.th.Move, words.T("reading.again")))
 		}
 		// While it is read again, what is on the screen is as old as before.
 		if age := report.Ago(m.now().Sub(m.view.At)); m.err != nil {
-			r = append(r, fg(m.th.Bad, i18n.T("reading.old", age)))
+			r = append(r, fg(m.th.Bad, words.T("reading.old", age)))
 		} else {
 			r = append(r, fg(m.th.Muted, age))
 		}
@@ -143,10 +143,10 @@ func (m model) header() string {
 			n = len(m.ids())
 		}
 		if m.page == home || m.page == list {
-			r = append([]string{fg(m.th.Muted, i18n.N("count.nodes", n))}, r...)
+			r = append([]string{fg(m.th.Muted, words.N("count.nodes", n))}, r...)
 		}
 		if m.page == list {
-			r = slices.Insert(r, 1, fg(m.th.Muted, i18n.T([]string{"sort.look", "sort.name", "sort.up", "sort.jobs"}[m.order])))
+			r = slices.Insert(r, 1, fg(m.th.Muted, words.T([]string{"sort.look", "sort.name", "sort.up", "sort.jobs"}[m.order])))
 		}
 	}
 	rest := strings.Join(r, m.dot())
@@ -291,10 +291,10 @@ func folded(text string, w int) []string {
 func (m model) nodeLines(name string, w int) []string {
 	i := slices.IndexFunc(m.view.Nodes, func(n look.Node) bool { return n.Name == name })
 	if i < 0 { // It was there before the last reading.
-		return []string{fg(m.th.Muted, i18n.T("node.gone", name))}
+		return []string{fg(m.th.Muted, words.T("node.gone", name))}
 	}
 	n := m.view.Nodes[i]
-	head := bold(m.th.Ink, n.Name) + "  " + fg(m.th.Of(n.State), strings.TrimSpace(m.mark(n.State)+" "+i18n.State(n.State)))
+	head := bold(m.th.Ink, n.Name) + "  " + fg(m.th.Of(n.State), strings.TrimSpace(m.mark(n.State)+" "+words.State(n.State)))
 	out := append([]string{head, ""}, m.pairs(report.NodeRows(m.view, n), w)...)
 	if m.page == single {
 		for i := range out {
@@ -310,9 +310,9 @@ func (m model) imageLines(p pick, w int) []string {
 	title := p.name
 	switch {
 	case p.name == "":
-		title = i18n.T("images.nobody")
+		title = words.T("images.nobody")
 	case !ok:
-		return append([]string{bold(m.th.Ink, title), "", fg(m.th.Bad, i18n.T("why.undefined", p.name))}, m.nodeMap(p, w)...)
+		return append([]string{bold(m.th.Ink, title), "", fg(m.th.Bad, words.T("why.undefined", p.name))}, m.nodeMap(p, w)...)
 	}
 	out := []string{bold(m.th.Ink, title), ""}
 	if ok {
@@ -326,10 +326,10 @@ func (m model) groupLines(p pick, w int) []string {
 	out := []string{bold(m.th.Ink, p.name), ""}
 	if p.kind == "some" {
 		// Their names, and what is the same for all of them.
-		out = append(out, m.pairs([]report.Row{{Name: i18n.T("head.list"), Value: some(p.some, 1<<10), Note: ""}}, w)...)
+		out = append(out, m.pairs([]report.Row{{Name: words.T("head.list"), Value: some(p.some, 1<<10), Note: ""}}, w)...)
 		for _, g := range report.Look(m.view) {
 			if slices.Equal(g.Names, p.some) && g.Why != "" {
-				out = append(out, m.pairs([]report.Row{{Name: i18n.T("node.why"), Value: g.Why}}, w)...)
+				out = append(out, m.pairs([]report.Row{{Name: words.T("node.why"), Value: g.Why}}, w)...)
 			}
 		}
 		out = append(out, "")
@@ -353,9 +353,9 @@ func (m model) nodeMap(p pick, w int) []string {
 	if each < 1 {
 		return nil
 	}
-	title := bold(m.th.Ink, i18n.T("map.title")) + "  " + fg(m.th.Muted, i18n.Count(len(all)))
+	title := bold(m.th.Ink, words.T("map.title")) + "  " + fg(m.th.Muted, words.Count(len(all)))
 	if each > 1 {
-		title += "  " + fg(m.th.Faint, i18n.T("map.each", each))
+		title += "  " + fg(m.th.Faint, words.T("map.each", each))
 	}
 	out := []string{title}
 	var b strings.Builder
@@ -386,7 +386,7 @@ func (m model) about() string {
 		if m.finding {
 			cursor = m.sign("▏", "_")
 		}
-		return " " + fg(m.th.Muted, i18n.T("key.find")) + "  " + fg(m.th.Ink, m.find+cursor)
+		return " " + fg(m.th.Muted, words.T("key.find")) + "  " + fg(m.th.Ink, m.find+cursor)
 	}
 	if m.view == nil || m.shown || m.left() < m.w || m.page != home && m.page != list {
 		return ""
@@ -419,7 +419,7 @@ func (m model) summary(p pick) string {
 	var parts []string
 	for _, s := range barOrder {
 		if counts[s] > 0 {
-			parts = append(parts, i18n.T("images.count", i18n.Count(counts[s]), i18n.State(s)))
+			parts = append(parts, words.T("images.count", words.Count(counts[s]), words.State(s)))
 		}
 	}
 	return strings.Join(parts, ", ")
@@ -437,7 +437,7 @@ func (m model) totals() string {
 	var parts []string
 	add := func(s state.State, label string, n int) {
 		if n > 0 {
-			parts = append(parts, fg(m.th.Of(s), strings.TrimSpace(m.mark(s)+" "+label))+" "+fg(m.th.Ink, i18n.Count(n)))
+			parts = append(parts, fg(m.th.Of(s), strings.TrimSpace(m.mark(s)+" "+label))+" "+fg(m.th.Ink, words.Count(n)))
 		}
 	}
 	// With little room, what went wrong is one number, and then what waits.
@@ -449,14 +449,14 @@ func (m model) totals() string {
 			switch {
 			case join > 0 && slices.Contains(bad, s):
 				if s == bad[0] {
-					add(s, i18n.T("look.title"), counts[bad[0]]+counts[bad[1]]+counts[bad[2]])
+					add(s, words.T("look.title"), counts[bad[0]]+counts[bad[1]]+counts[bad[2]])
 				}
 			case join > 1 && slices.Contains(wait, s):
 				if s == wait[0] {
-					add(s, i18n.T("total.wait"), counts[wait[0]]+counts[wait[1]])
+					add(s, words.T("total.wait"), counts[wait[0]]+counts[wait[1]])
 				}
 			default:
-				add(s, i18n.State(s), counts[s])
+				add(s, words.State(s), counts[s])
 			}
 		}
 		if ansi.StringWidth(strings.Join(parts, "   ")) <= m.w-2 {
@@ -482,7 +482,7 @@ func (m model) totals() string {
 func (m model) keys() string {
 	type k struct{ key, label string }
 	var all []k
-	add := func(key, label string) { all = append(all, k{key, i18n.T(label)}) }
+	add := func(key, label string) { all = append(all, k{key, words.T(label)}) }
 	switch {
 	case m.finding:
 		add("enter", "key.done")

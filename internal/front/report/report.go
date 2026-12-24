@@ -14,8 +14,8 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/nodes"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
-	"github.com/kanggu12/xcat-tower/internal/front/i18n"
 	"github.com/kanggu12/xcat-tower/internal/front/mark"
+	"github.com/kanggu12/xcat-tower/internal/front/words"
 )
 
 // Text writes for people.
@@ -42,9 +42,9 @@ func Look(v *look.View) []Group {
 	found := map[key][]string{}
 	for _, n := range v.Nodes {
 		if n.NeedsLook() {
-			why := i18n.Why(n.Why)
+			why := words.Why(n.Why)
 			if n.Late {
-				why = strings.TrimSuffix(i18n.T("look.late", age(v.At.Sub(n.Placed)))+", "+why, ", ")
+				why = strings.TrimSuffix(words.T("look.late", age(v.At.Sub(n.Placed)))+", "+why, ", ")
 			}
 			k := key{n.State, why}
 			if n.Blind && !n.State.NeedsLook() {
@@ -86,16 +86,16 @@ func (t Text) Status(v *look.View) {
 	if v.Version != "" {
 		head = append(head, "xCAT "+v.Version)
 	}
-	fmt.Fprintln(t.W, strings.Join(append(head, i18n.N("head.nodes", len(v.Nodes))), "  "))
+	fmt.Fprintln(t.W, strings.Join(append(head, words.N("head.nodes", len(v.Nodes))), "  "))
 	if len(v.Nodes) == 0 {
 		fmt.Fprintln(t.W, "\n"+t.none())
 		return
 	}
 	fmt.Fprintln(t.W)
 	if look := Look(v); len(look) == 0 {
-		fmt.Fprintln(t.W, i18n.T("look.none"))
+		fmt.Fprintln(t.W, words.T("look.none"))
 	} else {
-		fmt.Fprintln(t.W, i18n.T("look.title"))
+		fmt.Fprintln(t.W, words.T("look.title"))
 		t.groups(look)
 	}
 	fmt.Fprintln(t.W)
@@ -121,13 +121,13 @@ func BootFiles(v *look.View) string {
 	if len(names) == 0 {
 		return ""
 	}
-	return i18n.T("boot.unread", strings.Join(nodes.Fold(names), ","), i18n.Why(why))
+	return words.T("boot.unread", strings.Join(nodes.Fold(names), ","), words.Why(why))
 }
 
 // Scheduler is one line about the scheduler, or "" where there is none.
 func Scheduler(v *look.View) string {
 	if v.QueueErr != nil {
-		return i18n.T("scheduler.unknown", i18n.Why(v.QueueErr))
+		return words.T("scheduler.unknown", words.Why(v.QueueErr))
 	}
 	if v.Scheduler == "" {
 		return ""
@@ -142,7 +142,7 @@ func Scheduler(v *look.View) string {
 			out++
 		}
 	}
-	return i18n.T("scheduler.line", SchedulerName(v.Scheduler), i18n.Count(busy), i18n.Count(out))
+	return words.T("scheduler.line", SchedulerName(v.Scheduler), words.Count(busy), words.Count(out))
 }
 
 // SchedulerName is a scheduler as it writes itself.
@@ -159,7 +159,7 @@ func Jobs(n look.Node) string {
 	switch {
 	case ok:
 		if jobs, ok := q.Jobs.Get(); ok {
-			return i18n.Count(jobs)
+			return words.Count(jobs)
 		}
 	case n.Queue.IsNone():
 		return "-"
@@ -174,7 +174,7 @@ func (t Text) groups(all []Group) {
 		for i, l := range lines(g.Names, 40) {
 			row := []string{" ", l, "", ""}
 			if i == 0 {
-				row = []string{mark.Of(g.State, t.ASCII), l, i18n.State(g.State), g.Why}
+				row = []string{mark.Of(g.State, t.ASCII), l, words.State(g.State), g.Why}
 			}
 			rows, width = append(rows, row), max(width, ansi.StringWidth(l))
 		}
@@ -192,7 +192,7 @@ func pad(s string, width int) string {
 func (t Text) assigned(v *look.View) {
 	counts := Counts(v)
 	if len(counts) == 1 && counts[""] != nil {
-		fmt.Fprintln(t.W, i18n.T("images.none"))
+		fmt.Fprintln(t.W, words.T("images.none"))
 		return
 	}
 	var rows [][]string
@@ -202,17 +202,17 @@ func (t Text) assigned(v *look.View) {
 		for s := state.Unread; s <= state.Unassigned; s++ {
 			all += c[s]
 			if c[s] > 0 && s != state.Same && s != state.Unassigned {
-				rest = append(rest, i18n.T("images.count", i18n.Count(c[s]), i18n.State(s)))
+				rest = append(rest, words.T("images.count", words.Count(c[s]), words.State(s)))
 			}
 		}
 		if name == "" {
-			name = i18n.T("images.nobody")
+			name = words.T("images.nobody")
 		} else {
-			match = i18n.Count(c[state.Same])
+			match = words.Count(c[state.Same])
 		}
-		rows = append(rows, []string{name, i18n.Count(all), match, strings.Join(rest, ", ")})
+		rows = append(rows, []string{name, words.Count(all), match, strings.Join(rest, ", ")})
 	}
-	table(t.W, "", []column{{i18n.T("images.title"), false}, {i18n.T("col.nodes"), true}, {i18n.T("col.match"), true}, {"", false}}, rows)
+	table(t.W, "", []column{{words.T("images.title"), false}, {words.T("col.nodes"), true}, {words.T("col.match"), true}, {"", false}}, rows)
 }
 
 // Counts is how many nodes are in each state, by the osimage they are assigned.
@@ -230,9 +230,9 @@ func Counts(v *look.View) map[string]map[state.State]int {
 // none says that there is no node to show.
 func (t Text) none() string {
 	if t.Range != "" {
-		return i18n.T("nodes.norange", t.Range)
+		return words.T("nodes.norange", t.Range)
 	}
-	return i18n.T("nodes.none")
+	return words.T("nodes.none")
 }
 
 // Nodes writes a line for each node.
@@ -247,30 +247,30 @@ func (t Text) Nodes(v *look.View) {
 	for _, n := range sorted {
 		running, up := "", ""
 		if r, ok := n.Running.Get(); ok {
-			running, up = cmp.Or(n.Runs, i18n.State(state.Unknown)), age(v.At.Sub(r.Since))
+			running, up = cmp.Or(n.Runs, words.State(state.Unknown)), age(v.At.Sub(r.Since))
 			if r.Disk {
-				running = i18n.State(state.Disk)
+				running = words.State(state.Disk)
 			}
 		}
 		// The name twice in a line hides the lines where they differ. The name alone
 		// does not make it the same: every packimage puts another build under it.
 		if n.State == state.Same || n.State == state.Settings {
-			running = i18n.T("nodes.same")
+			running = words.T("nodes.same")
 		}
-		why := i18n.Why(n.Why)
+		why := words.Why(n.Why)
 		if n.State == state.Different && running != "" && running != n.Assigned {
 			why = "" // The column with what it runs says so.
 		}
-		row := []string{mark.Of(n.State, t.ASCII) + " " + n.Name, i18n.State(n.State), n.Assigned, running, up, why}
+		row := []string{mark.Of(n.State, t.ASCII) + " " + n.Name, words.State(n.State), n.Assigned, running, up, why}
 		if jobs {
 			row = slices.Insert(row, 4, Jobs(n))
 		}
 		rows = append(rows, row)
 	}
-	cols := []column{{"  " + i18n.T("col.node"), false}, {i18n.T("col.state"), false}, {i18n.T("col.assigned"), false},
-		{i18n.T("col.running"), false}, {i18n.T("col.up"), true}, {i18n.T("col.why"), false}}
+	cols := []column{{"  " + words.T("col.node"), false}, {words.T("col.state"), false}, {words.T("col.assigned"), false},
+		{words.T("col.running"), false}, {words.T("col.up"), true}, {words.T("col.why"), false}}
 	if jobs {
-		cols = slices.Insert(cols, 4, column{i18n.T("col.jobs"), true})
+		cols = slices.Insert(cols, 4, column{words.T("col.jobs"), true})
 	}
 	table(t.W, "", cols, rows)
 }
@@ -279,13 +279,13 @@ func (t Text) Nodes(v *look.View) {
 func age(d time.Duration) string {
 	switch {
 	case d < time.Minute:
-		return i18n.T("age.seconds", max(0, int(d.Seconds())))
+		return words.T("age.seconds", max(0, int(d.Seconds())))
 	case d < time.Hour:
-		return i18n.T("age.minutes", int(d.Minutes()))
+		return words.T("age.minutes", int(d.Minutes()))
 	case d < 48*time.Hour:
-		return i18n.T("age.hours", int(d.Hours()))
+		return words.T("age.hours", int(d.Hours()))
 	}
-	return i18n.T("age.days", int(d.Hours()/24)) // From two days on, so there is no form for one.
+	return words.T("age.days", int(d.Hours()/24)) // From two days on, so there is no form for one.
 }
 
 // Age is how long a node has been up.
@@ -296,9 +296,9 @@ func Age(d time.Duration) string { return age(d) }
 func Ago(d time.Duration) string {
 	switch {
 	case d < -2*time.Minute:
-		return i18n.T("age.ahead", age(-d))
+		return words.T("age.ahead", age(-d))
 	case d < 2*time.Second:
-		return i18n.T("age.now")
+		return words.T("age.now")
 	}
-	return i18n.T("node.ago", age(d))
+	return words.T("node.ago", age(d))
 }

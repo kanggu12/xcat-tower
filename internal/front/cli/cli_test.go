@@ -61,15 +61,15 @@ func TestStatus(t *testing.T) {
 	}
 }
 
-func TestTheWordsAreInTheReadersLanguage(t *testing.T) {
-	_, out, _ := call(t, demo.New(time.Now(), 200), "status", "--lang", "ko", "--ascii")
-	if !strings.Contains(out, "! c017       답 없음") || strings.Contains(out, "no answer") {
+// People read words and programs read codes.
+func TestWordsAndCodes(t *testing.T) {
+	_, out, _ := call(t, demo.New(time.Now(), 200), "status", "--ascii")
+	if !strings.Contains(out, "! c017       no answer") {
 		t.Errorf("got\n%s", out)
 	}
-	// What programs read stays as it is.
-	_, ko, _ := call(t, demo.New(time.Now(), 200), "nodes", "c017", "--json", "--lang", "ko")
-	if !strings.Contains(ko, `"state":"no-answer","why":{"code":"ssh","about":"Connection timed out"}`) {
-		t.Errorf("got %s", ko)
+	_, out, _ = call(t, demo.New(time.Now(), 200), "nodes", "c017", "--json")
+	if !strings.Contains(out, `"state":"no-answer","why":{"code":"ssh","about":"Connection timed out"}`) {
+		t.Errorf("got %s", out)
 	}
 }
 
@@ -107,7 +107,6 @@ func TestTheLastLineOfJSONIsTheResult(t *testing.T) {
 		{demo.New(time.Now(), 20), "node", exitUsage, false},
 		{demo.New(time.Now(), 20), "nosuch", exitUsage, false},
 		{demo.New(time.Now(), 20), "nodes --nosuch", exitUsage, false},
-		{demo.New(time.Now(), 20), "nodes --lang xx", exitUsage, false},
 	} {
 		// --json comes first: a mistake after it does not stop it from being read.
 		exit, out, errOut := call(t, c.src, append([]string{"--json"}, strings.Fields(c.args)...)...)

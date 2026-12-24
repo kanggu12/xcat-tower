@@ -32,8 +32,7 @@ type State struct {
 
 // Screen is how things are shown.
 type Screen struct {
-	Lang  string `toml:"lang"` // "" follows the locale.
-	ASCII bool   `toml:"ascii"`
+	ASCII bool `toml:"ascii"`
 }
 
 // XCAT is how xCAT's own commands are called.

@@ -11,9 +11,9 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/nodes"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
-	"github.com/kanggu12/xcat-tower/internal/front/i18n"
 	"github.com/kanggu12/xcat-tower/internal/front/mark"
 	"github.com/kanggu12/xcat-tower/internal/front/report"
+	"github.com/kanggu12/xcat-tower/internal/front/words"
 )
 
 // row is a line of the left side. One without an id is a title or empty, and the
@@ -185,7 +185,7 @@ func (m model) lookRows() ([]row, int) {
 	names, states := 0, 0
 	for _, g := range shown {
 		names = max(names, ansi.StringWidth(some(g.Names, 24)))
-		states = max(states, ansi.StringWidth(i18n.State(g.State)))
+		states = max(states, ansi.StringWidth(words.State(g.State)))
 	}
 	short := shortNames(m.view)
 	rows := make([]row, 0, len(shown)+1)
@@ -193,21 +193,21 @@ func (m model) lookRows() ([]row, int) {
 	for _, g := range shown {
 		count := ""
 		if len(g.Names) > 1 {
-			count = i18n.N("count.nodes", len(g.Names))
+			count = words.N("count.nodes", len(g.Names))
 		}
-		text := fg(m.th.Of(g.State), m.mark(g.State)) + " " + fg(m.th.Ink, fit(some(g.Names, 24), names)) + "  " + fg(m.th.Of(g.State), fit(i18n.State(g.State), states))
+		text := fg(m.th.Of(g.State), m.mark(g.State)) + " " + fg(m.th.Ink, fit(some(g.Names, 24), names)) + "  " + fg(m.th.Of(g.State), fit(words.State(g.State), states))
 		if room := w - ansi.StringWidth(text) - ansi.StringWidth(count) - 3; room > 8 && g.Why != "" {
 			text += "  " + fg(m.th.Muted, ansi.Truncate(shorten(g.Why, short), room-2, "…"))
 		}
 		text = fit(text, w-ansi.StringWidth(count)-1) + " " + fg(m.th.Muted, count)
-		r := row{id: "look:" + g.State.String() + ":" + g.Why, text: text, why: some(g.Names, 40) + " \x00 " + g.Why, pick: pick{"some", i18n.State(g.State), g.Names}}
+		r := row{id: "look:" + g.State.String() + ":" + g.Why, text: text, why: some(g.Names, 40) + " \x00 " + g.Why, pick: pick{"some", words.State(g.State), g.Names}}
 		if len(g.Names) == 1 {
 			r.node = g.Names[0]
 		}
 		rows = append(rows, r)
 	}
 	if n := len(all) - len(shown); n > 0 {
-		rows = append(rows, row{id: "more", text: "  " + fg(m.th.Muted, i18n.N("look.more", n)), pick: pick{kind: "look", name: i18n.T("look.title")}})
+		rows = append(rows, row{id: "more", text: "  " + fg(m.th.Muted, words.N("look.more", n)), pick: pick{kind: "look", name: words.T("look.title")}})
 	}
 	return rows, len(all)
 }
@@ -229,7 +229,7 @@ func some(names []string, w int) string {
 	s := items[0]
 	for i, item := range items[1:] {
 		if ansi.StringWidth(s)+ansi.StringWidth(item)+5 > w {
-			return s + ",+" + i18n.Count(len(items)-1-i)
+			return s + ",+" + words.Count(len(items)-1-i)
 		}
 		s += "," + item
 	}
@@ -279,7 +279,7 @@ func (m model) imageRows(w int) []row {
 		switch {
 		case m.groups:
 		case n == "":
-			label = i18n.T("images.nobody")
+			label = words.T("images.nobody")
 		case part != "":
 			if title != last && counts[title] == nil {
 				rows = append(rows, row{text: fg(m.th.Ink, title)})
@@ -296,7 +296,7 @@ func (m model) imageRows(w int) []row {
 			all += c
 		}
 		p := pick{kind: kind, name: n}
-		rows = append(rows, row{id: kind + ":" + n, pick: p, text: fg(m.th.Ink, fit(label, name)) + fg(m.th.Muted, right(i18n.Count(all), 8)) + "  " + m.bar(counts[n], all)})
+		rows = append(rows, row{id: kind + ":" + n, pick: p, text: fg(m.th.Ink, fit(label, name)) + fg(m.th.Muted, right(words.Count(all), 8)) + "  " + m.bar(counts[n], all)})
 	}
 	return rows
 }
@@ -376,11 +376,11 @@ func (m model) homeRows() []row {
 	var out []row
 	switch {
 	case total > 0:
-		out = append(append(out, title(i18n.T("look.title"), i18n.N("count.looks", total))), looks...)
+		out = append(append(out, title(words.T("look.title"), words.N("count.looks", total))), looks...)
 	case m.whole:
-		out = append(out, row{text: fg(m.th.Muted, i18n.T("look.none"))})
+		out = append(out, row{text: fg(m.th.Muted, words.T("look.none"))})
 	default:
-		out = append(out, row{text: fg(m.th.Muted, i18n.T("look.reading"))})
+		out = append(out, row{text: fg(m.th.Muted, words.T("look.reading"))})
 	}
 	out = append(out, row{})
 
@@ -388,16 +388,16 @@ func (m model) homeRows() []row {
 	room := h - len(out) - 1
 	from := window(images, m.selected(), room)
 	shown := images[from:min(len(images), from+room)]
-	what := i18n.T("images.title")
+	what := words.T("images.title")
 	if m.groups {
-		what = i18n.T("groups.title")
+		what = words.T("groups.title")
 	}
 	note := ""
 	if len(shown) < len(images) {
-		note = i18n.T("count.of", place(images, from), place(images, from+len(shown)-1), len(m.only(images)))
+		note = words.T("count.of", place(images, from), place(images, from+len(shown)-1), len(m.only(images)))
 	}
 	// The titles of the columns stand over them.
-	head := fit(bold(m.th.Ink, what)+"  "+fg(m.th.Faint, note), w-4-8-2-barWidth-1) + fg(m.th.Muted, right(i18n.T("col.nodes.short"), 8)) + "  " + fg(m.th.Muted, i18n.T("col.state"))
+	head := fit(bold(m.th.Ink, what)+"  "+fg(m.th.Faint, note), w-4-8-2-barWidth-1) + fg(m.th.Muted, right(words.T("col.nodes.short"), 8)) + "  " + fg(m.th.Muted, words.T("col.state"))
 	return append(append(out, row{text: head}), shown...)
 }
 
@@ -499,24 +499,24 @@ func worst(n look.Node) int {
 func (m model) listRows() []row {
 	all, w := m.picked(), m.left()-4
 	if len(all) == 0 {
-		return []row{{text: fg(m.th.Muted, i18n.T("nodes.nomatch"))}}
+		return []row{{text: fg(m.th.Muted, words.T("nodes.nomatch"))}}
 	}
 	short := shortNames(m.view)
 	jobs := m.view.Scheduler != "" || m.view.QueueErr != nil
 	type cells struct{ name, state, assigned, running, jobs, up string }
-	head := cells{"  " + i18n.T("col.node"), i18n.T("col.state"), i18n.T("col.assigned"), i18n.T("col.running"), i18n.T("col.jobs"), i18n.T("col.up")}
+	head := cells{"  " + words.T("col.node"), words.T("col.state"), words.T("col.assigned"), words.T("col.running"), words.T("col.jobs"), words.T("col.up")}
 	table := make([]cells, len(all))
 	for i, n := range all {
-		c := cells{name: n.Name, state: i18n.State(n.State), assigned: short[n.Assigned], jobs: report.Jobs(n)}
+		c := cells{name: n.Name, state: words.State(n.State), assigned: short[n.Assigned], jobs: report.Jobs(n)}
 		if r, ok := n.Running.Get(); ok {
 			c.running, c.up = short[n.Runs], report.Age(m.view.At.Sub(r.Since))
 			switch {
 			case r.Disk:
-				c.running = i18n.State(state.Disk)
+				c.running = words.State(state.Disk)
 			case n.Runs == "":
-				c.running = i18n.State(state.Unknown)
+				c.running = words.State(state.Unknown)
 			case n.State == state.Same || n.State == state.Settings:
-				c.running = i18n.T("nodes.same")
+				c.running = words.T("nodes.same")
 			}
 		}
 		table[i] = c
@@ -580,7 +580,7 @@ func (m model) listRows() []row {
 		n, c := all[from+i], table[from+i]
 		c.state = fg(m.th.Of(n.State), c.state)
 		rows[i].text = line(c, fg(m.th.Of(n.State), m.mark(n.State))+" ", ink, muted)
-		rows[i].why = n.Name + " \x00 " + i18n.Why(n.Why)
+		rows[i].why = n.Name + " \x00 " + words.Why(n.Why)
 	}
 	return append([]row{{text: line(head, "", muted, muted)}}, rows...)
 }
@@ -588,7 +588,7 @@ func (m model) listRows() []row {
 // shortNames gives each osimage that nodes have a name for lists: its profile and
 // the build, where no other has the same.
 func shortNames(v *look.View) map[string]string {
-	short := map[string]string{"": i18n.State(state.Unassigned)}
+	short := map[string]string{"": words.State(state.Unassigned)}
 	by := map[string]string{}
 	twice := map[string]bool{}
 	add := func(name string) {

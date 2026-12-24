@@ -49,7 +49,6 @@ func (s *Settings) Check() []Problem {
 		c.absolute("state.dir", s.State.Dir)
 	}
 	c.least("state.keep_days", s.State.KeepDays, 1)
-	c.oneOf("screen.lang", s.Screen.Lang, "", "en", "ko")
 	c.least("xcat.nodes_per_call", s.XCAT.NodesPerCall, 1)
 	c.time("remote.timeout", s.Remote.Timeout)
 	c.words("remote.ssh_options", s.Remote.SSHOptions)

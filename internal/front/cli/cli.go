@@ -18,9 +18,9 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/engine/demo"
 	"github.com/kanggu12/xcat-tower/internal/engine/doctor"
 	"github.com/kanggu12/xcat-tower/internal/engine/site"
-	"github.com/kanggu12/xcat-tower/internal/front/i18n"
 	"github.com/kanggu12/xcat-tower/internal/front/report"
 	"github.com/kanggu12/xcat-tower/internal/front/tui"
+	"github.com/kanggu12/xcat-tower/internal/front/words"
 	"github.com/kanggu12/xcat-tower/internal/machine/config"
 	"github.com/kanggu12/xcat-tower/internal/version"
 )
@@ -44,7 +44,6 @@ type app struct {
 	screen func(context.Context, doctor.Source, tui.Options) error
 
 	json, ascii, demo bool
-	lang              string
 	files             *config.Files // What the settings say, once they are read.
 	began             bool          // A command's own code runs.
 	exit              int
@@ -112,14 +111,13 @@ func (a *app) run(ctx context.Context, args []string) int {
 	a.out = out
 	exit := a.command(ctx, args)
 	if out.err != nil {
-		fmt.Fprintln(a.err, "xcat-tower: "+i18n.T("output.failed", out.err.Error()))
+		fmt.Fprintln(a.err, "xcat-tower: "+words.T("output.failed", out.err.Error()))
 		return exitUnknown
 	}
 	return exit
 }
 
 func (a *app) command(ctx context.Context, args []string) int {
-	i18n.Set(i18n.Detect(a.lookup))
 	root := a.root()
 	root.SetArgs(args)
 	root.SetOut(a.out)
@@ -143,7 +141,7 @@ func (a *app) command(ctx context.Context, args []string) int {
 		report.Text{W: a.err}.Problems(bad.Problems)
 		return exit
 	}
-	fmt.Fprintln(a.err, "xcat-tower: "+i18n.Why(err))
+	fmt.Fprintln(a.err, "xcat-tower: "+words.Why(err))
 	return exit
 }
 
@@ -161,20 +159,13 @@ func (a *app) root() *cobra.Command {
 		Version:       version.String(),
 		Args:          cobra.NoArgs,
 		PersistentPreRunE: func(*cobra.Command, []string) error {
-			switch a.lang {
-			case "":
-			case "en", "ko":
-				i18n.Set(i18n.Lang(a.lang))
-			default:
-				return fmt.Errorf("--lang %s: en or ko", a.lang)
-			}
 			a.began = true
 			return nil
 		},
 		RunE: func(c *cobra.Command, _ []string) error {
 			if a.json {
 				a.began = false
-				return errors.New(i18n.T("json.nocommand"))
+				return errors.New(words.T("json.nocommand"))
 			}
 			if a.screen == nil { // Its output goes to a file or another program.
 				return c.Help()
@@ -190,7 +181,6 @@ func (a *app) root() *cobra.Command {
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "one JSON object to a line, the last one with the result")
 	root.PersistentFlags().BoolVar(&a.ascii, "ascii", a.ascii, "signs that every terminal can draw")
 	root.PersistentFlags().BoolVar(&a.demo, "demo", false, "a cluster that does not exist, to look around in")
-	root.PersistentFlags().StringVar(&a.lang, "lang", "", "en or ko (default: the settings', or the locale's)")
 	root.AddCommand(a.status(), a.nodes(), a.node(), a.images(), a.image(), a.doctor(), a.config())
 	return root
 }
@@ -208,9 +198,6 @@ func (a *app) source() (doctor.Source, error) {
 		return nil, err
 	}
 	a.files = files
-	if a.lang == "" && files.Screen.Lang != "" {
-		i18n.Set(i18n.Lang(files.Screen.Lang))
-	}
 	a.ascii = a.ascii || files.Screen.ASCII
 	return a.open(files)
 }

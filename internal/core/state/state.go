@@ -28,7 +28,7 @@ const (
 	Unassigned              // It has no osimage.
 )
 
-// names are part of the --json output: they do not change with the language.
+// names are part of the --json output and do not change.
 var names = [...]string{"unread", "unknown", "no-answer", "different", "misplaced", "reboot-pending",
 	"settings-pending", "booting", "off", "match", "disk", "unassigned"}
 

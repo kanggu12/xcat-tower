@@ -18,7 +18,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/engine/demo"
 	"github.com/kanggu12/xcat-tower/internal/engine/doctor"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
-	"github.com/kanggu12/xcat-tower/internal/front/i18n"
+	"github.com/kanggu12/xcat-tower/internal/front/words"
 )
 
 // screens are the pages and states, by the keys that reach them.
@@ -53,29 +53,23 @@ type empty struct{ *demo.Cluster }
 
 func (empty) Nodes(context.Context) ([]cluster.Node, error) { return nil, nil }
 
-// TestEveryScreenFits draws every page at many sizes, in both languages and with
-// both sets of signs. Each has to fill the screen and no more.
+// TestEveryScreenFits draws every page at many sizes, with both sets of
+// signs. Each has to fill the screen and no more.
 func TestEveryScreenFits(t *testing.T) {
-	defer i18n.Set(i18n.English)
-	for _, lang := range []i18n.Lang{i18n.English, i18n.Korean} {
-		i18n.Set(lang) // For all of the group, which ends before the next one begins.
-		t.Run(string(lang), func(t *testing.T) {
-			for name, src := range map[string]doctor.Source{
-				"one": demo.New(time.Now(), 1), "some": demo.New(time.Now(), 40), "many": demo.New(time.Now(), 2000),
-				"broken": broken{demo.New(time.Now(), 40)}, "empty": empty{demo.New(time.Now(), 40)},
-			} {
-				read := open(t, src, 80, 24)
-				for _, s := range sizes {
-					t.Run(fmt.Sprint(name, s), func(t *testing.T) {
-						t.Parallel()
-						for page, keys := range screens {
-							fits(t, page, read, s, false, keys)
-							fits(t, page+" in ascii", read, s, true, keys)
-						}
-					})
+	for name, src := range map[string]doctor.Source{
+		"one": demo.New(time.Now(), 1), "some": demo.New(time.Now(), 40), "many": demo.New(time.Now(), 2000),
+		"broken": broken{demo.New(time.Now(), 40)}, "empty": empty{demo.New(time.Now(), 40)},
+	} {
+		read := open(t, src, 80, 24)
+		for _, s := range sizes {
+			t.Run(fmt.Sprint(name, s), func(t *testing.T) {
+				t.Parallel()
+				for page, keys := range screens {
+					fits(t, page, read, s, false, keys)
+					fits(t, page+" in ascii", read, s, true, keys)
 				}
-			}
-		})
+			})
+		}
 	}
 }
 
@@ -93,7 +87,7 @@ func fits(t *testing.T, name string, m model, s [2]int, ascii bool, keys []strin
 		if ansi.StringWidth(l) != s[0] {
 			t.Errorf("%s: line %d is %d wide: %q", name, i, ansi.StringWidth(l), l)
 		}
-		if ascii && i18n.T("key.help") == "help" && strings.ContainsFunc(strings.ReplaceAll(l, "…", ""), func(r rune) bool { return r > 126 }) {
+		if ascii && words.T("key.help") == "help" && strings.ContainsFunc(strings.ReplaceAll(l, "…", ""), func(r rune) bool { return r > 126 }) {
 			t.Errorf("%s: line %d is not plain: %q", name, i, l)
 		}
 	}
@@ -356,21 +350,17 @@ func TestFolded(t *testing.T) {
 // All of the help is on a screen of the usual size. A smaller one says that there is
 // more.
 func TestTheHelpFits(t *testing.T) {
-	defer i18n.Set(i18n.English)
-	for _, lang := range []i18n.Lang{i18n.English, i18n.Korean} {
-		i18n.Set(lang)
-		m := open(t, demo.New(time.Now(), 20), 80, 24, "?")
-		for _, l := range m.helpLines() {
-			if ansi.StringWidth(l) > 79 {
-				t.Errorf("%s: %d wide: %s", lang, ansi.StringWidth(l), ansi.Strip(l))
-			}
+	m := open(t, demo.New(time.Now(), 20), 80, 24, "?")
+	for _, l := range m.helpLines() {
+		if ansi.StringWidth(l) > 79 {
+			t.Errorf("%d wide: %s", ansi.StringWidth(l), ansi.Strip(l))
 		}
-		if all := len(m.helpLines()); all > m.body() || strings.Contains(m.keys(), i18n.T("key.more")) {
-			t.Errorf("%s: %d lines in %d", lang, all, m.body())
-		}
-		m = open(t, demo.New(time.Now(), 20), 80, 20, "?")
-		if !strings.Contains(m.keys(), i18n.T("key.more")) {
-			t.Errorf("%s: %q does not say that there is more", lang, ansi.Strip(m.keys()))
-		}
+	}
+	if all := len(m.helpLines()); all > m.body() || strings.Contains(m.keys(), words.T("key.more")) {
+		t.Errorf("%d lines in %d", all, m.body())
+	}
+	m = open(t, demo.New(time.Now(), 20), 80, 20, "?")
+	if !strings.Contains(m.keys(), words.T("key.more")) {
+		t.Errorf("%q does not say that there is more", ansi.Strip(m.keys()))
 	}
 }

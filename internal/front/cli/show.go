@@ -14,8 +14,8 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/settings"
 	"github.com/kanggu12/xcat-tower/internal/engine/doctor"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
-	"github.com/kanggu12/xcat-tower/internal/front/i18n"
 	"github.com/kanggu12/xcat-tower/internal/front/report"
+	"github.com/kanggu12/xcat-tower/internal/front/words"
 	"github.com/kanggu12/xcat-tower/internal/machine/config"
 )
 
@@ -165,7 +165,7 @@ func (a *app) config() *cobra.Command {
 				// meant to be there.
 				if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 					a.began = false // A mistake on the command line.
-					return fmt.Errorf("%s: %s", dir, i18n.T("config.nofolder"))
+					return fmt.Errorf("%s: %s", dir, words.T("config.nofolder"))
 				}
 			}
 			files, err := config.Read(dir)

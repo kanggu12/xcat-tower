@@ -4,24 +4,24 @@ import (
 	"errors"
 
 	"github.com/kanggu12/xcat-tower/internal/core/state"
-	"github.com/kanggu12/xcat-tower/internal/front/i18n"
 	"github.com/kanggu12/xcat-tower/internal/front/report"
+	"github.com/kanggu12/xcat-tower/internal/front/words"
 	"github.com/kanggu12/xcat-tower/internal/machine/run"
 )
 
 // failed is the page of a reading that gave nothing.
 func (m model) failed() []string {
-	rows := []report.Row{{Name: i18n.T("failed.why"), Value: i18n.Why(m.err)}}
+	rows := []report.Row{{Name: words.T("failed.why"), Value: words.Why(m.err)}}
 	if m.view != nil {
-		rows = append(rows, report.Row{Name: i18n.T("failed.now"), Value: i18n.T("failed.old", report.Ago(m.now().Sub(m.view.At)))})
+		rows = append(rows, report.Row{Name: words.T("failed.now"), Value: words.T("failed.old", report.Ago(m.now().Sub(m.view.At)))})
 	}
 	// A daemon that is gone is what is behind it as a rule, and only then is this of
 	// any use.
 	var f *run.Failed
 	if errors.As(m.err, &f) {
-		rows = append(rows, report.Row{Name: i18n.T("failed.next"), Value: "systemctl status xcatd"})
+		rows = append(rows, report.Row{Name: words.T("failed.next"), Value: "systemctl status xcatd"})
 	}
-	out := []string{"   " + fg(m.th.Bad, m.mark(state.NoAnswer)) + " " + bold(m.th.Ink, i18n.T("failed.title")), ""}
+	out := []string{"   " + fg(m.th.Bad, m.mark(state.NoAnswer)) + " " + bold(m.th.Ink, words.T("failed.title")), ""}
 	for _, l := range m.pairs(rows, m.w-6) {
 		out = append(out, "   "+l)
 	}
@@ -30,10 +30,10 @@ func (m model) failed() []string {
 
 // emptyLines is the page of an xCAT without nodes.
 func (m model) emptyLines() []string {
-	out := []string{"   " + fg(m.th.Ink, i18n.T("empty.title", m.view.Version)), ""}
+	out := []string{"   " + fg(m.th.Ink, words.T("empty.title", m.view.Version)), ""}
 	for _, l := range m.pairs([]report.Row{
-		{Name: i18n.T("head.list"), Value: "0", Note: "mkdef -t node ..."},
-		{Name: i18n.T("empty.images"), Value: i18n.Count(len(m.view.Images)), Note: "copycds ..."},
+		{Name: words.T("head.list"), Value: "0", Note: "mkdef -t node ..."},
+		{Name: words.T("empty.images"), Value: words.Count(len(m.view.Images)), Note: "copycds ..."},
 	}, m.w-6) {
 		out = append(out, "   "+l)
 	}
@@ -43,12 +43,12 @@ func (m model) emptyLines() []string {
 // checkLines is what doctor found.
 func (m model) checkLines() []string {
 	if m.checking && m.all == nil {
-		return []string{"   " + fg(m.th.Move, i18n.T("checks.reading"))}
+		return []string{"   " + fg(m.th.Move, words.T("checks.reading"))}
 	}
 	var out []string
 	for _, c := range m.all {
 		s := report.CheckState(c)
-		line := fg(m.th.Of(s), m.mark(s)) + " " + fg(m.th.Muted, fit(i18n.T("doctor."+c.Name), 14)) + fg(m.th.Ink, report.Checked(c))
+		line := fg(m.th.Of(s), m.mark(s)) + " " + fg(m.th.Muted, fit(words.T("doctor."+c.Name), 14)) + fg(m.th.Ink, report.Checked(c))
 		out = append(out, "   "+line)
 	}
 	return out
@@ -61,7 +61,7 @@ func (m model) helpLines() []string {
 		if len(out) > 0 {
 			out = append(out, "")
 		}
-		out = append(out, "   "+bold(m.th.Ink, i18n.T(key)))
+		out = append(out, "   "+bold(m.th.Ink, words.T(key)))
 	}
 	title("help.keys")
 	for _, k := range [][3]string{
@@ -74,7 +74,7 @@ func (m model) helpLines() []string {
 		{"r", "help.again", "xcat-tower status"},
 		{"q", "help.quit", ""},
 	} {
-		out = append(out, "   "+fit(m.th.key(k[0], ""), 9)+fg(m.th.Ink, fit(i18n.T(k[1]), 40))+fg(m.th.Muted, k[2]))
+		out = append(out, "   "+fit(m.th.key(k[0], ""), 9)+fg(m.th.Ink, fit(words.T(k[1]), 40))+fg(m.th.Muted, k[2]))
 	}
 	title("help.signs")
 	for _, g := range []struct {
@@ -85,7 +85,7 @@ func (m model) helpLines() []string {
 		{state.Different, "help.different"}, {state.Misplaced, "help.misplaced"}, {state.NoAnswer, "help.no-answer"},
 		{state.Unknown, "help.unknown"}, {state.Off, "help.off"},
 	} {
-		out = append(out, "   "+fg(m.th.Of(g.state), m.mark(g.state)+" "+fit(i18n.State(g.state), 20))+fg(m.th.Muted, i18n.T(g.text)))
+		out = append(out, "   "+fg(m.th.Of(g.state), m.mark(g.state)+" "+fit(words.State(g.state), 20))+fg(m.th.Muted, words.T(g.text)))
 	}
 	return out
 }

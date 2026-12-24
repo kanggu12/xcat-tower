@@ -7,7 +7,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kanggu12/xcat-tower/internal/core/settings"
-	"github.com/kanggu12/xcat-tower/internal/front/i18n"
+	"github.com/kanggu12/xcat-tower/internal/front/words"
 	"github.com/kanggu12/xcat-tower/internal/machine/config"
 )
 
@@ -22,9 +22,9 @@ func (t Text) Problems(all []config.Problem) {
 		if p.Path != "" {
 			at += ": " + p.Path
 		}
-		text := i18n.T("setting." + p.Code)
+		text := words.T("setting." + p.Code)
 		if p.About != "" {
-			text = i18n.T("setting."+p.Code, p.About)
+			text = words.T("setting."+p.Code, p.About)
 		}
 		fmt.Fprintln(t.W, at+": "+text)
 	}
@@ -33,10 +33,10 @@ func (t Text) Problems(all []config.Problem) {
 // Fine says which files were read and that nothing is wrong with them.
 func (t Text) Fine(dir string, names []string) {
 	if len(names) == 0 {
-		fmt.Fprintln(t.W, i18n.T("config.none", dir))
+		fmt.Fprintln(t.W, words.T("config.none", dir))
 		return
 	}
-	fmt.Fprintln(t.W, i18n.T("config.fine", strings.Join(names, ", ")))
+	fmt.Fprintln(t.W, words.T("config.fine", strings.Join(names, ", ")))
 }
 
 // Settings writes every setting with its value and where it is written.

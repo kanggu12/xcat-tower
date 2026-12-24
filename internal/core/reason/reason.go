@@ -1,5 +1,5 @@
 // Package reason carries why something is as it is, as a code and what it is
-// about. The screen says it in the reader's language, and programs read the code.
+// about. The screen has words for it, and programs read the code.
 package reason
 
 // The codes. They are part of the --json output and do not change.

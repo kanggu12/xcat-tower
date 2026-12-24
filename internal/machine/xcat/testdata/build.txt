@@ -1,0 +1,16 @@
+Object name: rocky9.9-x86_64-netboot-compute.20261224-5
+    addkcmdline=quiet
+    exlist=/opt/xcat/share/xcat/netboot/rocky/compute.rocky9.x86_64.exlist
+    imagetype=linux
+    osarch=x86_64
+    osdistroname=rocky9.9-x86_64
+    osname=Linux
+    osvers=rocky9.9
+    otherpkgdir=/install/post/otherpkgs/rocky9.9/x86_64
+    permission=755
+    pkgdir=/install/rocky9.9/x86_64
+    pkglist=/opt/xcat/share/xcat/netboot/rocky/compute.rocky9.x86_64.pkglist
+    postinstall=/opt/xcat/share/xcat/netboot/rocky/compute.rocky9.x86_64.postinstall
+    profile=compute
+    provmethod=netboot
+    rootimgdir=/install/netboot/rocky9.9/x86_64/rocky9.9-x86_64-netboot-compute.20261224-5

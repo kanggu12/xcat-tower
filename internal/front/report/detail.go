@@ -219,20 +219,7 @@ func (t Text) Image(v *look.View, i look.Image) {
 }
 
 // Size writes a number of bytes as ls -h does.
-func Size(n int64) string {
-	value, unit := float64(n), 0
-	for value >= 1024 && unit < 4 {
-		value, unit = value/1024, unit+1
-	}
-	if unit == 0 {
-		return strconv.FormatInt(n, 10) + "B"
-	}
-	digits := 0
-	if value < 10 {
-		digits = 1
-	}
-	return strconv.FormatFloat(value, 'f', digits, 64) + string("BKMGT"[unit])
-}
+func Size(n int64) string { return words.Size(n) }
 
 // Doctor writes a line for each check.
 func (t Text) Doctor(all []doctor.Check) {

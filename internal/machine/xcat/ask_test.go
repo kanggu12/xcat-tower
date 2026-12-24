@@ -315,7 +315,7 @@ func TestPacked(t *testing.T) {
 	write(t, filepath.Join(dir, "rootimg.cpio.gz"), "packed")
 	info1 := filepath.Join(dir, "rootimg", "opt", "xcat", "xcatinfo")
 	touch(t, time.Now().Add(-time.Minute), info1)
-	if p := (&XCAT{}).Packed(image); !fact.Is(p.ID, "u-1") || p.Size != 6 || p.At.IsZero() {
+	if p := (&XCAT{}).Packed(image); !fact.Is(p.ID, "u-1") || p.Size != 6 || p.At.IsZero() || p.Name != "i" || p.File != filepath.Join(dir, "rootimg.cpio.gz") {
 		t.Errorf("got %+v", p)
 	}
 	// xCAT up to 2.18 writes the file in its place, and opens it to others at the end.

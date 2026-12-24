@@ -1,0 +1,137 @@
+package xcat
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/kanggu12/xcat-tower/internal/core/cluster"
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/machine/run"
+)
+
+// making is how long an image may take. Nobody knows how many packages it has, and
+// whoever waits can abort it.
+const making = 24 * time.Hour
+
+// ImageDir is the folder of an image: its rootimgdir, or where xCAT has it when that
+// is not set.
+func ImageDir(i cluster.Image, site map[string]string) string {
+	if i.RootImgDir != "" {
+		return filepath.Clean(i.RootImgDir)
+	}
+	install := site["installdir"]
+	if install == "" {
+		install = "/install"
+	}
+	return filepath.Join(install, "netboot", i.OS, i.Arch, i.Profile)
+}
+
+// Definition returns every attribute of an osimage that is set.
+func (x *XCAT) Definition(ctx context.Context, name string) (map[string]string, error) {
+	out, err := x.call(ctx, answer, "lsdef", "-t", "osimage", "-l", "-o", name)
+	if err != nil {
+		return nil, err
+	}
+	attrs := map[string]string{}
+	for i, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+		if i == 0 {
+			if line != "Object name: "+name {
+				return nil, fmt.Errorf("lsdef: cannot read the line %q", line)
+			}
+			continue
+		}
+		attr, ok := strings.CutPrefix(line, "    ")
+		key, value, has := strings.Cut(attr, "=")
+		if !ok || !has {
+			return nil, fmt.Errorf("lsdef: cannot read the line %q", line)
+		}
+		attrs[key] = value
+	}
+	return attrs, nil
+}
+
+// Define makes an osimage out of another one, with a folder of its own. Both in one
+// command: a definition that still had the folder of the other one would have genimage
+// overwrite that image.
+func (x *XCAT) Define(ctx context.Context, name, from, folder string) error {
+	if _, err := x.call(ctx, answer, "mkdef", DefineArgs(name, from, folder)...); err != nil {
+		return err
+	}
+	// mkdef can end with 0 and complain.
+	attrs, err := x.Definition(ctx, name)
+	if err != nil {
+		return err
+	}
+	if attrs["rootimgdir"] != folder {
+		return fmt.Errorf("mkdef gave %s the rootimgdir %q, not %s", name, attrs["rootimgdir"], folder)
+	}
+	return nil
+}
+
+// DefineArgs are the arguments of mkdef for that.
+func DefineArgs(name, from, folder string) []string {
+	return []string{"-t", "osimage", "-o", name, "--template", from, "rootimgdir=" + folder}
+}
+
+// Generate installs an image into its folder. env is added to the environment of the
+// programs that do it.
+//
+// The genimage command has xCAT's daemon do the work. The variables would not get there,
+// an installation would go on when somebody stops the command, and what it mounts would
+// stay behind. So the command is only asked for the line that the daemon would run, which
+// its --dryrun is for, and that runs below this program.
+//
+// folder is where the image has to go. A line for another one is not run: somebody has
+// changed the definition, and there may be an image that nodes use.
+func (x *XCAT) Generate(ctx context.Context, name, folder string, env map[string]string, out io.Writer) error {
+	said, err := x.call(ctx, answer, "genimage", "--dryrun", name)
+	if err != nil {
+		return err
+	}
+	line := ""
+	for l := range strings.Lines(said) {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, "cd ") && strings.Contains(l, "; ./genimage ") {
+			if line != "" {
+				return reason.New(reason.Unreadable, "genimage --dryrun")
+			}
+			line = l
+		}
+	}
+	if line == "" {
+		if last := strings.TrimSpace(said); last != "" { // It says what is missing, and ends with 0.
+			return errors.New(last[strings.LastIndexByte(last, '\n')+1:])
+		}
+		return reason.New(reason.Unreadable, "genimage --dryrun")
+	}
+	if _, after, ok := strings.Cut(line, " --rootimgdir "); !ok || !strings.HasPrefix(after+" ", folder+" ") {
+		return reason.New(reason.Replaced, name)
+	}
+	all := slices.Clone(x.Env)
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		all = append(all, k+"="+env[k])
+	}
+	_, err = x.Run.Run(ctx, run.Cmd{Args: []string{"/bin/sh", "-c", line}, Env: all, Timeout: making, Also: out, Mounts: true, Alone: true})
+	return named(err, "genimage")
+}
+
+// Pack makes the file that nodes load out of the folder of an image.
+func (x *XCAT) Pack(ctx context.Context, name string, out io.Writer) error {
+	_, err := x.Run.Run(ctx, run.Cmd{Args: []string{x.path("packimage"), name}, Env: x.Env, Timeout: making, Also: out})
+	return err
+}
+
+// named has a failure tell the program that people know, in place of the shell.
+func named(err error, name string) error {
+	var f *run.Failed
+	if errors.As(err, &f) {
+		f.Name = name
+	}
+	return err
+}

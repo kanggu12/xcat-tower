@@ -1,0 +1,2 @@
+Generating image: 
+cd /opt/xcat/share/xcat/netboot/rocky; ./genimage -a x86_64 -o rocky9.9 -p compute --permission 755 --srcdir "/install/rocky9.9/x86_64" --pkglist /opt/xcat/share/xcat/netboot/rocky/compute.rocky9.x86_64.pkglist --otherpkgdir "/install/post/otherpkgs/rocky9.9/x86_64" --postinstall "/opt/xcat/share/xcat/netboot/rocky/compute.rocky9.x86_64.postinstall" --rootimgdir /install/netboot/rocky9.9/x86_64/compute rocky9.9-x86_64-netboot-compute

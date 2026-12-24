@@ -54,7 +54,7 @@ func Environ(root string, own []string) []string {
 }
 
 // inSbin are the commands used here that xCAT keeps in sbin. The others are in bin.
-var inSbin = map[string]bool{"tabdump": true}
+var inSbin = map[string]bool{"packimage": true, "tabdump": true}
 
 // path is where a command is.
 func (x *XCAT) path(name string) string {

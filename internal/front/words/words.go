@@ -5,6 +5,7 @@ package words
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
@@ -42,6 +43,22 @@ func Count(n int) string {
 	return s
 }
 
+// Size writes a number of bytes as ls -h does.
+func Size(n int64) string {
+	value, unit := float64(n), 0
+	for value >= 1024 && unit < 4 {
+		value, unit = value/1024, unit+1
+	}
+	if unit == 0 {
+		return strconv.FormatInt(n, 10) + "B"
+	}
+	digits := 0
+	if value < 10 {
+		digits = 1
+	}
+	return strconv.FormatFloat(value, 'f', digits, 64) + string("BKMGT"[unit])
+}
+
 // State is the word for a state.
 func State(s state.State) string { return T("state." + s.String()) }
 
@@ -63,6 +80,12 @@ func Why(err error) string {
 			key += ".none"
 		}
 		return T(key)
+	}
+	if r.Code == reason.NoRoom { // Two numbers of bytes.
+		var need, free int64
+		if _, err := fmt.Sscanf(r.About, "%d/%d", &need, &free); err == nil {
+			return T(key, Size(need), Size(free))
+		}
 	}
 	return T(key, r.About)
 }

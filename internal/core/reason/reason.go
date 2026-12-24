@@ -45,6 +45,22 @@ const (
 	PowerWord    = "power-word"      // About: what rpower said instead of on or off.
 	Aborted      = "aborted"         // Somebody asked the task to stop. About: who.
 	NotStarted   = "not-started"     // The process of a task ended before it began. About: what it said last.
+	IsBuild      = "is-build"        // About: the recipe of an image that is a build itself.
+	NotDiskless  = "not-diskless"    // About: the provmethod of an osimage that is not netboot.
+	OtherArch    = "other-arch"      // About: the osarch of an image that this machine cannot make.
+	NotPlain     = "not-plain"       // About: a name or a folder that xCAT's shell commands would break.
+	NoRoom       = "no-room"         // About: how much is needed and how much there is.
+	NotRoot      = "not-root"        // It takes root.
+	Incomplete   = "incomplete"      // About: the file that an image lacks.
+	OtherImage   = "other-image"     // About: the name that the packed files have instead.
+	StillUsed    = "still-used"      // About: the processes that still work in the folder of an image.
+	NotOurs      = "not-ours"        // About: an osimage that this program did not make.
+	Replaced     = "replaced"        // About: an osimage whose definition or folder is not the one that was made.
+	Refusal      = "refused-by-hook" // About: the command of a hook, and what it said.
+	Demo         = "demo"            // The cluster is made up, and nothing can be changed.
+	NoTask       = "no-task"         // About: the task that there is no record of.
+	NotAtWork    = "not-at-work"     // About: a task that no process works at.
+	NewerRecords = "newer-records"   // The records are of a later version.
 	Other        = "error"           // About: the words of whatever failed.
 )
 

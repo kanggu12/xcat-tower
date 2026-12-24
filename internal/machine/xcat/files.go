@@ -189,6 +189,8 @@ type Packed struct {
 	ID   fact.Of[string] // IMAGEUUID. None: nothing is packed.
 	At   time.Time       // When it was packed.
 	Size int64           // Of the packed file, which every node loads.
+	File string          // Its path, or "".
+	Name string          // The osimage that it was packed for, as its own files have it, or "".
 }
 
 // packedNames are the files packimage makes, in the order that xCAT looks for them.
@@ -241,6 +243,7 @@ func (x *XCAT) Packed(i cluster.Image) Packed {
 			return Packed{ID: fact.Unknown[string](reason.New(reason.ImageUnread, err.Error()))}
 		}
 		p.At, p.Size, open = st.ModTime(), st.Size(), st.Mode()&0o004 != 0
+		p.File = filepath.Join(i.RootImgDir, name)
 		break
 	}
 	switch {
@@ -283,7 +286,9 @@ func (x *XCAT) Packed(i cluster.Image) Packed {
 		p.ID = fact.Unknown[string](reason.New(reason.Packing, ""))
 		return p
 	}
-	id := variables(strings.Split(string(text), "\n"))["IMAGEUUID"]
+	vars := variables(strings.Split(string(text), "\n"))
+	id := vars["IMAGEUUID"]
+	p.Name = vars["IMAGENAME"]
 	if id == "" {
 		p.ID = fact.Unknown[string](reason.New(reason.ImageNoID, ""))
 		return p

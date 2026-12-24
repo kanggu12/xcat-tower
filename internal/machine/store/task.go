@@ -142,6 +142,36 @@ func (s *Store) Tasks() ([]*Task, error) {
 	return all, nil
 }
 
+// Unended returns the tasks that have not ended, the first one first. It does not read
+// those that have, of which there are many more.
+func (s *Store) Unended() ([]*Task, error) {
+	ids, err := s.ids()
+	if err != nil {
+		return nil, err
+	}
+	var all []*Task
+	for _, id := range ids {
+		over, err := s.ended(id)
+		if err != nil {
+			return nil, err
+		}
+		if over {
+			continue
+		}
+		t, err := s.Task(id)
+		if errors.Is(err, fs.ErrNotExist) { // It never got its plan.
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if t.Alive() { // It can have ended just now.
+			all = append(all, t)
+		}
+	}
+	return all, nil
+}
+
 // Task reads one task.
 func (s *Store) Task(id string) (*Task, error) {
 	if task.Number(id) == 0 {

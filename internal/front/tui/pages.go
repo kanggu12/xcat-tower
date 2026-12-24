@@ -13,7 +13,7 @@ import (
 func (m model) failed() []string {
 	rows := []report.Row{{Name: i18n.T("failed.why"), Value: i18n.Why(m.err)}}
 	if m.view != nil {
-		rows = append(rows, report.Row{Name: i18n.T("failed.now"), Value: i18n.T("failed.old", ago(m.now().Sub(m.view.At)))})
+		rows = append(rows, report.Row{Name: i18n.T("failed.now"), Value: i18n.T("failed.old", report.Ago(m.now().Sub(m.view.At)))})
 	}
 	// A daemon that is gone is what is behind it as a rule, and only then is this of
 	// any use.
@@ -66,7 +66,6 @@ func (m model) helpLines() []string {
 	title("help.keys")
 	for _, k := range [][3]string{
 		{"enter", "help.open", "xcat-tower node NODE"},
-		{"esc", "help.back", ""},
 		{"n", "help.nodes", "xcat-tower nodes"},
 		{"g", "help.groups", ""},
 		{"c", "help.checks", "xcat-tower doctor"},

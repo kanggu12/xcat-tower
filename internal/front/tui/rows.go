@@ -47,8 +47,14 @@ func (p pick) has(n look.Node) bool {
 	return true
 }
 
-// body is how many lines there are between the header and the totals.
-func (m model) body() int { return m.h - 6 }
+// body is how many lines there are between the header and what is at the bottom: the
+// totals on most pages, and only the keys on those that are not about the nodes.
+func (m model) body() int {
+	if m.page == help || m.page == checks {
+		return m.h - 4
+	}
+	return m.h - 6
+}
 
 // wide is the least width with room for a second pane.
 const wide = 110

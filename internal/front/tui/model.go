@@ -93,6 +93,7 @@ type model struct {
 	kept    *picks
 
 	all      []doctor.Check
+	checked  time.Time // When they were made.
 	checking bool
 	scroll   int // Of the help.
 }
@@ -180,7 +181,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		return m, tick()
 	case checksMsg:
-		m.all, m.checking = msg.all, false
+		m.all, m.checked, m.checking = msg.all, m.now(), false
 	case viewMsg:
 		return m.heard(msg)
 	case tea.KeyPressMsg:

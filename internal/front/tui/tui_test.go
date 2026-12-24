@@ -330,3 +330,47 @@ func TestShortNames(t *testing.T) {
 		}
 	}
 }
+
+func TestFolded(t *testing.T) {
+	for _, c := range []struct {
+		text string
+		w    int
+		want string
+	}{
+		{"short", 20, "short"},
+		{"0 jobs  Not responding [slurm@2026-12-24T20:39:15]", 30, "0 jobs  Not responding|[slurm@2026-12-24T20:39:15]"},
+		{"rocky9.6-x86_64-netboot-compute.20261218-1", 41, "rocky9.6-x86_64-netboot-compute.|20261218-1"},
+		{"/install/netboot/rocky9.9/x86_64/compute", 30, "/install/netboot/rocky9.9/|x86_64/compute"},
+		{"one-very-long-word", 10, "one-very-|long-word"},
+		{"abcdefghijkl", 5, "abcde|fghij|kl"},
+		{"배정된 이미지로 떠 있음", 14, "배정된|이미지로 떠|있음"},
+		{"가나다라마", 5, "가나|다라|마"},
+		{"", 5, ""},
+	} {
+		if got := strings.Join(folded(c.text, c.w), "|"); got != c.want {
+			t.Errorf("%q in %d: got %q", c.text, c.w, got)
+		}
+	}
+}
+
+// All of the help is on a screen of the usual size. A smaller one says that there is
+// more.
+func TestTheHelpFits(t *testing.T) {
+	defer i18n.Set(i18n.English)
+	for _, lang := range []i18n.Lang{i18n.English, i18n.Korean} {
+		i18n.Set(lang)
+		m := open(t, demo.New(time.Now(), 20), 80, 24, "?")
+		for _, l := range m.helpLines() {
+			if ansi.StringWidth(l) > 79 {
+				t.Errorf("%s: %d wide: %s", lang, ansi.StringWidth(l), ansi.Strip(l))
+			}
+		}
+		if all := len(m.helpLines()); all > m.body() || strings.Contains(m.keys(), i18n.T("key.more")) {
+			t.Errorf("%s: %d lines in %d", lang, all, m.body())
+		}
+		m = open(t, demo.New(time.Now(), 20), 80, 20, "?")
+		if !strings.Contains(m.keys(), i18n.T("key.more")) {
+			t.Errorf("%s: %q does not say that there is more", lang, ansi.Strip(m.keys()))
+		}
+	}
+}

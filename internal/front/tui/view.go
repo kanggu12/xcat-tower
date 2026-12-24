@@ -3,7 +3,6 @@ package tui
 import (
 	"slices"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -54,8 +53,11 @@ func (m model) draw() string {
 	for len(lines) < m.h {
 		lines = append(lines, "")
 	}
-	lines = lines[:m.h-4]
-	return m.frame(append(lines, "", m.about(), m.totals(), m.keys()))
+	lines = append(lines[:2+m.body()], "")
+	if m.page != help && m.page != checks {
+		lines = append(lines, m.about(), m.totals())
+	}
+	return m.frame(append(lines, m.keys()))
 }
 
 func (m model) frame(lines []string) string {
@@ -105,7 +107,7 @@ func (m model) header() string {
 	}
 	var r []string
 	switch {
-	case m.reading && !m.whole && m.view != nil:
+	case m.reading && !m.whole && m.view != nil && m.page != checks:
 		read := 0
 		for _, n := range m.view.Nodes {
 			if n.State != state.Unread {
@@ -113,12 +115,27 @@ func (m model) header() string {
 			}
 		}
 		r = append(r, fg(m.th.Move, i18n.T("reading.of", i18n.Count(read), i18n.Count(len(m.view.Nodes)))))
-	case m.reading:
-		r = append(r, fg(m.th.Move, i18n.T("reading.again")))
-	case m.err != nil && m.view != nil:
-		r = append(r, fg(m.th.Bad, i18n.T("reading.old", report.Age(m.now().Sub(m.view.At)))))
-	case m.view != nil:
-		r = append(r, fg(m.th.Muted, ago(m.now().Sub(m.view.At))))
+	case m.page == checks: // How old the checks are, which is not the age of the nodes.
+		if m.checking && m.all != nil {
+			r = append(r, fg(m.th.Move, i18n.T("checks.again")))
+		}
+		if m.all != nil {
+			r = append(r, fg(m.th.Muted, report.Ago(m.now().Sub(m.checked))))
+		}
+	case m.view == nil:
+		if m.reading {
+			r = append(r, fg(m.th.Move, i18n.T("reading.again")))
+		}
+	default:
+		if m.reading {
+			r = append(r, fg(m.th.Move, i18n.T("reading.again")))
+		}
+		// While it is read again, what is on the screen is as old as before.
+		if age := report.Ago(m.now().Sub(m.view.At)); m.err != nil {
+			r = append(r, fg(m.th.Bad, i18n.T("reading.old", age)))
+		} else {
+			r = append(r, fg(m.th.Muted, age))
+		}
 	}
 	if m.whole {
 		n := len(m.view.Nodes)
@@ -138,18 +155,6 @@ func (m model) header() string {
 		l += m.dot() + fg(m.th.Ink, ansi.Truncate(where, room, "…"))
 	}
 	return fit(l, m.w-1-ansi.StringWidth(rest)) + rest
-}
-
-// ago is how long ago something was, to the second in the first minute: there it
-// tells that the screen is alive.
-func ago(d time.Duration) string {
-	if d < 2*time.Second {
-		return i18n.T("age.now")
-	}
-	if d < time.Minute {
-		return i18n.T("node.ago", i18n.T("age.seconds", int(d.Seconds())))
-	}
-	return i18n.T("node.ago", report.Age(d))
 }
 
 // between is the line between two panes.
@@ -241,7 +246,7 @@ func (m model) pairs(rows []report.Row, w int) []string {
 			if part.text == "" {
 				continue
 			}
-			for _, l := range strings.Split(ansi.Wrap(part.text, w-name, "-./,"), "\n") {
+			for _, l := range folded(part.text, w-name) {
 				c := m.th.Muted
 				if part.ink {
 					c = m.th.Ink
@@ -252,6 +257,34 @@ func (m model) pairs(rows []report.Row, w int) []string {
 		}
 	}
 	return out
+}
+
+// folded cuts a text into lines. A name that is too long for one is cut where it
+// has its parts, before the version of an image rather than in the middle of it.
+func folded(text string, w int) []string {
+	var out []string
+	line := ""
+	for _, word := range strings.Split(text, " ") {
+		if line != "" && ansi.StringWidth(line)+1+ansi.StringWidth(word) <= w {
+			line += " " + word
+			continue
+		}
+		if line != "" {
+			out = append(out, line)
+		}
+		for ansi.StringWidth(word) > w {
+			head := ansi.Truncate(word, max(w, 2), "")
+			for _, parts := range []string{"./,", "-_:@"} {
+				if at := strings.LastIndexAny(head, parts); at > 0 {
+					head = head[:at+1]
+					break
+				}
+			}
+			out, word = append(out, head), word[len(head):]
+		}
+		line = word
+	}
+	return append(out, line)
 }
 
 // nodeLines is everything about a node.
@@ -431,7 +464,11 @@ func (m model) totals() string {
 		}
 	}
 	line := " " + strings.Join(parts, "   ")
-	if s := report.Scheduler(m.view); s != "" && m.page == home && ansi.StringWidth(line)+ansi.StringWidth(s)+6 <= m.w {
+	s := report.Scheduler(m.view)
+	if files := report.BootFiles(m.view); s == "" || m.view.QueueErr == nil && files != "" {
+		s = files
+	}
+	if s != "" && m.page == home && ansi.StringWidth(line)+ansi.StringWidth(s)+6 <= m.w {
 		c := m.th.Muted
 		if m.view.QueueErr != nil {
 			c = m.th.Wait
@@ -477,6 +514,9 @@ func (m model) keys() string {
 		add("r", "key.again")
 		add("esc", "key.back")
 	case m.page == help:
+		if len(m.helpLines()) > m.body() {
+			add("down", "key.more")
+		}
 		add("esc", "key.back")
 	}
 	if !m.finding && m.page != help {

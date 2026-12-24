@@ -12,15 +12,19 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // a line of a mountinfo file: what of which disk is where.
 func line(id, parent int, disk, root, at string, more ...string) string {
-	kind, options := "ext4", "rw"
+	kind, options, source := "ext4", "rw", "dev"
 	if len(more) > 0 {
 		kind, options = more[0], more[1]
 	}
-	return strconv.Itoa(id) + " " + strconv.Itoa(parent) + " " + disk + " " + root + " " + at + " rw,relatime shared:1 - " + kind + " dev " + options + "\n"
+	if len(more) > 2 {
+		source = more[2]
+	}
+	return strconv.Itoa(id) + " " + strconv.Itoa(parent) + " " + disk + " " + root + " " + at + " rw,relatime shared:1 - " + kind + " " + source + " " + options + "\n"
 }
 
 // fake has a /proc with the processes that a test puts there.
@@ -32,9 +36,9 @@ type fake struct {
 func newFake(t *testing.T, own string) *fake {
 	t.Helper()
 	f := &fake{t, t.TempDir()}
-	before := proc
-	proc = f.dir
-	t.Cleanup(func() { proc = before })
+	before, disks := proc, blocks
+	proc, blocks = f.dir, filepath.Join(f.dir, "block")
+	t.Cleanup(func() { proc, blocks = before, disks })
 	f.put("self", own, "mnt:[1]", nil)
 	return f
 }
@@ -45,6 +49,9 @@ func (f *fake) put(pid, mounts, space string, links map[string]string) {
 	err := errors.Join(os.MkdirAll(filepath.Join(at, "ns"), 0o755), os.MkdirAll(filepath.Join(at, "fd"), 0o755),
 		os.WriteFile(filepath.Join(at, "mountinfo"), []byte(mounts), 0o644), os.Symlink(space, filepath.Join(at, "ns", "mnt")),
 		os.WriteFile(filepath.Join(at, "stat"), []byte(pid+" (vi m) S 1 1"), 0o644))
+	if _, ok := links["root"]; !ok { // Every process has one.
+		err = errors.Join(err, os.Symlink("/", filepath.Join(at, "root")))
+	}
 	for name, to := range links {
 		err = errors.Join(err, os.Symlink(to, filepath.Join(at, name)))
 	}
@@ -108,6 +115,124 @@ func TestBy(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// On an NFS, what is mounted of it always looks like all of it. These lines are as a real
+// system has them.
+func TestAnNFS(t *testing.T) {
+	disk := t.TempDir()
+	image := filepath.Join(disk, "netboot", "compute")
+	if err := os.MkdirAll(filepath.Join(image, "rootimg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ what, in, cwd, want string }{
+		{"the image under another name", line(3, 1, "0:47", "/", "/img", "nfs4", "rw,vers=4.2", "mn1:/install/netboot/compute"), "/", "vi m (7)"},
+		{"a part of it", line(3, 1, "0:47", "/", "/img", "nfs", "rw,vers=3", "mn1:/install/netboot/compute/rootimg"), "/", "vi m (7)"},
+		{"by another mount of the same", line(3, 1, "0:99", "/", "/img", "nfs", "rw,vers=3", "mn1:/install/netboot/compute"), "/", "vi m (7)"},
+		{"all of it", line(3, 1, "0:47", "/", "/all", "nfs4", "rw,vers=4.2", "mn1:/install"), "/", ""},
+		{"all of it, and it works there", line(3, 1, "0:47", "/", "/all", "nfs4", "rw,vers=4.2", "mn1:/install"), "/all/netboot/compute/rootimg", "vi m (7)"},
+		{"another folder", line(3, 1, "0:47", "/", "/img", "nfs4", "rw,vers=4.2", "mn1:/install/netboot/compute2"), "/img", ""},
+		{"that of another server", line(3, 1, "0:48", "/", "/img", "nfs4", "rw,vers=4.2", "mn2:/install/netboot/compute"), "/img", ""},
+	} {
+		f := newFake(t, line(1, 0, "8:1", "/", "/")+line(2, 1, "0:47", "/", disk, "nfs4", "rw,vers=4.2", "mn1:/install"))
+		f.put("7", line(1, 0, "0:9", "/", "/", "overlay", "rw")+c.in, "mnt:[2]", map[string]string{"cwd": c.cwd, "root": "/"})
+		if got, err := By(t.Context(), image); err != nil || strings.Join(got, ", ") != c.want {
+			t.Errorf("%s: got %q, %v", c.what, got, err)
+		}
+	}
+}
+
+// A process whose / is another folder does not see what is mounted around that. The others
+// in its space do.
+func TestAChrootInAnotherSpace(t *testing.T) {
+	disk := t.TempDir()
+	image := filepath.Join(disk, "compute")
+	root := filepath.Join(image, "rootimg")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inside := line(1, 0, "0:9", "/", "/", "overlay", "rw") + line(2, 1, "8:1", image, "/img")
+	for _, c := range []struct {
+		what string
+		put  func(f *fake)
+		want string
+	}{
+		{"alone in a copy of this machine's", func(f *fake) {
+			f.put("7", "", "mnt:[2]", map[string]string{"cwd": root, "root": root})
+		}, "vi m (7)"},
+		{"with something mounted in it", func(f *fake) {
+			f.put("7", line(5, 1, "0:5", "/", "/proc", "proc", "rw"), "mnt:[2]", map[string]string{"cwd": root + "/proc", "root": root})
+		}, "vi m (7)"},
+		{"and in a folder that is mounted there", func(f *fake) { // Its own name is /data, and it is not in the image.
+			f.put("7", line(5, 1, "8:1", image, "/data"), "mnt:[2]", map[string]string{"cwd": "/jail/data/rootimg", "root": "/jail"})
+		}, "vi m (7)"},
+		{"it is read before one that sees all", func(f *fake) {
+			f.put("7", "", "mnt:[2]", map[string]string{"cwd": "/jail", "root": "/jail"})
+			f.put("8", inside, "mnt:[2]", map[string]string{"cwd": "/", "root": "/"})
+		}, "vi m (7)"}, // Whoever is first has the mounts of the space.
+		{"it has something mounted in it, and is read before one that sees all", func(f *fake) {
+			f.put("7", line(5, 1, "0:5", "/", "/proc", "proc", "rw"), "mnt:[2]", map[string]string{"cwd": "/jail", "root": "/jail"})
+			f.put("8", inside, "mnt:[2]", map[string]string{"cwd": "/", "root": "/"})
+		}, "vi m (7)"},
+		{"it works there by the names of its space", func(f *fake) {
+			f.put("7", "", "mnt:[2]", map[string]string{"cwd": "/img/rootimg", "root": "/img/rootimg"})
+			f.put("8", inside, "mnt:[2]", map[string]string{"cwd": "/", "root": "/"})
+		}, "vi m (7)"},
+		{"it has nothing to do with it", func(f *fake) {
+			f.put("7", "", "mnt:[2]", map[string]string{"cwd": "/jail", "root": "/jail"})
+		}, ""},
+	} {
+		f := newFake(t, line(1, 0, "8:1", "/", "/"))
+		c.put(f)
+		if got, err := By(t.Context(), image); err != nil || strings.Join(got, ", ") != c.want {
+			t.Errorf("%s: got %q, %v", c.what, got, err)
+		}
+	}
+}
+
+func TestAThreadAndADisk(t *testing.T) {
+	dir := t.TempDir()
+	image := filepath.Join(dir, "compute")
+	f := newFake(t, line(1, 0, "8:1", "/", "/"))
+	f.put("7", line(1, 0, "8:1", "/", "/"), "mnt:[1]", map[string]string{"cwd": "/", "root": "/"})
+	loop := filepath.Join(f.dir, "block", "loop3", "loop")
+	if err := errors.Join(os.Mkdir(image, 0o755), os.MkdirAll(loop, 0o755), os.MkdirAll(filepath.Join(f.dir, "7/task/7"), 0o755), os.MkdirAll(filepath.Join(f.dir, "7/task/9"), 0o755),
+		os.WriteFile(filepath.Join(loop, "backing_file"), []byte(filepath.Join(dir, "other")+"\n"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := By(t.Context(), image); err != nil || len(got) > 0 {
+		t.Errorf("got %q, %v", got, err)
+	}
+	if err := errors.Join(os.Symlink(image, filepath.Join(f.dir, "7/task/9/cwd")), os.WriteFile(filepath.Join(loop, "backing_file"), []byte(image+"/rootimg.sfs (deleted)\n"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := By(t.Context(), image); err != nil || len(got) != 2 || got[0] != "the disk loop3 made of "+image+"/rootimg.sfs" || got[1] != "vi m (7)" {
+		t.Errorf("got %q, %v", got, err)
+	}
+}
+
+// One that is about to end gives back what it has first.
+func TestAProcessThatIsAboutToEnd(t *testing.T) {
+	dir := t.TempDir()
+	f := newFake(t, line(1, 0, "8:1", "/", "/"))
+	f.put("7", line(1, 0, "8:1", "/", "/"), "mnt:[1]", nil)
+	at := filepath.Join(f.dir, "7")
+	if err := os.Remove(filepath.Join(at, "ns", "mnt")); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		// In one go, as the system does it.
+		tmp := filepath.Join(f.dir, "stat")
+		ended <- errors.Join(os.WriteFile(tmp, []byte("7 (x) Z 1"), 0o644), os.Rename(tmp, filepath.Join(at, "stat")))
+	}()
+	if got, err := By(t.Context(), dir); err != nil || len(got) > 0 {
+		t.Errorf("got %q, %v", got, err)
+	}
+	if err := <-ended; err != nil {
+		t.Fatal(err)
 	}
 }
 

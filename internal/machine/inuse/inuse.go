@@ -14,10 +14,11 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
-// proc is where the system tells about its processes. Tests have another one.
-var proc = "/proc"
+// Where the system tells about its processes and its disks. Tests have others.
+var proc, blocks = "/proc", "/sys/block"
 
 // By returns who uses any of some folders: programs that work in one, have a file of it
 // open or have it for their root, and mounts of one, on one or in one, whoever made
@@ -49,27 +50,32 @@ func By(ctx context.Context, folders ...string) ([]string, error) {
 		}
 		tops, names = append(tops, at), append(names, real)
 	}
-	l := &looker{tops: tops, names: names, own: own, spaces: map[string]space{}, asked: map[string]bool{}}
+	l := &looker{tops: tops, names: names, own: own, spaces: map[string]space{}, told: map[string]bool{}}
 	if l.space, err = os.Readlink(filepath.Join(proc, "self", "ns", "mnt")); err != nil {
 		return nil, err
 	}
-	l.spaces[l.space] = own
+	l.spaces[l.space], l.told[l.space] = own, true
 	if err := l.mounts(own, ""); err != nil {
+		return nil, err
+	}
+	if err := l.loops(); err != nil {
 		return nil, err
 	}
 	found, err := os.ReadDir(proc)
 	if err != nil {
 		return nil, err
 	}
+	var all []string
 	for _, d := range found {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if pid, err := strconv.Atoi(d.Name()); err == nil && pid != os.Getpid() {
+			all = append(all, filepath.Join(proc, d.Name()))
 		}
-		pid, err := strconv.Atoi(d.Name())
-		if err != nil || pid == os.Getpid() {
-			continue
-		}
-		if err := l.process(pid); err != nil {
+	}
+	for _, dir := range all {
+		l.whole(dir)
+	}
+	for _, dir := range all {
+		if err := l.process(ctx, dir); err != nil {
 			return nil, err
 		}
 	}
@@ -82,9 +88,10 @@ type looker struct {
 	names []string
 	own   space
 	space string // The name of the own one.
-	// What was read of others, by the names that the system has for them.
+	// What was read of others, by the names that the system has for them, and whether it
+	// was looked at.
 	spaces map[string]space
-	asked  map[string]bool
+	told   map[string]bool
 	users  []string
 }
 
@@ -138,18 +145,67 @@ func (l *looker) mounts(s space, by string) error {
 	return nil
 }
 
+// loops looks at the files that are used as disks. The system itself holds those.
+func (l *looker) loops() error {
+	all, err := filepath.Glob(filepath.Join(blocks, "loop*", "loop", "backing_file"))
+	if err != nil {
+		return err
+	}
+	for _, f := range all {
+		text, err := os.ReadFile(f)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENXIO) { // Let go since.
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		name := strings.TrimSuffix(strings.TrimSuffix(string(text), "\n"), " (deleted)")
+		if at, ok := l.own.find(name); ok && l.uses(at) {
+			l.add("the disk " + filepath.Base(filepath.Dir(filepath.Dir(f))) + " made of " + name)
+		}
+	}
+	return nil
+}
+
+// whole reads what is mounted in the space of a process, if that sees all of it. One that
+// has another folder for its / only sees what is below that. What cannot be read shows when
+// it is the turn of the process.
+func (l *looker) whole(dir string) {
+	id, err := os.Readlink(filepath.Join(dir, "ns", "mnt"))
+	root, err2 := os.Readlink(filepath.Join(dir, "root"))
+	if err != nil || err2 != nil || root != "/" || l.spaces[id] != nil {
+		return
+	}
+	text, err := os.ReadFile(filepath.Join(dir, "mountinfo"))
+	if err != nil {
+		return
+	}
+	if s, err := parse(string(text)); err == nil && len(s) > 0 {
+		l.spaces[id] = s
+	}
+}
+
 // process looks at what one process uses.
-func (l *looker) process(pid int) error {
-	dir := filepath.Join(proc, strconv.Itoa(pid))
-	err := l.look(dir)
-	if err == nil {
-		return nil
+func (l *looker) process(ctx context.Context, dir string) error {
+	for try := 0; ; try++ {
+		err := l.look(dir)
+		if err == nil {
+			return nil
+		}
+		// One that has ended holds nothing any more, also when nobody has waited for it yet.
+		if _, alive, bad := status(dir); bad == nil && !alive {
+			return nil
+		}
+		if try == 50 {
+			return err
+		}
+		// It gives back what it has before it has ended, and there is a moment between.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
-	// One that has ended holds nothing any more, also when nobody has waited for it yet.
-	if _, alive, bad := status(dir); bad == nil && !alive {
-		return nil
-	}
-	return err
 }
 
 // look returns an error for whatever it cannot read. process knows which of them count.
@@ -163,18 +219,31 @@ func (l *looker) look(dir string) error {
 		return err
 	}
 	s, ok := l.spaces[id]
-	if !ok {
-		text, err := os.ReadFile(filepath.Join(dir, "mountinfo"))
+	if !ok { // Nobody sees all of it, so there is a part for each folder that somebody has for a /.
+		root, err := os.Readlink(filepath.Join(dir, "root"))
 		if err != nil {
 			return err
 		}
-		if s, err = parse(string(text)); err != nil {
-			return err
+		id += " " + root
+		if s, ok = l.spaces[id]; !ok {
+			text, err := os.ReadFile(filepath.Join(dir, "mountinfo"))
+			if err != nil {
+				return err
+			}
+			if s, err = parse(string(text)); err != nil {
+				return err
+			}
+			for i := range s { // The other names of a process are from the top, too.
+				s[i].at = filepath.Join(root, s[i].at)
+			}
+			l.spaces[id] = s
 		}
+	}
+	if !l.told[id] {
 		if err := l.mounts(s, name); err != nil {
 			return err
 		}
-		l.spaces[id] = s
+		l.told[id] = true
 	}
 	if strings.HasPrefix(name, "xcatd") {
 		// It is the one that deletes, and what it finds by these names has to be the same.
@@ -192,6 +261,12 @@ func (l *looker) look(dir string) error {
 	for _, f := range open {
 		links = append(links, filepath.Join(dir, "fd", f.Name()))
 	}
+	// A file server can have each of its threads in another folder.
+	if threads, err := os.ReadDir(filepath.Join(dir, "task")); err == nil && len(threads) > 1 {
+		for _, t := range threads {
+			links = append(links, filepath.Join(dir, "task", t.Name(), "cwd"), filepath.Join(dir, "task", t.Name(), "root"))
+		}
+	}
 	for _, link := range links {
 		to, err := os.Readlink(link)
 		if errors.Is(err, fs.ErrNotExist) { // Closed since. And the kernel's own have no program.
@@ -204,7 +279,11 @@ func (l *looker) look(dir string) error {
 		if !filepath.IsAbs(to) { // "socket:[4711]".
 			continue
 		}
-		if at, ok := s.find(to); ok && l.uses(at) {
+		at, ok := s.find(to)
+		if !ok { // It is on what its / hides from it. Such a space begins as a copy of this machine's.
+			at, ok = l.own.find(to)
+		}
+		if ok && l.uses(at) {
 			l.add(name)
 			return nil
 		}

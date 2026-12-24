@@ -16,7 +16,7 @@ import (
 
 // place is where a file is, whatever its name.
 type place struct {
-	disk string // The number of the file system, "253:4".
+	disk string // The number of the file system, "253:4", or the server of one that is on another machine.
 	path string // From the top of that.
 }
 
@@ -34,7 +34,7 @@ func below(p, top string) bool {
 type mount struct {
 	id, parent int
 	place             // What is mounted.
-	at         string // Where.
+	at         string // Where, by the name that it has from the top of its space.
 	kind       string
 	options    string // Those of the file system itself.
 }
@@ -57,7 +57,15 @@ func parse(text string) (space, error) {
 		if err != nil || err2 != nil {
 			return nil, fmt.Errorf("cannot read the mount %q", line)
 		}
-		all = append(all, mount{id: id, parent: parent, place: place{f[2], plain(f[3])}, at: plain(f[4]), kind: g[0], options: plain(g[len(g)-1])})
+		m := mount{id: id, parent: parent, place: place{f[2], plain(f[3])}, at: plain(f[4]), kind: g[0], options: plain(g[len(g)-1])}
+		if m.kind == "nfs" || m.kind == "nfs4" {
+			// What is mounted of an NFS always looks like all of it, but in the name of its
+			// source: "mn1:/install/netboot".
+			if server, dir, ok := strings.Cut(plain(g[1]), ":/"); ok {
+				m.place = place{server, path.Clean("/" + dir)}
+			}
+		}
+		all = append(all, m)
 	}
 	return all, nil
 }

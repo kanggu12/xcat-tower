@@ -62,9 +62,10 @@ type Seen struct {
 
 // Server is what was read about a service node.
 type Server struct {
-	At  time.Time
-	Why error     // Why it does not answer, or nil,
-	Off time.Time // and since when, or zero.
+	At   time.Time
+	Why  error     // Why it does not answer, or nil,
+	Off  time.Time // and since when, or zero.
+	Back time.Time // When it last answered again after that.
 	// Has tells by osimage why nodes cannot load it from there, or nil.
 	Has map[string]error
 }
@@ -867,6 +868,8 @@ func (j *judge) booting(n *Node, at *At) {
 	since := latest(at.Since, did.At)
 	live, up, read := j.live(n, latest(j.began(at), did.At), often)
 	late := j.now.Sub(since) > j.p.BootTimeout
+	back := j.back(n)
+	astray := did.Times > 0 && !up && back.After(since) // Nobody gave it anything while it started.
 	switch {
 	case !read:
 	case up && at.new(live):
@@ -877,6 +880,18 @@ func (j *judge) booting(n *Node, at *At) {
 			return
 		}
 		if j.clear(n, at, j.r.OwnerAt) {
+			j.do(n, together{verb: Restart})
+		}
+	case astray && did.Times < tries && j.now.Sub(back) <= j.p.BootTimeout/2:
+		// It may still come: whoever got no answer goes on asking.
+	case astray && did.Times < tries && j.now.Sub(back) <= j.p.BootTimeout:
+		// It hangs, or runs without the keys that its service node gives it. Then it needs
+		// another start, if nobody has given it to somebody else since.
+		placed, whole := j.placed(n, back)
+		q, ok := j.queue(n, back)
+		jobs, counted := q.Jobs.Get()
+		free := !j.p.scheduled(n) || ok && counted && q.Drain() && (jobs == 0 || j.cut(n))
+		if free && (!j.p.Assign || whole && placed.gives(n.To)) {
 			j.do(n, together{verb: Restart})
 		}
 	case !late:
@@ -1216,6 +1231,14 @@ func (j *judge) silent(n *Node, long time.Duration) *task.Why {
 		return nil
 	}
 	return &task.Why{Code: reason.ServerSilent, About: strings.Join(all, ", ")}
+}
+
+// back is when one of the service nodes of a node last came back.
+func (j *judge) back(n *Node) (at time.Time) {
+	for _, name := range j.behind(n) {
+		at = latest(at, j.w.Servers[name].Back)
+	}
+	return at
 }
 
 // unserved returns why a node gets nothing from its service nodes: they have been silent for

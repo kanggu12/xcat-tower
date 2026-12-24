@@ -244,6 +244,22 @@ func TestCarryFails(t *testing.T) {
 	}
 }
 
+// This machine has none of its nodes load it, and nodeset looks for it all the same.
+func TestPlace(t *testing.T) {
+	x, f, c, _ := carrier(t)
+	for range 2 {
+		if err := x.Place(t.Context(), c.Image, c.TFTP[0], c.Packed.At); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := x.Loads(c.TFTP[0], c.Image, c.Packed.At); err != nil || len(f.lines) != 1 {
+		t.Errorf("%v, ran\n%s", err, strings.Join(f.lines, "\n"))
+	}
+	if st, err := os.Stat(filepath.Join(c.TFTP[0], "xcat/osimage/r9 one/initrd-stateless.gz")); err != nil || st.Mode().Perm() != 0o644 {
+		t.Errorf("%v, %v", st, err)
+	}
+}
+
 // Only the boot files are its own.
 func TestCarryOnlyKernels(t *testing.T) {
 	x, f, c, on := carrier(t, "sn1")

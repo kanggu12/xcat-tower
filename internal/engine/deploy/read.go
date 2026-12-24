@@ -165,11 +165,15 @@ func (e *Engine) serving(ctx context.Context, servers []string, at time.Time) fu
 			return
 		}
 		for _, s := range servers {
-			is := rollout.Server{At: at, Why: got[s].Why, Has: got[s].Has}
-			if is.Why != nil {
-				if is.Off = e.world.Servers[s].Off; is.Off.IsZero() {
-					is.Off = at
-				}
+			was := e.world.Servers[s]
+			is := rollout.Server{At: at, Why: got[s].Why, Has: got[s].Has, Back: was.Back}
+			switch {
+			case is.Why == nil && !was.Off.IsZero():
+				is.Back = at
+			case is.Why != nil && was.Off.IsZero():
+				is.Off = at
+			case is.Why != nil:
+				is.Off = was.Off
 			}
 			e.world.Servers[s] = is
 		}

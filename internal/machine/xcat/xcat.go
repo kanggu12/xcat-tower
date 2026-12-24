@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
@@ -41,7 +42,8 @@ type XCAT struct {
 	// work at every node, and what one that has nothing to do with it says is left out.
 	Of func(node string) []string
 
-	sums sums
+	sums    sums
+	placing sync.Mutex
 }
 
 // Environ is the environment xCAT's commands are given, made from this

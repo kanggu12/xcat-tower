@@ -86,7 +86,8 @@ type world struct {
 
 	servers map[string]*server
 	known   map[string]Server
-	copies  int // How many run.
+	copies  int  // How many run.
+	strands bool // A node that nobody has answered hangs until it is restarted.
 
 	seen    map[string]Seen
 	kernel  map[string]bool // The images whose kernel is where nodes load it.
@@ -329,7 +330,9 @@ func (w *world) after(e task.Event) {
 			in++
 		}
 	}
-	if w.plan.ServerFanout > 0 && (w.plan.Boot || w.plan.Off) {
+	// The first ones may have been more, and are still there when somebody does not wait for them.
+	enters := e.What == task.Goes && (State(e.To) == Draining || State(e.To) == Assigning)
+	if w.plan.ServerFanout > 0 && (w.plan.Boot || w.plan.Off) && enters {
 		at := map[string]int{}
 		for i := range w.plan.Nodes {
 			if n := &w.plan.Nodes[i]; w.run.Nodes[n.Name].In && !w.plan.works(n) {
@@ -439,6 +442,10 @@ func (w *world) happen() {
 				from := w.starts(w.run.plan[name])
 				if len(from) == 0 { // Nobody answers it, and it tries again.
 					m.up, m.boot, m.comes = false, m.boot-1, w.now.Add(time.Minute)
+					if w.strands || w.chaos["server"] > 0 && w.rng.IntN(4) == 0 {
+						w.logf("%s hangs", name)
+						m.comes = time.Time{}
+					}
 					continue
 				}
 				m.runs = from[w.rng.IntN(len(from))]
@@ -836,10 +843,14 @@ func (w *world) serving(r Read) {
 	}
 	w.pending = append(w.pending, &event{at: w.now.Add(takes), owner: w.owner, read: &r, do: func() *task.Event {
 		for name, is := range got {
-			if is.Why != nil {
-				if is.Off = w.known[name].Off; is.Off.IsZero() {
-					is.Off = began
-				}
+			was := w.known[name]
+			switch is.Back = was.Back; {
+			case is.Why == nil && !was.Off.IsZero():
+				is.Back = began
+			case is.Why != nil && was.Off.IsZero():
+				is.Off = began
+			case is.Why != nil:
+				is.Off = was.Off
 			}
 			w.known[name] = is
 		}

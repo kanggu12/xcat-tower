@@ -356,12 +356,10 @@ func (s *Site) far(ctx context.Context, nodes []*rollout.Node, heard map[string]
 				errands[server], with[server] = e, map[xcat.LoadedBy]bool{}
 			}
 			e.TFTP[n.TFTP] = append(e.TFTP[n.TFTP], cluster.Node{Name: n.Name, Netboot: h.Netboot})
-			for _, name := range []string{n.To, h.Assigned} {
-				by := xcat.LoadedBy{TFTP: n.TFTP, Image: name}
-				if i, ok := images[name]; ok && !with[server][by] && (i.Diskless() || i.Statelite()) {
-					with[server][by] = true
-					e.Images = append(e.Images, xcat.Load{Image: i, Packed: s.On.Packed(i), TFTP: n.TFTP})
-				}
+			by := xcat.LoadedBy{TFTP: n.TFTP, Image: h.Assigned}
+			if i, ok := images[h.Assigned]; ok && !with[server][by] && (i.Diskless() || i.Statelite()) {
+				with[server][by] = true
+				e.Images = append(e.Images, xcat.Load{Image: i, Packed: s.On.Packed(i), TFTP: n.TFTP})
 			}
 		}
 	}
@@ -383,17 +381,14 @@ func (s *Site) far(ctx context.Context, nodes []*rollout.Node, heard map[string]
 	return all, nil
 }
 
-// placedFar is what a node gets from its service nodes.
+// placedFar is what a node gets from its service nodes. Has is true whatever they have:
+// their kernels are not for nodeset to copy, which would write over one that a node loads.
 func placedFar(n *rollout.Node, h xcat.Heard, far map[string]xcat.Served) rollout.Placed {
 	all := make([]xcat.Served, len(n.Servers))
-	has := fact.Some(true)
 	for i, server := range n.Servers {
 		all[i] = far[server]
-		if err, asked := all[i].Loads[xcat.LoadedBy{TFTP: n.TFTP, Image: n.To}]; all[i].Why == nil && (err != nil || !asked) {
-			has = fact.Some(false)
-		}
 	}
-	at := rollout.Placed{Assigned: fact.Some(h.Assigned), Has: has}
+	at := rollout.Placed{Assigned: fact.Some(h.Assigned), Has: fact.Some(true)}
 	by := xcat.LoadedBy{TFTP: n.TFTP, Image: h.Assigned}
 	boot, loads, why := xcat.Best(n.Name, h.Assigned, by, all, n.Servers)
 	switch at.Boots = boot.Image; {
@@ -451,6 +446,21 @@ func (s *Site) Assign(ctx context.Context, nodes []*rollout.Node, image string, 
 	}
 	if err != nil {
 		return each(nodes, err)
+	}
+	table, err := s.site(ctx)
+	if err != nil {
+		return each(nodes, err)
+	}
+	if i := images[image]; !fresh && !xcat.SharedTFTP(table) && (i.Diskless() || i.Statelite()) {
+		packed := s.On.Packed(i).At
+		for _, n := range nodes {
+			if len(n.Servers) == 0 {
+				continue
+			}
+			if err := s.On.Place(ctx, i, n.TFTP, packed); err != nil {
+				return each(nodes, err)
+			}
+		}
 	}
 	return s.On.Assign(ctx, names(nodes), image, fresh)
 }

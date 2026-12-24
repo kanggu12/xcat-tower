@@ -562,6 +562,36 @@ func TestAServiceNodeThatComesBack(t *testing.T) {
 	w.want(task.OK, Window, map[State]int{Ready: 20})
 }
 
+// Nodes that were started while nobody was there for them hang, or cannot be reached. They
+// are started once more.
+func TestNodesThatNobodyAnswered(t *testing.T) {
+	w := newWorld(t, 47, behind(plan(6), 1))
+	w.strands = true
+	w.start("")
+	for w.run.Phase != Window || w.count()[Booting] < 5 || w.run.Nodes["n006"].Did[Restart].Times == 0 {
+		w.step(time.Second)
+	}
+	w.servers["sn1"].up = false
+	for end := w.now.Add(20 * time.Minute); w.now.Before(end); {
+		w.step(2 * time.Second)
+	}
+	w.servers["sn1"].up = true
+	back := w.now
+	for w.count()[Ready] < 6 && w.alive {
+		w.step(time.Second)
+	}
+	if took := w.now.Sub(back); took < 15*time.Minute || took > 30*time.Minute {
+		t.Errorf("it took %s", took)
+	}
+	w.till(time.Hour)
+	w.want(task.OK, Window, map[State]int{Ready: 6})
+	for name, n := range w.restarts {
+		if n > 2 {
+			t.Errorf("%s was restarted %d times", name, n)
+		}
+	}
+}
+
 // Nothing can be copied to one of them.
 func TestAServiceNodeThatIsFull(t *testing.T) {
 	p := behind(plan(20), 2)

@@ -145,16 +145,42 @@ func (x *XCAT) copyTo(ctx context.Context, server string, c Cargo, files []strin
 	}
 	for _, tftp := range c.TFTP {
 		dir := copies(tftp, c.Name)
-		args := append(slices.Clone(how), "-rLp", "--chmod=D755,F644", "--rsync-path=mkdir -p "+Quote(dir)+" && rsync")
-		for _, name := range loaded(c.Image) {
-			from := filepath.Join(c.RootImgDir, name)
-			args, made = append(args, from), append(made, pair{from, filepath.Join(dir, name)})
-		}
-		if err := x.sync(ctx, "", append(args, server+":"+dir+"/")...); err != nil {
+		more := append(slices.Clone(how), "--rsync-path=mkdir -p "+Quote(dir)+" && rsync")
+		if err := x.kernels(ctx, c.Image, server+":"+dir+"/", more...); err != nil {
 			return nil, err
+		}
+		for _, name := range loaded(c.Image) {
+			made = append(made, pair{filepath.Join(c.RootImgDir, name), filepath.Join(dir, name)})
 		}
 	}
 	return made, nil
+}
+
+// kernels copies the kernel and the initrd of an osimage to where nodes load them, which a
+// web server has to be able to read.
+func (x *XCAT) kernels(ctx context.Context, i cluster.Image, to string, how ...string) error {
+	args := append(slices.Clone(how), "-rLp", "--chmod=D755,F644")
+	for _, name := range loaded(i) {
+		args = append(args, filepath.Join(i.RootImgDir, name))
+	}
+	return x.sync(ctx, "", append(args, to)...)
+}
+
+// Place makes sure that this machine has the kernel of an osimage where nodes load it, also
+// when only service nodes have nodes load it: nodeset looks for it on every machine, and says
+// that it has failed where there is none. It is not nodeset that copies it, since that would
+// write over the kernel on all of them while nodes load it.
+func (x *XCAT) Place(ctx context.Context, i cluster.Image, tftp string, packed time.Time) error {
+	x.placing.Lock() // Two of them would be in the way of each other.
+	defer x.placing.Unlock()
+	if x.Loads(tftp, i, packed) == nil {
+		return nil
+	}
+	dir := copies(tftp, i.Name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return x.kernels(ctx, i, dir+"/")
 }
 
 // differs returns the first copy on a service node that has not what the file here has.

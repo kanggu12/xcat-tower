@@ -9,6 +9,7 @@ import (
 type Root struct {
 	Folder    string // The osimage's folder on the server, or "" when the line does not say.
 	Statelite bool   // Some of its files are kept elsewhere.
+	Server    string // Where that folder is, when the node has it mounted over NFS.
 }
 
 // RootOf reads it from a kernel command line, or from the same line in a boot file,
@@ -27,23 +28,24 @@ func RootOf(cmdline string) Root {
 				}
 			}
 		case "NFSROOT": // 10.0.0.1:/install/netboot/x
-			r.Folder = exported(value)
+			r.Server, r.Folder = exported(value)
 		case "root": // nfs:10.0.0.1:/install/netboot/x/rootimg:ro
 			if value, ok := strings.CutPrefix(value, "nfs:"); ok {
-				r.Folder = strings.TrimSuffix(exported(value), "/rootimg")
+				r.Server, r.Folder = exported(value)
+				r.Folder = strings.TrimSuffix(r.Folder, "/rootimg")
 			}
 		}
 	}
 	return r
 }
 
-// exported is the folder in "server:/folder:options". An address of IPv6 has colons
-// of its own, and stands in brackets.
-func exported(value string) string {
+// exported reads "server:/folder:options". An address of IPv6 has colons of its own, and
+// stands in brackets.
+func exported(value string) (server, folder string) {
 	at := strings.Index(value, ":/")
 	if at < 0 {
-		return ""
+		return "", ""
 	}
 	dir, _, _ := strings.Cut(value[at+1:], ":")
-	return path.Clean(dir)
+	return strings.Trim(value[:at], "[]"), path.Clean(dir)
 }

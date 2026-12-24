@@ -235,12 +235,12 @@ func TestExtraArgs(t *testing.T) {
 
 func TestRootOf(t *testing.T) {
 	for line, want := range map[string]Root{
-		"imgurl=http://10.0.0.1:80//install/netboot/a/x86_64/compute/rootimg.cpio.gz quiet": {"/install/netboot/a/x86_64/compute", false},
-		"imgurl=http://${next-server}:80//install/netboot/a/rootimg.cpio.gz.metainfo":       {"/install/netboot/a", false},
-		"imgurl=https://[fd00::1]:80//install/netboot/a/rootimg-statelite.gz STATEMNT=":     {"/install/netboot/a", true},
-		"root=nfs:10.0.0.1:/install/netboot/a/rootimg:ro,vers=4 STATEMNT= XCAT=x":           {"/install/netboot/a", true},
-		"root=nfs:[fd00::1]:/install/netboot/a/rootimg:ro STATEMNT=10.0.0.1:/state":         {"/install/netboot/a", true},
-		"NFSROOT=10.0.0.1:/install/netboot/a STATEMNT=":                                     {"/install/netboot/a", true},
+		"imgurl=http://10.0.0.1:80//install/netboot/a/x86_64/compute/rootimg.cpio.gz quiet": {Folder: "/install/netboot/a/x86_64/compute", Statelite: false},
+		"imgurl=http://${next-server}:80//install/netboot/a/rootimg.cpio.gz.metainfo":       {Folder: "/install/netboot/a", Statelite: false},
+		"imgurl=https://[fd00::1]:80//install/netboot/a/rootimg-statelite.gz STATEMNT=":     {Folder: "/install/netboot/a", Statelite: true},
+		"root=nfs:10.0.0.1:/install/netboot/a/rootimg:ro,vers=4 STATEMNT= XCAT=x":           {Folder: "/install/netboot/a", Statelite: true, Server: "10.0.0.1"},
+		"root=nfs:[fd00::1]:/install/netboot/a/rootimg:ro STATEMNT=10.0.0.1:/state":         {Folder: "/install/netboot/a", Statelite: true, Server: "fd00::1"},
+		"NFSROOT=10.0.0.1:/install/netboot/a STATEMNT=":                                     {Folder: "/install/netboot/a", Statelite: true, Server: "10.0.0.1"},
 		"root=/dev/sda3 quiet": {},
 		"imgurl=nonsense":      {},
 		"":                     {},

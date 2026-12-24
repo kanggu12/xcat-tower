@@ -97,6 +97,11 @@ func (x *XCAT) Nodes(ctx context.Context) ([]cluster.Node, error) {
 		return nil, err
 	}
 	objects, err := stanzas(out, nodeAttrs)
+	for n := 1; err == nil && mute(objects) && n < looks; n++ {
+		if out, err = x.call(ctx, answer, "lsdef", "-t", "node", "-l", "-i", strings.Join(nodeAttrs, ",")); err == nil {
+			objects, err = stanzas(out, nodeAttrs)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

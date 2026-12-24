@@ -1,12 +1,16 @@
 package xcat
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
+	"github.com/kanggu12/xcat-tower/internal/machine/run"
 )
 
 const heardOut = `Object name: cn1
@@ -55,6 +59,45 @@ func TestHeard(t *testing.T) {
 	} {
 		if got := x.Loading(Heard{Status: c.status, StatusAt: c.at}, now); got != c.want {
 			t.Errorf("%s at %s: got %v", c.status, c.at, got)
+		}
+	}
+}
+
+// hoarse is xCAT while another command uses the table with the status in it: some answers of
+// lsdef come without one.
+type hoarse struct {
+	run.Runner
+	times, asked int
+}
+
+var statuses = regexp.MustCompile(`(status(?:time)?=).*`)
+
+func (h *hoarse) Run(ctx context.Context, c run.Cmd) (run.Result, error) {
+	r, err := h.Runner.Run(ctx, c)
+	if strings.HasSuffix(c.Args[0], "/lsdef") {
+		if h.asked++; h.asked <= h.times {
+			r.Stdout = statuses.ReplaceAllString(r.Stdout, "$1")
+		}
+	}
+	return r, err
+}
+
+func TestAnswersWithoutAStatus(t *testing.T) {
+	ask := "lsdef -t node -l -i netboot,provmethod,status,statustime cn1,cn3"
+	for _, c := range []struct {
+		times, asked int
+		want         string
+	}{{0, 1, "booted"}, {1, 2, "booted"}, {2, 3, "booted"}, {9, 3, ""}} { // There is an end to it: perhaps none has one.
+		h := &hoarse{Runner: &daemon{says: map[string]answer1{ask: {heardOut, "", 0}}}, times: c.times}
+		x := &XCAT{Root: "/opt/xcat", Run: h, Zone: time.UTC}
+		if got, err := x.Heard(t.Context(), "cn1", "cn3"); err != nil || len(got) != 2 || got["cn1"].Status != c.want || h.asked != c.asked {
+			t.Errorf("%d without: got %+v, %v, asked %d times", c.times, got, err, h.asked)
+		}
+		x, f := with(map[string]string{"lsdef": recorded(t, "nodes.txt"), "nodels": "cn1\ncn2\ncn3\n"})
+		h = &hoarse{Runner: f, times: c.times}
+		x.Run = h
+		if got, err := x.Nodes(t.Context()); err != nil || len(got) != 3 || got[0].Status != c.want || h.asked != c.asked {
+			t.Errorf("%d without: got %+v, %v, asked %d times", c.times, got, err, h.asked)
 		}
 	}
 }

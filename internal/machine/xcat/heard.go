@@ -29,7 +29,38 @@ var noNode = regexp.MustCompile(`Could not find an object named '[^']*' of type 
 
 // Heard returns that for some nodes, or for all of them when there are none. One that xCAT
 // does not have any more is left out.
-func (x *XCAT) Heard(ctx context.Context, nodes ...string) (map[string]Heard, error) {
+func (x *XCAT) Heard(ctx context.Context, nodes ...string) (all map[string]Heard, err error) {
+	for range looks {
+		var objects []object
+		if objects, err = x.hear(ctx, nodes); err != nil {
+			return nil, err
+		}
+		all = map[string]Heard{}
+		for _, o := range objects {
+			if len(o.attrs) == len(heardAttrs) { // Or it was cut off.
+				all[o.name] = Heard{Assigned: o.attrs["provmethod"], Netboot: o.attrs["netboot"], Status: o.attrs["status"], StatusAt: o.attrs["statustime"]}
+			}
+		}
+		if !mute(objects) {
+			break
+		}
+	}
+	return all, nil
+}
+
+// looks is how often nodes are looked up when the answer has no status in it.
+const looks = 3
+
+// mute reports whether not one of these nodes has a status. xCAT says so now and then of nodes
+// that have one, while another of its commands works out which nodes it is about: both use one
+// copy of the table nodelist, and for that command the copy is made without the status. The
+// next answer has it.
+func mute(objects []object) bool {
+	return len(objects) > 0 && !slices.ContainsFunc(objects, func(o object) bool { return o.attrs["status"] != "" })
+}
+
+// hear asks for it once.
+func (x *XCAT) hear(ctx context.Context, nodes []string) ([]object, error) {
 	args := []string{x.path("lsdef"), "-t", "node", "-l", "-i", strings.Join(heardAttrs, ",")}
 	if len(nodes) > 0 {
 		args = append(args, strings.Join(nodes, ","))
@@ -40,20 +71,10 @@ func (x *XCAT) Heard(ctx context.Context, nodes ...string) (map[string]Heard, er
 	if err != nil && !gone {
 		return nil, err
 	}
-	all := map[string]Heard{}
 	if gone && strings.TrimSpace(r.Stdout) == "No object definitions have been found" {
-		return all, nil
+		return nil, nil
 	}
-	objects, err := stanzas(r.Stdout, heardAttrs)
-	if err != nil {
-		return nil, err
-	}
-	for _, o := range objects {
-		if len(o.attrs) == len(heardAttrs) { // Or it was cut off.
-			all[o.name] = Heard{Assigned: o.attrs["provmethod"], Netboot: o.attrs["netboot"], Status: o.attrs["status"], StatusAt: o.attrs["statustime"]}
-		}
-	}
-	return all, nil
+	return stanzas(r.Stdout, heardAttrs)
 }
 
 // Loading reports whether a node may be loading its kernel now, by what xCAT heard last. It

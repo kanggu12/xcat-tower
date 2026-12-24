@@ -57,6 +57,10 @@ var texts = map[string]string{
 	"why.no-args-yet":       "its boot file does not have %s yet. nodeset writes it",
 	"why.power-word":        "rpower says %s",
 	"why.power-word.none":   "rpower says nothing about it",
+	"why.aborted":           "%s stopped it",
+	"why.aborted.none":      "somebody stopped it",
+	"why.not-started":       "its process did not start: %s",
+	"why.error":             "%s",
 
 	"head.nodes":     "%s nodes",
 	"head.nodes.one": "%s node",

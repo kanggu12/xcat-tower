@@ -1,0 +1,195 @@
+//go:build linux && throwaway
+
+package work
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/task"
+	"github.com/kanggu12/xcat-tower/internal/machine/run"
+	"github.com/kanggu12/xcat-tower/internal/machine/store"
+	"github.com/kanggu12/xcat-tower/internal/testutil/throwaway"
+)
+
+// In a test of Start, this program is started again to do the work.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 2 && os.Args[1] == Command {
+		os.Exit(worker(os.Args[2]))
+	}
+	throwaway.Main(m)
+}
+
+func worker(id string) int {
+	if os.Getenv("WORK") == "refuse" {
+		println("it cannot")
+		return 1
+	}
+	s, err := store.Open(os.Getenv("STORE"), false)
+	if err != nil {
+		println(err.Error())
+		return 1
+	}
+	r, err := s.Take(id)
+	if err != nil {
+		println(err.Error())
+		return 1
+	}
+	defer r.Close()
+	println("at work")
+	if err := Run(context.Background(), r, []Step{sleep("first", 200*time.Millisecond), sleep("second", 200*time.Millisecond)}); err != nil {
+		return 1
+	}
+	return 0
+}
+
+func sleep(name string, d time.Duration) Step {
+	return Step{Name: name, Do: func(ctx context.Context, say func(string) error) error {
+		if err := say(name + " says"); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(d):
+			return nil
+		}
+	}}
+}
+
+func fails(name string, err error) Step {
+	return Step{Name: name, Do: func(context.Context, func(string) error) error { return err }}
+}
+
+func records(t *testing.T) (*store.Store, string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "state")
+	s, err := store.Open(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, dir
+}
+
+// do has the steps done as a task, and returns the task after that.
+func do(t *testing.T, s *store.Store, during func(id string), steps ...Step) *store.Task {
+	t.Helper()
+	p, err := s.New(task.Plan{Kind: task.Build}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Take(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if during != nil {
+		go during(p.ID)
+	}
+	if err := Run(t.Context(), r, steps); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	got, err := s.Task(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func names(t *store.Task) string {
+	var all []string
+	for _, s := range t.Steps {
+		all = append(all, s.Name)
+	}
+	return strings.Join(all, " ")
+}
+
+func TestStepsAreDoneInTurn(t *testing.T) {
+	s, _ := records(t)
+	got := do(t, s, nil, sleep("a", 0), sleep("b", 0))
+	if got.Result != task.OK || names(got) != "a b" || got.Steps[1].Says != "b says" || got.Steps[1].Ended.IsZero() || got.Running {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestAStepThatFailsEndsTheTask(t *testing.T) {
+	s, _ := records(t)
+	for err, want := range map[error]string{
+		reason.New(reason.NotPacked, "i"):   "not-packed: i",
+		errors.New("genimage ended with 1"): "error: genimage ended with 1",
+	} {
+		got := do(t, s, nil, sleep("a", 0), fails("b", err), sleep("c", 0))
+		if got.Result != task.Broke || names(got) != "a b" || got.Err == nil || got.Err.Error() != want || got.Steps[1].Err == nil {
+			t.Errorf("%v: got %+v", err, got)
+		}
+	}
+}
+
+func TestAbort(t *testing.T) {
+	s, _ := records(t)
+	got := do(t, s, func(id string) {
+		time.Sleep(100 * time.Millisecond)
+		if err := s.Ask(id, store.Request{What: Abort, By: "alice", At: time.Now()}); err != nil {
+			t.Error(err)
+		}
+	}, sleep("a", time.Minute), sleep("b", 0))
+	if got.Result != task.Stopped || names(got) != "a" || got.Err == nil || got.Err.Error() != "aborted: alice" || got.Asked != Abort {
+		t.Errorf("got %+v, %v", got, got.Err)
+	}
+	if took := got.Ended.Sub(got.Began); took > 5*time.Second {
+		t.Errorf("it took %s", took)
+	}
+}
+
+// A program that is running when somebody aborts ends too, and so does the step.
+func TestAbortEndsTheProgram(t *testing.T) {
+	s, _ := records(t)
+	got := do(t, s, func(id string) {
+		time.Sleep(100 * time.Millisecond)
+		_ = s.Ask(id, store.Request{What: Abort, By: "alice", At: time.Now()})
+	}, Step{Name: "a", Do: func(ctx context.Context, _ func(string) error) error {
+		_, err := run.Local{}.Run(ctx, run.Cmd{Args: []string{"sleep", "300"}, Timeout: time.Hour})
+		return err
+	}})
+	if got.Result != task.Stopped || got.Err.Error() != "aborted: alice" {
+		t.Errorf("got %+v, %v", got, got.Err)
+	}
+}
+
+func TestStart(t *testing.T) {
+	s, dir := records(t)
+	p, err := Start(s, task.Plan{Kind: task.Build}, map[string][]byte{"settings.json": []byte("{}")}, []string{"STORE=" + dir, "XCAT_TOWER_THROWAWAY=1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	var out strings.Builder
+	got, err := Follow(t.Context(), s, p.ID, 0, func(e task.Event) { seen = append(seen, e.What) }, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Result != task.OK || names(got) != "first second" || out.String() != "at work\n" {
+		t.Errorf("got %+v, %q", got, out.String())
+	}
+	if want := "started begins says done begins says done ended"; strings.Join(seen, " ") != want {
+		t.Errorf("saw %v", seen)
+	}
+}
+
+func TestStartOfWhatCannotStart(t *testing.T) {
+	s, dir := records(t)
+	p, err := Start(s, task.Plan{Kind: task.Build}, nil, []string{"STORE=" + dir, "WORK=refuse"})
+	var r *reason.Reason
+	if !errors.As(err, &r) || r.Code != reason.NotStarted || r.About != "it cannot" {
+		t.Errorf("got %v", err)
+	}
+	if got, err := s.Task(p.ID); err != nil || got.Running || got.Result != "" || !got.Began.IsZero() {
+		t.Errorf("got %+v, %v", got, err)
+	}
+}

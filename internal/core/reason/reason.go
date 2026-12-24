@@ -43,6 +43,9 @@ const (
 	JobsHidden   = "jobs-hidden"     // The scheduler says it is in use, and shows no job on it.
 	QueueNames   = "queue-names"     // About: a node's name in the scheduler, where none is the same as in xCAT.
 	PowerWord    = "power-word"      // About: what rpower said instead of on or off.
+	Aborted      = "aborted"         // Somebody asked the task to stop. About: who.
+	NotStarted   = "not-started"     // The process of a task ended before it began. About: what it said last.
+	Other        = "error"           // About: the words of whatever failed.
 )
 
 // Reason is an error with a code.

@@ -51,6 +51,9 @@ const (
 	OtherArch       = "other-arch"       // About: the osarch of an image that this machine cannot make.
 	NotPlain        = "not-plain"        // About: a name or a folder that xCAT's shell commands would break.
 	NoRoom          = "no-room"          // About: how much is needed and how much there is.
+	LowRoom         = "low-room"         // About: how much is left where the images are.
+	LeftOut         = "left-out"         // About: the task that has left a node out of the scheduler, and has ended.
+	SlurmOut        = "slurm-out"        // About: why Slurm gives a node no jobs, when nobody has told it to.
 	NotRoot         = "not-root"         // It takes root.
 	Incomplete      = "incomplete"       // About: the file that an image lacks.
 	OtherImage      = "other-image"      // About: the name that the packed files have instead.

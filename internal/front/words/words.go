@@ -87,5 +87,8 @@ func Why(err error) string {
 			return T(key, Size(need), Size(free))
 		}
 	}
+	if n, err := strconv.ParseInt(r.About, 10, 64); err == nil && r.Code == reason.LowRoom {
+		return T(key, Size(n))
+	}
 	return T(key, r.About)
 }

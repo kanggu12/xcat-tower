@@ -48,9 +48,9 @@ type Source interface {
 	Profiles(ctx context.Context) error // An error: one is wrong, or two have the same node.
 }
 
-// room is the least free space in /install to make another image in: a packed
+// Room is the least free space in /install to make another image in: a packed
 // one, the folder it is made from, and some to spare.
-const room = 20 << 30
+const Room = 20 << 30
 
 // Run makes every check. One that fails does not keep the others from being made.
 func Run(ctx context.Context, src Source) []Check {
@@ -78,7 +78,7 @@ func Run(ctx context.Context, src Source) []Check {
 	}
 	add(Site, site["master"] != "" && site["domain"] != "", site["master"], err)
 	free, err := src.Free(install)
-	add(Space, free >= room, path.Clean(install)+" "+strconv.FormatInt(free, 10), err)
+	add(Space, free >= Room, path.Clean(install)+" "+strconv.FormatInt(free, 10), err)
 	err = src.Profiles(ctx)
 	var wrong *reason.Reason
 	if errors.As(err, &wrong) { // The settings are wrong. Any other error is a command that failed.

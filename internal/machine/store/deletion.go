@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
@@ -18,7 +19,15 @@ import (
 // Sole keeps other processes from deleting images. Two that go on with the same one
 // would each ask xCAT for a name that the other one has just taken away, and xCAT makes
 // the folder of another image from that. It returns ErrHeld when there is one.
-func (s *Store) Sole() (*Lock, error) { return s.hold("prune.lock", false) }
+func (s *Store) Sole() (*Lock, error) {
+	for try := 0; ; try++ {
+		l, err := s.hold("prune.lock", false)
+		if !errors.Is(err, ErrHeld) || try == 20 {
+			return l, err
+		}
+		time.Sleep(10 * time.Millisecond) // Pruning takes a share of it while it looks.
+	}
+}
 
 // Pruning reports whether a process deletes images now.
 func (s *Store) Pruning() (bool, error) { return s.busy("prune.lock") }

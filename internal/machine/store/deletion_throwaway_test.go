@@ -63,6 +63,24 @@ func TestADeletionThatCannotBeRead(t *testing.T) {
 	}
 }
 
+// Whoever only looks has a share of the lock for a moment, and that is no other deletion.
+func TestSomebodyOnlyLooks(t *testing.T) {
+	s := open(t)
+	l, err := s.hold("prune.lock", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		l.Release()
+	}()
+	mine, err := s.Sole()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine.Release()
+}
+
 // An image that nothing was done to can be used again once nobody deletes any more.
 func TestDeleting(t *testing.T) {
 	s := open(t)

@@ -27,6 +27,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/front/report"
 	"github.com/kanggu12/xcat-tower/internal/front/words"
 	"github.com/kanggu12/xcat-tower/internal/machine/config"
+	"github.com/kanggu12/xcat-tower/internal/machine/run"
 	"github.com/kanggu12/xcat-tower/internal/machine/store"
 	"github.com/kanggu12/xcat-tower/internal/machine/xcat"
 	"github.com/kanggu12/xcat-tower/internal/version"
@@ -260,23 +261,45 @@ func (a *app) follow(c *cobra.Command, records *store.Store, id string, output b
 	if err != nil {
 		return err
 	}
+	went := k.Err
 	if k.Result != task.OK {
 		a.exit = exitSome
 	}
+	if k.Result == task.Stopped && name(c) == "abort" { // It was asked to end, and that is what it did.
+		a.exit, went = exitDone, nil
+		if left := using(records, k); len(left) > 0 {
+			a.exit, went = exitSome, reason.New(reason.StillUsed, strings.Join(left, ", "))
+		}
+	}
 	if a.json {
-		report.NewLines(a.out).Done(name(c), a.exit, id, changed, k.Err)
+		report.NewLines(a.out).Done(name(c), a.exit, id, changed, went)
 		return nil
 	}
-	if !k.Running && k.Alive() && len(k.Steps) > 0 { // The step that nobody knows the end of.
-		fmt.Fprintln(a.out, a.text().Step(k.Steps[len(k.Steps)-1], false, time.Now()))
+	if n := len(k.Steps); n > 0 && k.Steps[n-1].Ended.IsZero() { // Nobody knows how it ended.
+		fmt.Fprintln(a.out, a.text().Step(k.Steps[n-1], false, time.Now()))
 	}
 	a.text().Ended(k)
+	if went != nil && a.exit == exitSome && name(c) == "abort" {
+		fmt.Fprintln(a.out, "  "+words.Why(went))
+	}
 	if k.Result == task.OK && len(k.Images) == 1 {
 		if r, err := records.Image(k.Images[0]); err == nil {
 			a.text().Made(r)
 		}
 	}
 	return nil
+}
+
+// using is what still works in the folders of a task that has ended: nobody was there to
+// end the programs of a process that was killed.
+func using(records *store.Store, k *store.Task) []string {
+	var left []string
+	for _, name := range k.Images {
+		if r, err := records.Image(name); err == nil && r.Task == k.ID {
+			left = append(left, run.Using(r.Folder)...)
+		}
+	}
+	return left
 }
 
 // screenLine is the last line of a terminal, which is written again and again.
@@ -402,14 +425,7 @@ func (a *app) abort() *cobra.Command {
 			} else if err := records.Ask(id, store.Request{What: work.Abort, By: by, At: time.Now().UTC()}); err != nil {
 				return err
 			}
-			if err := a.follow(c, records, id, false); err != nil {
-				return err
-			}
-			// It was asked to end, and that is what it did.
-			if k, err := records.Task(id); err == nil && k.Result == task.Stopped {
-				a.exit = exitDone
-			}
-			return nil
+			return a.follow(c, records, id, false)
 		},
 	}
 }

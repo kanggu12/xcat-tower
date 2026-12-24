@@ -45,12 +45,21 @@ func Make(folder string) (image.Ident, error) {
 
 // Know returns what the system knows a folder by. A link to one is not that folder.
 func Know(folder string) (image.Ident, error) {
-	var st unix.Statx_t
-	if err := unix.Statx(unix.AT_FDCWD, folder, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_TYPE|unix.STATX_INO|unix.STATX_BTIME, &st); err != nil {
-		return image.Ident{}, &fs.PathError{Op: "statx", Path: folder, Err: err}
+	info, err := os.Lstat(folder)
+	if err != nil {
+		return image.Ident{}, err
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+	if !info.IsDir() {
 		return image.Ident{}, fmt.Errorf("%s is no folder", folder)
+	}
+	return ident(folder)
+}
+
+// ident is what the system knows anything by that has a name.
+func ident(path string) (image.Ident, error) {
+	var st unix.Statx_t
+	if err := unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_INO|unix.STATX_BTIME, &st); err != nil {
+		return image.Ident{}, &fs.PathError{Op: "statx", Path: path, Err: err}
 	}
 	i := image.Ident{Dev: unix.Mkdev(st.Dev_major, st.Dev_minor), Ino: st.Ino}
 	if st.Mask&unix.STATX_BTIME != 0 {

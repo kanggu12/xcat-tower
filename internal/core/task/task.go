@@ -1,0 +1,142 @@
+// Package task is what the program writes down about its own work, and what can be
+// told from that. It neither reads nor writes: machine/store does.
+//
+// A task is work of this program, such as making an image. What users run on the
+// nodes are jobs.
+package task
+
+import (
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
+)
+
+// Format is the version of the records. A program that finds a higher one leaves
+// them alone.
+const Format = 1
+
+// The kinds of tasks.
+const (
+	Build  = "build"  // Make an image from an osimage definition.
+	Commit = "commit" // Make one from another image, with changes.
+	Prune  = "prune"  // Delete images.
+)
+
+// Plan is what a task is to do. It is written once, before anything is done.
+type Plan struct {
+	Format  int       `json:"format"`
+	ID      string    `json:"id"` // "t47".
+	Kind    string    `json:"kind"`
+	At      time.Time `json:"at"`
+	By      string    `json:"by"`      // Who asked for it, by the name from before sudo.
+	Host    string    `json:"host"`    // The management node.
+	Command []string  `json:"command"` // As it was typed, without texts that can hold a secret.
+	Program string    `json:"program"` // The version of xcat-tower.
+	Images  []string  `json:"images"`  // The osimages that it makes or deletes.
+	From    string    `json:"from,omitempty"`
+	Note    string    `json:"note,omitempty"`
+}
+
+// The things that events say.
+const (
+	Started = "started" // A process has taken the task. Owner is its number.
+	Begins  = "begins"  // A step is about to be done.
+	Done    = "done"    // It was done.
+	Failed  = "failed"  // It was not.
+	Says    = "says"    // Something about the step that is worth to keep.
+	Asked   = "asked"   // Somebody asked the task for something, and it knows.
+	Ended   = "ended"   // Nothing more will happen. Result says how it went.
+)
+
+// The results.
+const (
+	OK      = "done"
+	Broke   = "failed"
+	Stopped = "stopped" // Somebody asked for it.
+)
+
+// Event is one line of a task's record. It is on the disk before what it announces
+// is done.
+type Event struct {
+	Seq    int       `json:"seq"`
+	At     time.Time `json:"at"`
+	What   string    `json:"event"`
+	Step   string    `json:"step,omitempty"`
+	Owner  int       `json:"owner,omitempty"`
+	By     string    `json:"by,omitempty"`
+	Code   string    `json:"code,omitempty"` // Why, as a reason.Reason has it.
+	About  string    `json:"about,omitempty"`
+	Result string    `json:"result,omitempty"`
+}
+
+// Why is the reason that an event gives, or nil.
+func (e Event) Why() error {
+	if e.Code == "" {
+		return nil
+	}
+	return reason.New(e.Code, e.About)
+}
+
+// Step is one part of the work.
+type Step struct {
+	Name  string
+	Began time.Time
+	Ended time.Time // Zero while it is being done, and when nobody knows how it ended.
+	Err   error
+	Says  string // The last thing worth to keep about it.
+}
+
+// State is what the events of a task add up to.
+type State struct {
+	Owner  int // How many processes have had it.
+	Steps  []Step
+	Began  time.Time
+	Ended  time.Time
+	Result string // "" until it has ended.
+	Err    error  // Why it did not go well.
+	Asked  string // What it was asked for last.
+}
+
+// Fold adds the events up.
+func Fold(events []Event) State {
+	var s State
+	for _, e := range events {
+		last := len(s.Steps) - 1
+		switch e.What {
+		case Started:
+			if s.Owner = e.Owner; s.Began.IsZero() {
+				s.Began = e.At
+			}
+		case Begins:
+			s.Steps = append(s.Steps, Step{Name: e.Step, Began: e.At})
+		case Says:
+			if last >= 0 {
+				s.Steps[last].Says = e.About
+			}
+		case Done, Failed:
+			if last >= 0 && s.Steps[last].Name == e.Step {
+				s.Steps[last].Ended, s.Steps[last].Err = e.At, e.Why()
+			}
+		case Asked:
+			s.Asked = e.About
+		case Ended:
+			s.Ended, s.Result, s.Err = e.At, e.Result, e.Why()
+		}
+	}
+	return s
+}
+
+// Number is the number in an ID, or 0 when it is none.
+func Number(id string) int {
+	digits, ok := strings.CutPrefix(id, "t")
+	n, err := strconv.Atoi(digits)
+	if !ok || err != nil || n < 1 || ID(n) != id { // "t007" is no other way to say t7.
+		return 0
+	}
+	return n
+}
+
+// ID is the name of the task with a number.
+func ID(n int) string { return "t" + strconv.Itoa(n) }

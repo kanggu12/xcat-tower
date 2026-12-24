@@ -1,0 +1,248 @@
+//go:build linux && throwaway
+
+package store
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/task"
+)
+
+func open(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "records"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func begin(t *testing.T, s *Store) string {
+	t.Helper()
+	p, err := s.New(task.Plan{Kind: task.Build, Images: []string{"a.1"}}, map[string][]byte{"script": []byte("true\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.ID
+}
+
+func TestTasksHaveNumbersInTurn(t *testing.T) {
+	s := open(t)
+	var all sync.WaitGroup
+	for range 12 { // At the same time, as from several terminals.
+		all.Go(func() {
+			if _, err := s.New(task.Plan{Kind: task.Build}, nil); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	all.Wait()
+	tasks, err := s.Tasks()
+	if err != nil || len(tasks) != 12 || tasks[0].ID != "t12" || tasks[11].ID != "t1" {
+		t.Fatalf("%v, %d tasks", err, len(tasks))
+	}
+}
+
+func TestOneProcessWorksAtATask(t *testing.T) {
+	s := open(t)
+	id := begin(t, s)
+	r, err := s.Take(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Take(id); !errors.Is(err, ErrHeld) {
+		t.Errorf("a second one got it: %v", err)
+	}
+	if got, err := s.Task(id); err != nil || !got.Running || got.Owner != 1 {
+		t.Errorf("%v, got %+v", err, got)
+	}
+	r.Close()
+	if got, err := s.Task(id); err != nil || got.Running || !got.Alive() {
+		t.Errorf("cut off: %v, got %+v", err, got)
+	}
+	r, err = s.Take(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if got, err := s.Task(id); err != nil || got.Owner != 2 {
+		t.Errorf("%v, got %+v", err, got)
+	}
+}
+
+// Those who look at a task never take each other for the one that works at it.
+func TestLookersDoNotLookBusy(t *testing.T) {
+	s := open(t)
+	id := begin(t, s)
+	r, err := s.Take(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	var all sync.WaitGroup
+	for range 8 {
+		all.Go(func() {
+			for range 200 {
+				if got, err := s.Task(id); err != nil || got.Running {
+					t.Errorf("%v, running %v", err, got != nil && got.Running)
+					return
+				}
+			}
+		})
+	}
+	all.Wait()
+}
+
+func TestHalfALineSaysNothing(t *testing.T) {
+	s := open(t)
+	id := begin(t, s)
+	r, err := s.Take(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Add(task.Event{What: task.Begins, Step: "define"}); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	name := s.Path(id, "events.jsonl")
+	text, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, append(text, `{"seq":3,"event":"do`...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Events(id); err != nil || len(got) != 2 {
+		t.Fatalf("%v, %d events", err, len(got))
+	}
+	if r, err = s.Take(id); err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	got, err := s.Events(id)
+	if err != nil || len(got) != 3 || got[2].Seq != 3 || got[2].Owner != 2 {
+		t.Fatalf("%v, got %+v", err, got)
+	}
+}
+
+// A damaged line in the middle is not passed over: what it said is not known.
+func TestADamagedLineIsAnError(t *testing.T) {
+	s := open(t)
+	id := begin(t, s)
+	if err := os.WriteFile(s.Path(id, "events.jsonl"), []byte("{\"seq\":1}\nxx\n{\"seq\":3}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Task(id); err == nil || !strings.Contains(err.Error(), "events.jsonl:2") {
+		t.Errorf("got %v", err)
+	}
+	if _, err := s.Take(id); err == nil {
+		t.Error("it was taken")
+	}
+}
+
+func TestATaskWithoutAPlanWasNeverAskedFor(t *testing.T) {
+	s := open(t)
+	begin(t, s)
+	if err := os.Mkdir(s.path("tasks", "t2"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Tasks(); err != nil || len(got) != 1 {
+		t.Errorf("%v, %d tasks", err, len(got))
+	}
+	if id := begin(t, s); id != "t3" { // Its number is not given to another.
+		t.Errorf("got %s", id)
+	}
+}
+
+func TestRequestsComeInOrderAndOnce(t *testing.T) {
+	s := open(t)
+	id := begin(t, s)
+	r, err := s.Take(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	now := time.Unix(1_800_000_000, 0)
+	for i, what := range []string{"pause", "abort"} {
+		if err := s.Ask(id, Request{What: what, By: "kim", At: now.Add(time.Duration(i))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, seen, err := r.Requests("")
+	if err != nil || len(got) != 2 || got[0].What != "pause" || got[1].What != "abort" {
+		t.Fatalf("%v, got %+v", err, got)
+	}
+	if got, _, err = r.Requests(seen); err != nil || len(got) != 0 {
+		t.Errorf("%v, got %+v", err, got)
+	}
+}
+
+func TestWhoOnlyLooksChangesNothing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "records")
+	s, err := Open(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Tasks(); err != nil || len(got) != 0 {
+		t.Errorf("%v, %d tasks", err, len(got))
+	}
+	if got, err := s.Entries(); err != nil || len(got) != 0 {
+		t.Errorf("%v, %d entries", err, len(got))
+	}
+	if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("it made the folder: %v", err)
+	}
+}
+
+func TestRecordsOfOthersAreLeftAlone(t *testing.T) {
+	s := open(t)
+	if err := os.WriteFile(s.path("format"), []byte("99\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var newer *Newer
+	for _, read := range []bool{true, false} {
+		if _, err := Open(s.dir, read); !errors.As(err, &newer) || newer.Format != 99 {
+			t.Errorf("read %v: got %v", read, err)
+		}
+	}
+	if err := os.WriteFile(s.path("format"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(s.dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(s.dir, false); err == nil {
+		t.Error("a folder that a group can write to was taken")
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(s.dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(link, false); err == nil {
+		t.Error("a link was taken")
+	}
+}
+
+func TestAudit(t *testing.T) {
+	s := open(t)
+	var all sync.WaitGroup
+	for range 20 {
+		all.Go(func() {
+			if err := s.Note(Entry{By: "kim", Command: []string{"build", "a"}, Result: reason.Stopped}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	all.Wait()
+	if got, err := s.Entries(); err != nil || len(got) != 20 || got[7].By != "kim" {
+		t.Errorf("%v, %d entries", err, len(got))
+	}
+}

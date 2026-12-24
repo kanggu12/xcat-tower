@@ -6,6 +6,8 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -31,6 +33,10 @@ type XCAT struct {
 	SSHOptions string
 	Fanout     int           // Nodes that one xdsh asks at the same time. 0 is 64.
 	Wait       time.Duration // For one node to answer. 0 is 15 seconds.
+	// Keep stays open in the commands that change nodes, as run.Cmd has it, and Also gets
+	// what they say.
+	Keep *os.File
+	Also io.Writer
 }
 
 // Environ is the environment xCAT's commands are given, made from this
@@ -54,7 +60,7 @@ func Environ(root string, own []string) []string {
 }
 
 // inSbin are the commands used here that xCAT keeps in sbin. The others are in bin.
-var inSbin = map[string]bool{"packimage": true, "rmimage": true, "tabdump": true}
+var inSbin = map[string]bool{"nodeset": true, "packimage": true, "rmimage": true, "tabdump": true}
 
 // path is where a command is.
 func (x *XCAT) path(name string) string {

@@ -54,6 +54,7 @@ type Running struct {
 	Args   string // The kernel command line.
 	Root   Root   // Where its root came from, by that line.
 	Slurmd bool   // Slurm's daemon runs on it.
+	UEFI   bool   // It was started by UEFI, and not by a BIOS.
 }
 
 // Facts is everything a node is judged by. What was not asked stays unknown.

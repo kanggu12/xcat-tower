@@ -21,7 +21,7 @@ import (
 // before it, and only an answer with the last mark is whole.
 const probe = "echo xt-image; cat /opt/xcat/xcatinfo; echo; echo xt-boot; cat /proc/sys/kernel/random/boot_id;" +
 	" echo xt-up; cat /proc/uptime; echo xt-args; cat /proc/cmdline; echo xt-root; grep ' / ' /proc/mounts;" +
-	" echo xt-slurmd; cat /proc/[0-9]*/comm 2>/dev/null | grep -x slurmd; echo xt-end"
+	" echo xt-efi; ls -d /sys/firmware/efi 2>/dev/null; echo xt-slurmd; cat /proc/[0-9]*/comm 2>/dev/null | grep -x slurmd; echo xt-end"
 
 const (
 	// batch is how many nodes one xdsh is given: a call that goes wrong leaves only
@@ -63,19 +63,32 @@ func (x *XCAT) Running(ctx context.Context, names []string, heard func(map[strin
 	return all
 }
 
+// dsh runs a line of shell on nodes. It returns what each has said, and why one has said
+// nothing. each is how long one node may take.
+func (x *XCAT) dsh(ctx context.Context, names []string, line string, each time.Duration) (said map[string][]string, silent func(node string) error) {
+	atOnce := cmp.Or(x.Fanout, 64)
+	// Every round of nodes may take as long as the slowest one in it.
+	limit := time.Duration(len(names)/atOnce+1)*each + answer
+	r, err := x.Run.Run(ctx, run.Cmd{
+		Args: []string{x.path("xdsh"), strings.Join(names, ","), "-f", strconv.Itoa(atOnce), "-o", strings.TrimSpace(x.SSHOptions + " " + sshOptions), line},
+		Env:  x.Env, Timeout: limit,
+	})
+	said = byNode(r.Stdout, names)
+	why := byNode(complaints(r.Stderr), names)
+	broken := failure(r.Stderr, err, len(said)+len(why) == 0)
+	return said, func(node string) error {
+		if broken != nil && len(why[node]) == 0 {
+			return broken
+		}
+		return complaint(why[node])
+	}
+}
+
 func (x *XCAT) ask(ctx context.Context, names []string) map[string]fact.Of[state.Running] {
-	atOnce, wait := cmp.Or(x.Fanout, 64), cmp.Or(x.Wait, 15*time.Second)
-	// Every round of nodes may take as long as ssh waits for one that hangs.
-	limit := time.Duration(len(names)/atOnce+1)*wait + answer
 	// The time before the question: counted from after it, a node that answered at
 	// once would have started later than it did, by as long as the slowest one took.
 	at := time.Now()
-	r, err := x.Run.Run(ctx, run.Cmd{
-		Args: []string{x.path("xdsh"), strings.Join(names, ","), "-f", strconv.Itoa(atOnce), "-o", strings.TrimSpace(x.SSHOptions + " " + sshOptions), probe},
-		Env:  x.Env, Timeout: limit,
-	})
-	said, why := byNode(r.Stdout, names), byNode(complaints(r.Stderr), names)
-	broken := failure(r.Stderr, err, len(said)+len(why) == 0)
+	said, silent := x.dsh(ctx, names, probe, cmp.Or(x.Wait, 15*time.Second)) // As long as ssh waits for one that hangs.
 	got := make(map[string]fact.Of[state.Running], len(names))
 	for _, n := range names {
 		live, readErr := running(said[n], at)
@@ -84,10 +97,8 @@ func (x *XCAT) ask(ctx context.Context, names []string) map[string]fact.Of[state
 			got[n] = fact.Some(live)
 		case len(said[n]) > 0:
 			got[n] = fact.Unknown[state.Running](readErr)
-		case broken != nil && len(why[n]) == 0:
-			got[n] = fact.Unknown[state.Running](broken)
 		default:
-			got[n] = fact.Unknown[state.Running](complaint(why[n]))
+			got[n] = fact.Unknown[state.Running](silent(n))
 		}
 	}
 	return got
@@ -140,7 +151,7 @@ func (x *XCAT) Power(ctx context.Context, names, command []string) map[string]fa
 		case slices.Equal(said[n], []string{"off"}):
 			all[n] = fact.Some(false)
 		case len(why[n]) > 0:
-			all[n] = fact.Unknown[bool](reason.New(reason.Refused, strings.TrimPrefix(why[n][0], "Error: ")))
+			all[n] = fact.Unknown[bool](reason.New(reason.Refused, plain(why[n][0])))
 		case err != nil:
 			all[n] = fact.Unknown[bool](err)
 		default: // Some hardware has more words than these two.
@@ -231,7 +242,7 @@ func running(lines []string, at time.Time) (state.Running, error) {
 	}
 	// Counted back from here, so that a wrong clock on the node does not matter.
 	r.Since = at.Add(-time.Duration(seconds * float64(time.Second)))
-	r.Slurmd = len(parts["slurmd"]) > 0
+	r.Slurmd, r.UEFI = len(parts["slurmd"]) > 0, len(parts["efi"]) > 0
 	info := variables(parts["image"])
 	r.Image, r.ID = info["IMAGENAME"], info["IMAGEUUID"]
 	// The last line is the root that is on top: the first is the kernel's own rootfs.

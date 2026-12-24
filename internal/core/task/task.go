@@ -50,6 +50,15 @@ const (
 	Ended   = "ended"   // Nothing more will happen. Result says how it went.
 )
 
+// The things that the events of a task say in which many nodes are on their way at the
+// same time.
+const (
+	Goes   = "goes"   // Nodes go on to a state. It is there before anything of that state is done.
+	Did    = "did"    // Something was done to nodes, and Failed has those that it did not work for.
+	Turns  = "turns"  // The task as a whole goes on to another state.
+	Hooked = "hooked" // A command of the site was run.
+)
+
 // The results.
 const (
 	OK      = "done"
@@ -69,6 +78,25 @@ type Event struct {
 	Code   string    `json:"code,omitempty"` // Why, as a reason.Reason has it.
 	About  string    `json:"about,omitempty"`
 	Result string    `json:"result,omitempty"`
+
+	// Of the events in which nodes are on their way.
+	Nodes  []string          `json:"nodes,omitempty"`
+	To     string            `json:"to,omitempty"`     // The state they go on to, or the task.
+	Then   string            `json:"then,omitempty"`   // The state after that one, when that is settled already.
+	Boots  map[string]string `json:"boots,omitempty"`  // The boot that each node was in just then.
+	Had    map[string]string `json:"had,omitempty"`    // The osimage that each was assigned just then.
+	Verb   string            `json:"verb,omitempty"`   // What was done.
+	Failed map[string]Why    `json:"failed,omitempty"` // For which nodes it did not work.
+	On     string            `json:"on,omitempty"`     // The time that a hook is for.
+	// Request is the file with what was asked for. A process that takes over reads only
+	// those after it.
+	Request string `json:"request,omitempty"`
+}
+
+// Why is a reason as the records have it.
+type Why struct {
+	Code  string `json:"code"`
+	About string `json:"about,omitempty"`
 }
 
 // Why is the reason that an event gives, or nil.

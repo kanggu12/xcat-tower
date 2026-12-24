@@ -60,8 +60,7 @@ type fake struct {
 	refuse map[string]error // What a hook says.
 	left   int              // How often something from before still runs.
 	// before is called before a node is restarted.
-	before func(name string, b *box)
-	kept   *os.File
+	kept *os.File
 }
 
 func newFake(t *testing.T, names ...string) *fake {

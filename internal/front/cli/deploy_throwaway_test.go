@@ -168,6 +168,7 @@ func TestTheProcessOfARolloutIsKilled(t *testing.T) {
 	})
 	l.must(syscall.Kill(l.worker("t1"), syscall.SIGKILL))
 	l.must(os.Remove(l.dir + "/xcat/say/rsetboot"))
+	l.until("it is seen that nobody is at it", func() bool { _, out := l.tower("locks"); return strings.Contains(out, "cut off") })
 	l.has(l.does(exitDone, "", "locks"), "t1", "cn1", "cut off")
 	l.does(exitHeld, "", "deploy", "r.4", "cn1,cn2", "--yes")
 	l.does(exitHeld, "", "deploy", "r.4", "cn1,cn2", "--yes", "--json")

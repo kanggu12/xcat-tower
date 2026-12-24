@@ -195,6 +195,11 @@ func (l *lab) worker(id string) int {
 	all, err := filepath.Glob("/proc/[0-9]*/cmdline")
 	l.must(err)
 	for _, f := range all {
+		// Tests run side by side, and each lab has a t1.
+		env, _ := os.ReadFile(filepath.Join(filepath.Dir(f), "environ"))
+		if !strings.Contains(string(env), "XCATROOT="+l.dir+"/xcat\x00") {
+			continue
+		}
 		if text, err := os.ReadFile(f); err == nil && strings.Contains(string(text), "\x00work\x00"+id+"\x00") {
 			pid, err := strconv.Atoi(filepath.Base(filepath.Dir(f)))
 			l.must(err)

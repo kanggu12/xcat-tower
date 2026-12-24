@@ -1,0 +1,75 @@
+package watch
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+func node(name, state string) Finding { return Finding{What: Node, Name: name, State: state} }
+
+// say is a change in a line: "+n1 silent -n2 different".
+func say(c Change) string {
+	var all []string
+	for _, f := range c.New {
+		all = append(all, "+"+f.Name+" "+f.State)
+	}
+	for _, f := range c.Gone {
+		all = append(all, "-"+f.Name+" "+f.State)
+	}
+	return strings.Join(all, ", ")
+}
+
+func TestWhatIsTold(t *testing.T) {
+	silent, different, unknown := node("n1", "no-answer"), node("n1", "different"), node("n1", Unknown)
+	all := func(f ...Finding) []Finding { return f }
+	type look struct {
+		now    []Finding
+		unsure bool
+		deaf   bool // Whoever is told does not hear it.
+		want   string
+	}
+	for name, looks := range map[string][]look{
+		"it stays":                   {{now: all(silent)}, {now: all(silent), want: "+n1 no-answer"}, {now: all(silent)}, {now: all(silent)}},
+		"it was only once":           {{now: all(silent)}, {}, {now: all(silent)}, {}},
+		"it is over":                 {{now: all(silent)}, {now: all(silent), want: "+n1 no-answer"}, {want: "-n1 no-answer"}, {}},
+		"it is something else":       {{now: all(silent)}, {now: all(silent), want: "+n1 no-answer"}, {now: all(different)}, {now: all(different), want: "+n1 different"}, {want: "-n1 different"}},
+		"something else, then over":  {{now: all(silent)}, {now: all(silent), want: "+n1 no-answer"}, {now: all(different)}, {want: "-n1 no-answer"}, {}},
+		"it comes and goes back":     {{now: all(silent)}, {now: all(silent), want: "+n1 no-answer"}, {now: all(different)}, {now: all(silent)}, {now: all(silent)}},
+		"nobody can tell":            {{now: all(silent)}, {now: all(silent), want: "+n1 no-answer"}, {unsure: true}, {now: all(unknown)}, {now: all(silent)}, {want: "-n1 no-answer"}},
+		"nobody can tell for long":   {{now: all(unknown)}, {now: all(unknown), want: "+n1 unknown"}, {now: all(silent)}, {now: all(silent), want: "+n1 no-answer"}},
+		"nobody hears of it":         {{now: all(silent)}, {now: all(silent), deaf: true, want: "+n1 no-answer"}, {now: all(silent), want: "+n1 no-answer"}, {now: all(silent)}},
+		"nobody hears of its end":    {{now: all(silent)}, {now: all(silent), want: "+n1 no-answer"}, {deaf: true, want: "-n1 no-answer"}, {want: "-n1 no-answer"}, {}},
+		"its end, and it is back":    {{now: all(silent)}, {now: all(silent), want: "+n1 no-answer"}, {deaf: true, want: "-n1 no-answer"}, {now: all(silent)}, {now: all(silent)}, {want: "-n1 no-answer"}},
+		"another one comes later":    {{now: all(silent)}, {now: all(silent, node("n2", "different")), want: "+n1 no-answer"}, {now: all(silent, node("n2", "different")), want: "+n2 different"}},
+		"the same name, another one": {{now: all(silent, Finding{What: Out, Name: "n1"})}, {now: all(silent, Finding{What: Out, Name: "n1"}), want: "+n1 no-answer, +n1 "}, {now: all(silent), want: "-n1 "}},
+	} {
+		m, at := Memory{}, time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
+		for i, l := range looks {
+			var c Change
+			m, c = m.Next(l.now, func(Finding) bool { return l.unsure }, at, 2*time.Minute)
+			if got := say(c); got != l.want {
+				t.Errorf("%s: look %d told %q, want %q", name, i+1, got, l.want)
+			}
+			if !l.deaf {
+				m = m.Told(c)
+			}
+			at = at.Add(2 * time.Minute)
+		}
+	}
+}
+
+func TestGroups(t *testing.T) {
+	early, late := time.Unix(100, 0), time.Unix(200, 0)
+	got := Groups([]Finding{{What: Task, Name: "t1", State: "paused", Since: late}, {What: Node, Name: "n1", State: "no-answer", Since: late},
+		{What: Node, Name: "n2", State: "different", Since: late}, {What: Node, Name: "n3", State: "no-answer", Since: early}, {What: Read, Name: "slurm", Since: late}})
+	var all []string
+	for _, g := range got {
+		all = append(all, fmt.Sprintf("%s %v %s %d", g.What, g.Names, g.State, g.Since.Unix()))
+	}
+	want := "read [slurm]  200; node [n1 n3] no-answer 100; node [n2] different 200; task [t1] paused 200"
+	if strings.Join(all, "; ") != want {
+		t.Errorf("got %s", strings.Join(all, "; "))
+	}
+}

@@ -15,15 +15,19 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Adopt makes this process the parent of what the programs that it runs leave behind,
-// in place of the first process of the machine. Rest can end them then.
-func Adopt() error { return unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) }
+// adopt makes this process the parent of what the programs that it runs leave behind,
+// in place of the first process of the machine, or ends that. rest can end them then.
+func adopt(yes bool) error {
+	on := uintptr(0)
+	if yes {
+		on = 1
+	}
+	return unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, on, 0, 0, 0)
+}
 
-// Rest ends every process that programs of this one have left running, and returns the
-// names of those that were still there after the time. It is for a process that has
-// called Adopt, and for a time when it runs nothing: a program that it still waits for
-// would be taken for one that was left behind.
-func Rest(limit time.Duration) []string {
+// rest ends every process that programs of this one have left running since it adopts
+// them, and returns the names of those that were still there after the time.
+func rest(limit time.Duration) []string {
 	self := os.Getpid()
 	for end := time.Now().Add(limit); ; time.Sleep(20 * time.Millisecond) {
 		// Only its own children, whose numbers belong to them until they are waited for.

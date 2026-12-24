@@ -37,6 +37,9 @@ type Cmd struct {
 	// Mounts gives it mounts of its own: what it mounts is seen by nobody else, and gone
 	// when it ends, however it ends. It takes root.
 	Mounts bool
+	// Alone has nothing that the program starts outlive it. Nothing else may run at the
+	// same time: it would be ended too.
+	Alone bool
 }
 
 // Result is what a program that ended by itself with 0 has written.
@@ -138,6 +141,13 @@ func (Local) Run(ctx context.Context, c Cmd) (Result, error) {
 	p.Cancel = func() error { return signalGroup(p.Process.Pid, syscall.SIGTERM) }
 	p.WaitDelay = grace
 
+	if c.Alone {
+		if err := adopt(true); err != nil {
+			return Result{}, err
+		}
+		defer func() { _ = adopt(false) }()
+		defer rest(grace)
+	}
 	began := time.Now()
 	err := p.Run()
 	// Everything that other programs say comes through here, and some of it was

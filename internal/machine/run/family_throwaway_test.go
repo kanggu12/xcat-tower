@@ -64,47 +64,58 @@ func TestADetachedProgramHasNoTerminal(t *testing.T) {
 	}
 }
 
-// What a stopped installation leaves running would go on writing into the image.
-func TestWhatIsLeftBehindIsEnded(t *testing.T) {
-	if err := Adopt(); err != nil {
-		t.Fatal(err)
-	}
+// left starts a program that leaves three processes behind: one in its group, one in a
+// session of its own, and one below that. It returns their numbers.
+func left(t *testing.T, c Cmd, last string) []int {
+	t.Helper()
 	pids := filepath.Join(t.TempDir(), "pids")
-	// One in the group of the program, one in a session of its own, and one below that.
-	script := `sleep 300 & echo $! >>` + pids + `
+	c.Args = []string{"sh", "-c", `sleep 300 & echo $! >>` + pids + `
 setsid sh -c 'sleep 301 & echo $! >>` + pids + `; echo $$ >>` + pids + `; trap "" TERM; wait' >/dev/null 2>&1 &
-sleep 0.5`
-	if _, err := (Local{}).Run(t.Context(), Cmd{Args: []string{"sh", "-c", script}, Timeout: time.Minute}); err != nil {
+sleep 0.5; ` + last}
+	_, err := Local{}.Run(t.Context(), c)
+	if (err != nil) != (last != "") {
 		t.Fatal(err)
 	}
 	text, _ := os.ReadFile(pids)
-	all := strings.Fields(string(text))
+	var all []int
+	for _, p := range strings.Fields(string(text)) {
+		pid, _ := strconv.Atoi(p)
+		all = append(all, pid)
+	}
 	if len(all) != 3 {
 		t.Fatalf("started %v", all)
 	}
-	if left := Rest(10 * time.Second); len(left) > 0 {
-		t.Errorf("still there: %v", left)
-	}
-	for _, p := range all {
-		pid, _ := strconv.Atoi(p)
-		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-			t.Errorf("%d: %v", pid, err)
+	return all
+}
+
+// What a stopped installation leaves running would go on writing into the image.
+func TestNothingOutlivesAProgramThatRunsAlone(t *testing.T) {
+	for last, limit := range map[string]time.Duration{"": time.Minute, "sleep 300": 2 * time.Second} {
+		for _, pid := range left(t, Cmd{Alone: true, Timeout: limit}, last) {
+			if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+				t.Errorf("%q: %d: %v", last, pid, err)
+			}
 		}
+	}
+	if err := syscall.Kill(os.Getppid(), 0); err != nil { // go test, and whatever else is above.
+		t.Errorf("the process above: %v", err)
 	}
 }
 
-// Rest must not touch what is not below this process.
-func TestTheProcessesOfOthersAreLeftAlone(t *testing.T) {
-	if err := Adopt(); err != nil {
-		t.Fatal(err)
-	}
-	parent := os.Getppid() // go test, and whatever else is above.
-	Rest(time.Second)
-	if err := syscall.Kill(parent, 0); err != nil {
-		t.Errorf("%d: %v", parent, err)
-	}
-	if err := syscall.Kill(1, 0); err != nil {
-		t.Errorf("the first process: %v", err)
+// A command that opens a tunnel leaves it open on purpose, also when a program runs
+// alone after it.
+func TestWhatWasLeftOnPurposeStays(t *testing.T) {
+	all := left(t, Cmd{Timeout: time.Minute}, "")
+	defer func() {
+		for _, pid := range all {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}()
+	left(t, Cmd{Alone: true, Timeout: time.Minute}, "")
+	for _, pid := range all {
+		if err := syscall.Kill(pid, 0); err != nil {
+			t.Errorf("%d: %v", pid, err)
+		}
 	}
 }
 

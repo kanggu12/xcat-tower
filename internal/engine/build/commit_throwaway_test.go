@@ -260,3 +260,38 @@ func TestTheStepsOfACommit(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// An image that is being deleted, or that is half gone, is not what anything is made from.
+// Whoever deletes and whoever copies can begin in the same moment, so it is asked again
+// once the task of the copy is written down.
+func TestAnImageThatIsDeletedIsNotCopied(t *testing.T) {
+	_, m, rooms, from := site(t)
+	p, err := m.PlanCopy(t.Context(), from.Name, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	half := &image.Deletion{Name: from.Name, Began: m.Now()}
+	if err := m.Store.SaveDeletion(half); err != nil {
+		t.Fatal(err)
+	}
+	var why *reason.Reason
+	if _, err := m.PlanCopy(t.Context(), from.Name, false); !errors.As(err, &why) || why.Code != reason.BeingDeleted {
+		t.Errorf("got %v", err)
+	}
+	r := &p.Image
+	r.At = m.Now()
+	if err := m.Store.Reserve(r); err != nil {
+		t.Fatal(err)
+	}
+	k := m.work(t, t.Context(), r, m.Steps(r, Order{Steps: p.Steps}))
+	if !errors.As(k.Err, &why) || why.Code != reason.BeingDeleted || !m.kept(t, r.Name).Copied.IsZero() || len(rooms.seen) > 0 {
+		t.Errorf("got %v", k.Err)
+	}
+	// Nor is another one built from an osimage that goes.
+	if err := m.Store.SaveDeletion(&image.Deletion{Name: "r", Began: m.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Plan(t.Context(), "r"); !errors.As(err, &why) || why.Code != reason.BeingDeleted {
+		t.Errorf("got %v", err)
+	}
+}

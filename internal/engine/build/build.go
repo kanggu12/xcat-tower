@@ -160,7 +160,15 @@ func (m *Maker) around(ctx context.Context, from string) (*all, error) {
 	case xcat.ImageDir(a.from, a.site) == "":
 		return nil, reason.New(reason.NoFolder, from)
 	}
-	return a, nil
+	return a, m.stays(from)
+}
+
+// stays makes sure that nobody deletes an image.
+func (m *Maker) stays(name string) error {
+	if goes, err := m.Store.Deleting(name); err != nil || goes {
+		return cmp.Or(err, reason.New(reason.BeingDeleted, name))
+	}
+	return nil
 }
 
 // plan finds a name and a folder for a new image, and the room.

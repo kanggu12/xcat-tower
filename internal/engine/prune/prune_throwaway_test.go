@@ -422,7 +422,7 @@ func TestWhatIsNotKnownKeepsEverything(t *testing.T) {
 		},
 		"boot files are on another server": func(f *fake, _ *Pruner) {
 			f.site["sharedtftp"] = "0"
-			f.nodes[0].ServiceNode, f.nodes[0].TFTPServer, f.silent = "sn2", "sn1", map[string]error{"sn1": errors.New("timed out")}
+			f.nodes[0].ServiceNode, f.nodes[0].TFTPServer, f.silent = "sn2", "cn2", map[string]error{"cn2": errors.New("timed out")}
 		},
 		"a record of an image": func(f *fake, _ *Pruner) { f.write(f.dir+"/state/images/r.2.json", "{") },
 		"a record of a deletion": func(f *fake, _ *Pruner) {
@@ -1127,7 +1127,7 @@ func TestALateAssignment(t *testing.T) {
 func TestServiceNodes(t *testing.T) {
 	setup := func(t *testing.T, tftp, install string) (*fake, *Pruner) {
 		f, p := site(t)
-		f.nodes = append(f.nodes, cluster.Node{Name: "cn3", ServiceNode: "sn1,sn2"}, cluster.Node{Name: "cn4", ServiceNode: "10.0.0.1"}) // The last one is this machine.
+		f.nodes = append(f.nodes, cluster.Node{Name: "cn3", ServiceNode: "sn1,sn2", TFTPServer: "10.1.1.1"}, cluster.Node{Name: "cn4", ServiceNode: "10.0.0.1"}) // The last one is this machine.
 		for _, n := range []string{"cn3", "cn4"} {
 			f.power[n], f.running[n] = fact.Some(false), fact.Unknown[state.Running](nil)
 		}

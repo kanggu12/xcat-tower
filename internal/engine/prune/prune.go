@@ -220,8 +220,15 @@ func (p *Pruner) read(ctx context.Context) (*world, error) {
 		if n.TFTPDir != "" {
 			tftp[n.TFTPDir] = true
 		}
-		from := cluster.Node{TFTPServer: n.TFTPServer} // It is another one than its service node where somebody has set one.
-		for _, s := range append(xcat.Servers(n, w.site, mine), xcat.Servers(from, w.site, mine)...) {
+	}
+	for _, n := range w.nodes {
+		servers := xcat.Servers(n, w.site, mine)
+		// Mostly this is an address of its service node. Where it is another machine that xCAT
+		// has, that one has boot files, too.
+		if s := n.TFTPServer; known[s] && !mine(s) {
+			servers = append(servers, s)
+		}
+		for _, s := range servers {
 			if !slices.Contains(w.servers, s) {
 				w.servers = append(w.servers, s)
 			}

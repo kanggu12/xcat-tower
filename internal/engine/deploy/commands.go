@@ -55,6 +55,8 @@ func (p *Plan) Commands(set *settings.Settings, name func(node string) string) [
 		return func(some []string) string { return before + " " + noderange(some) + " " + after }
 	}
 	goes := func(n *rollout.Node) bool { return !n.Stay && (!n.ByHand || p.Off) } // It is restarted, or switched off.
+	// What somebody else has out of the scheduler is theirs to give back.
+	ours := func(n *rollout.Node) bool { return !n.Outside && n.Apart == "" && goes(n) }
 	profiles := map[string]bool{}
 	images := map[string]bool{}
 	for i := range p.Nodes {
@@ -85,7 +87,7 @@ func (p *Plan) Commands(set *settings.Settings, name func(node string) string) [
 	}
 
 	if p.Drain {
-		add(false, slurm(`State=DRAIN Reason="`+queue.Mark("tN", p.Kind)+`"`), func(n *rollout.Node) bool { return !n.Outside && goes(n) })
+		add(false, slurm(`State=DRAIN Reason="`+queue.Mark("tN", p.Kind)+`"`), ours)
 	}
 	if p.Assign {
 		for _, image := range slices.Sorted(maps.Keys(images)) {
@@ -149,7 +151,7 @@ func (p *Plan) Commands(set *settings.Settings, name func(node string) string) [
 		steps(func(x settings.Profile) []string { return x.Steps }, func(n *rollout.Node) bool { return !n.Stay })
 	}
 	if p.Drain && p.Back {
-		add(false, slurm("State=RESUME"), func(n *rollout.Node) bool { return !n.Outside && goes(n) })
+		add(false, slurm("State=RESUME"), ours)
 	}
 	return all
 }

@@ -114,7 +114,7 @@ func TestCommands(t *testing.T) {
 	some := []rollout.Node{
 		{Name: "n1", To: "a", Mgt: "ipmi", Well: true, Profile: "gpu"}, {Name: "n2", To: "a", Mgt: "ipmi", Well: true, UEFI: true, Profile: "gpu"},
 		{Name: "n3", To: "a", Mgt: "openbmc", Profile: "gpu"}, {Name: "n4", To: "b", Mgt: "kvm", Well: true, Outside: true},
-		{Name: "n5", To: "b", Stay: true, Well: true, Mgt: "ipmi"}, {Name: "n6", To: "b", ByHand: true, Well: true}, {Name: "n7", To: "b", Mgt: "hmc", Well: true},
+		{Name: "n5", To: "b", Stay: true, Well: true, Mgt: "ipmi"}, {Name: "n6", To: "b", ByHand: true, Well: true}, {Name: "n7", To: "b", Mgt: "hmc", Well: true, Apart: "bad fan"},
 		{Name: "n8", To: "b", Mgt: "pdu", Profile: "pdu"}, {Name: "n9", To: "b", Mgt: "pdu", Profile: "pdu", Well: true},
 	}
 	lines := func(p rollout.Plan, kind string, some ...rollout.Node) (all []string) {
@@ -132,9 +132,9 @@ func TestCommands(t *testing.T) {
 		return all
 	}
 	is(t, lines(rollout.Plan{Drain: true, Assign: true, Boot: true, Back: true}, task.Deploy, some...),
-		`scontrol update NodeName=xn[1-3],xn[7-9] State=DRAIN Reason="xcat-tower tN: deploy"`,
+		`scontrol update NodeName=xn[1-3],xn8,xn9 State=DRAIN Reason="xcat-tower tN: deploy"`,
 		"nodeset n1-n3 osimage=a", "nodeset n4-n9 osimage=b", "fs-off: n1,n2$ umount /data", "rsetboot n1,n3 net", "rsetboot n2 net -u", "rpower n1-n4 boot", "rnetboot n7",
-		"rpower n9 boot", "pdu on n8", "fs: n1,n2,n3$ /etc/fs.sh", "far: add n1-n3", "scontrol update NodeName=xn[1-3],xn[7-9] State=RESUME")
+		"rpower n9 boot", "pdu on n8", "fs: n1,n2,n3$ /etc/fs.sh", "far: add n1-n3", "scontrol update NodeName=xn[1-3],xn8,xn9 State=RESUME")
 	is(t, lines(rollout.Plan{Assign: true}, task.Assign, some[3:]...), "nodeset n4-n9 osimage=b")
 	is(t, lines(rollout.Plan{Off: true}, task.PowerOff, some[0], some[2], some[7]), "fs-off: n1$ umount /data", "n1$ systemctl poweroff", "rpower n3 off", "pdu off n8")
 	is(t, lines(rollout.Plan{Boot: true}, task.PowerOn, rollout.Node{Name: "n1", Mgt: "ipmi", Disk: true}, rollout.Node{Name: "n2", Mgt: "fsp", Disk: true}), "rpower n1,n2 boot")

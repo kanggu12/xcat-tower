@@ -1,0 +1,439 @@
+//go:build linux
+
+package deploy
+
+import (
+	"context"
+	"errors"
+	"io"
+	"maps"
+	"os"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/kanggu12/xcat-tower/internal/core/cluster"
+	"github.com/kanggu12/xcat-tower/internal/core/fact"
+	"github.com/kanggu12/xcat-tower/internal/core/queue"
+	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/rollout"
+	"github.com/kanggu12/xcat-tower/internal/core/settings"
+	"github.com/kanggu12/xcat-tower/internal/engine/hook"
+	"github.com/kanggu12/xcat-tower/internal/engine/ready"
+	"github.com/kanggu12/xcat-tower/internal/engine/site"
+	"github.com/kanggu12/xcat-tower/internal/machine/xcat"
+)
+
+// Site is the cluster of this machine's xCAT, for one task.
+type Site struct {
+	On *site.Site
+	// Stays returns why an osimage must not be used: somebody deletes it, for one.
+	Stays func(ctx context.Context, name string) error
+	Files map[string]map[string]string // The files of the osimages that nodes get, as they were when the task began.
+	// Script has the script of a step as it was then.
+	Script func(step string) ([]byte, error)
+	Output io.Writer // Gets what the programs say.
+	// What hooks are told.
+	Kind, By, Host, Image, Task string
+
+	crew  *ready.Crew
+	once  sync.Once
+	table map[string]string // xCAT's site table.
+	bad   error
+}
+
+func names(nodes []*rollout.Node) []string {
+	all := make([]string, len(nodes))
+	for i, n := range nodes {
+		all[i] = n.Name
+	}
+	return all
+}
+
+// Keep has a file stay open in the commands that change nodes.
+func (s *Site) Keep(f *os.File) {
+	s.On.XCAT.Keep, s.On.XCAT.Also = f, s.Output
+	if s.On.Slurm != nil {
+		s.On.Slurm.Keep = f
+	}
+	s.steps().Keep = f
+}
+
+// Left reports whether xCAT still changes some nodes.
+func (s *Site) Left(nodes []*rollout.Node) bool { return s.On.XCAT.Left(names(nodes)) }
+
+// steps are those that take nodes through what the site has set for them.
+func (s *Site) steps() *ready.Crew {
+	if s.crew == nil {
+		s.crew = &ready.Crew{Nodes: s.On.XCAT, Here: s.On.Run, Env: s.On.Env, SSH: s.On.SSHOptions, Steps: s.On.Files.Step, Script: s.Script, Log: s.Output}
+	}
+	return s.crew
+}
+
+// Queue asks the scheduler about nodes that it should have.
+func (s *Site) Queue(ctx context.Context, nodes []*rollout.Node) (map[string]fact.Of[queue.Node], error) {
+	q, err := s.On.Queue(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if q.Kind == "" {
+		return nil, reason.New(reason.NoSlurm, "")
+	}
+	all := make(map[string]fact.Of[queue.Node], len(nodes))
+	for _, n := range nodes {
+		all[n.Name] = fact.Unknown[queue.Node](reason.New(reason.NotListed, ""))
+		if is, ok := q.Nodes[q.Name(n.Name)]; ok {
+			all[n.Name] = fact.Some(is)
+		}
+	}
+	return all, nil
+}
+
+// Life asks nodes what they run, and xCAT what it has heard from them.
+func (s *Site) Life(ctx context.Context, nodes []*rollout.Node) (map[string]Life, error) {
+	own := names(nodes)
+	var heard map[string]xcat.Heard
+	var err error
+	var wg sync.WaitGroup
+	wg.Go(func() { heard, err = s.On.Heard(ctx, own...) })
+	live := s.On.Running(ctx, own, nil)
+	wg.Wait()
+	if err != nil {
+		return nil, err
+	}
+	all, asked := make(map[string]Life, len(nodes)), false
+	var bad error
+	for _, n := range own {
+		all[n] = Life{live[n], heard[n].Status, heard[n].StatusAt}
+		var why *reason.Reason
+		if errors.As(live[n].Why(), &why) && why.Code == reason.AskFailed {
+			bad = why
+		} else {
+			asked = true
+		}
+	}
+	if !asked { // Not one of them: it is xdsh that does not work.
+		return nil, bad
+	}
+	return all, nil
+}
+
+// site is xCAT's site table, which is read once.
+func (s *Site) site(ctx context.Context) (map[string]string, error) {
+	s.once.Do(func() { s.table, s.bad = s.On.Site(ctx) })
+	return s.table, s.bad
+}
+
+// images are the osimages as they are defined now, each with the folder that it has.
+func (s *Site) images(ctx context.Context) (map[string]cluster.Image, error) {
+	table, err := s.site(ctx)
+	if err != nil {
+		return nil, err
+	}
+	found, err := s.On.Images(ctx)
+	if err != nil {
+		return nil, err
+	}
+	all := make(map[string]cluster.Image, len(found))
+	for _, i := range found {
+		i.RootImgDir = xcat.ImageDir(i, table)
+		all[i.Name] = i
+	}
+	return all, nil
+}
+
+// check returns why an osimage must not be assigned.
+func (s *Site) check(ctx context.Context, images map[string]cluster.Image, name string) error {
+	i, ok := images[name]
+	if !ok {
+		return reason.New(reason.Undefined, name)
+	}
+	if !i.Diskless() && !i.Statelite() { // One that installs would write over the disks.
+		return reason.New(reason.NotDiskless, i.Provmethod)
+	}
+	if err := s.Stays(ctx, name); err != nil {
+		return err
+	}
+	if was := s.Files[name]; was != nil {
+		now, err := s.On.Stamps(i)
+		if err != nil {
+			return err
+		}
+		if !maps.Equal(was, now) {
+			return reason.New(reason.Changed, name)
+		}
+	}
+	return nil
+}
+
+// Places finds out what nodes get at their next boot.
+func (s *Site) Places(ctx context.Context, nodes []*rollout.Node) (*Places, error) {
+	heard, err := s.On.Heard(ctx, names(nodes)...)
+	if err != nil {
+		return nil, err
+	}
+	images, err := s.images(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p := &Places{Nodes: map[string]rollout.Placed{}, Wrong: map[string]error{}, Fine: map[string]bool{}, Loading: map[string]bool{}}
+	type copied struct{ tftp, image string }
+	known := map[copied]fact.Of[bool]{}
+	loads := func(tftp, image string) fact.Of[bool] {
+		k := copied{tftp, image}
+		if _, ok := known[k]; !ok {
+			known[k] = fact.Some(false)
+			if i, ok := images[image]; ok && (i.Diskless() || i.Statelite()) {
+				known[k] = loaded(s.On.Loads(tftp, i, s.On.Packed(i).At))
+			}
+		}
+		return known[k]
+	}
+	for _, n := range nodes {
+		h, ok := heard[n.Name]
+		if !ok {
+			gone := reason.New(reason.NoNode, "")
+			p.Nodes[n.Name] = rollout.Placed{Assigned: fact.Unknown[string](gone), Boots: fact.Unknown[string](gone), Loads: fact.Unknown[bool](gone)}
+			continue
+		}
+		boot := s.On.BootFile(n.TFTP, cluster.Node{Name: n.Name, Netboot: h.Netboot})
+		at := rollout.Placed{Assigned: fact.Some(h.Assigned), Boots: boot.Image, Loads: fact.Some(false)}
+		if image, ok := boot.Image.Get(); ok {
+			at.Loads = loads(n.TFTP, image)
+		}
+		if n.To != "" {
+			at.Has = loads(n.TFTP, n.To)
+			p.Loading[n.To] = p.Loading[n.To] || !fact.Is(at.Has, true)
+		}
+		p.Nodes[n.Name] = at
+		for _, image := range []string{n.To, n.Had} {
+			if image == "" || p.Fine[image] || p.Wrong[image] != nil {
+				continue
+			}
+			if err := s.check(ctx, images, image); err != nil {
+				p.Wrong[image] = err
+			} else {
+				p.Fine[image] = true
+			}
+		}
+	}
+	if !slices.Contains(slices.Collect(maps.Values(p.Loading)), true) {
+		return p, nil
+	}
+	// The kernel of an image is to be written over. Whoever loads it just now would get half
+	// of the one and half of the other.
+	everyone, err := s.On.Heard(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	for image, missing := range p.Loading {
+		p.Loading[image] = missing && slices.ContainsFunc(slices.Collect(maps.Values(everyone)), func(h xcat.Heard) bool {
+			return h.Assigned == image && s.On.Loading(h, now)
+		})
+	}
+	return p, nil
+}
+
+// loaded reads what a comparison of the kernels says.
+func loaded(err error) fact.Of[bool] {
+	var r *reason.Reason
+	switch {
+	case err == nil:
+		return fact.Some(true)
+	case errors.As(err, &r) && (r.Code == reason.OldKernel || r.Code == reason.NewKernel || r.Code == reason.NoKernel):
+		return fact.Some(false)
+	}
+	return fact.Unknown[bool](err)
+}
+
+// Power asks the BMCs.
+func (s *Site) Power(ctx context.Context, nodes []*rollout.Node) map[string]fact.Of[bool] {
+	some, of := make([]cluster.Node, len(nodes)), map[string]string{}
+	for i, n := range nodes {
+		some[i], of[n.Name] = cluster.Node{Name: n.Name, Mgt: n.Mgt}, n.Profile
+	}
+	return s.On.PowerOf(ctx, some, of)
+}
+
+// renamed calls the scheduler with the names that it has for nodes, and returns what it
+// says by those of xCAT.
+func (s *Site) renamed(nodes []*rollout.Node, call func(names []string) map[string]error) map[string]error {
+	of, all := map[string]string{}, make([]string, len(nodes))
+	for i, n := range nodes {
+		all[i] = s.On.QueueName(n.Name)
+		of[all[i]] = n.Name
+	}
+	failed := map[string]error{}
+	if len(all) > 0 {
+		for n, err := range call(all) {
+			failed[of[n]] = err
+		}
+	}
+	return failed
+}
+
+// Out takes nodes out of the scheduler.
+func (s *Site) Out(ctx context.Context, nodes []*rollout.Node, words string) map[string]error {
+	return s.renamed(nodes, func(all []string) map[string]error { return s.On.Slurm.Out(ctx, all, words) })
+}
+
+// Back gives them back.
+func (s *Site) Back(ctx context.Context, nodes []*rollout.Node) map[string]error {
+	return s.renamed(nodes, func(all []string) map[string]error { return s.On.Slurm.Back(ctx, all) })
+}
+
+// Assign gives nodes an osimage, when that is still the one that it was.
+func (s *Site) Assign(ctx context.Context, nodes []*rollout.Node, image string, fresh bool) map[string]error {
+	images, err := s.images(ctx)
+	if err == nil {
+		err = s.check(ctx, images, image)
+	}
+	if err != nil {
+		return each(nodes, err)
+	}
+	return s.On.Assign(ctx, names(nodes), image, fresh)
+}
+
+// ways are the commands that a site has in place of xCAT's, for nodes of one profile.
+func (s *Site) ways(profile string) settings.Power { return s.On.Files.Profile[profile].Power }
+
+// Startable reports whether a node can be started from here.
+func Startable(p settings.Power, mgt string) bool {
+	return len(p.Reboot) > 0 || len(p.On) > 0 || xcat.Starts(mgt)
+}
+
+// Start has nodes boot from the network.
+func (s *Site) Start(ctx context.Context, nodes []Start) map[string]error {
+	failed := map[string]error{}
+	of := map[string][]Start{} // By their profile.
+	within := map[string][]string{}
+	for _, n := range nodes {
+		if n.Within {
+			within[n.Profile] = append(within[n.Profile], n.Name)
+			continue
+		}
+		of[n.Profile] = append(of[n.Profile], n)
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	add := func(some map[string]error) {
+		mu.Lock()
+		defer mu.Unlock()
+		maps.Copy(failed, some)
+	}
+	for profile, some := range within {
+		// It answers before it goes down, and does that a moment later.
+		line := "nohup sh -c " + xcat.Quote("sleep 3; "+s.On.Files.Profile[profile].WhenBMCSilent) + " >/dev/null 2>&1 &"
+		wg.Go(func() {
+			for n, a := range s.On.Shell(ctx, some, line, time.Minute) {
+				if is, ok := a.Get(); !ok {
+					add(map[string]error{n: reason.New(reason.TooSlow, "ssh")}) // It may have been told.
+				} else if is.Exit != 0 {
+					add(map[string]error{n: reason.New(reason.Refused, is.Last())})
+				}
+			}
+		})
+	}
+	var plain []xcat.Target
+	for profile, some := range of {
+		if p := s.ways(profile); len(p.Reboot)+len(p.On)+len(p.Netboot) > 0 {
+			wg.Go(func() { add(s.custom(ctx, some, p)) })
+			continue
+		}
+		for _, n := range some {
+			plain = append(plain, xcat.Target{Name: n.Name, Mgt: n.Mgt, UEFI: n.UEFI})
+		}
+	}
+	if len(plain) > 0 {
+		wg.Go(func() { add(s.On.XCAT.Start(ctx, plain)) })
+	}
+	wg.Wait()
+	return failed
+}
+
+// custom starts nodes with the commands of the site. Where it has none, it is xCAT's.
+func (s *Site) custom(ctx context.Context, nodes []Start, p settings.Power) map[string]error {
+	failed := map[string]error{}
+	boot := []string{s.On.Root + "/bin/rpower", "{nodes}", "boot"}
+	order := func(command []string, which func(n Start) bool) {
+		var some []string
+		for _, n := range nodes {
+			if failed[n.Name] == nil && which(n) {
+				some = append(some, n.Name)
+			}
+		}
+		if len(some) == 0 {
+			return
+		}
+		if len(command) == 0 {
+			command = boot
+		}
+		maps.Copy(failed, s.On.Order(ctx, some, command))
+	}
+	if len(p.Netboot) > 0 {
+		order(p.Netboot, func(Start) bool { return true })
+		for n, err := range failed { // They were not told to restart, for certain.
+			failed[n] = reason.New(reason.Refused, err.Error())
+		}
+	}
+	order(p.Reboot, func(n Start) bool { return fact.Is(n.On, true) })
+	order(p.On, func(n Start) bool { return !fact.Is(n.On, true) })
+	return failed
+}
+
+// Leave makes nodes ready to go down.
+func (s *Site) Leave(ctx context.Context, nodes []*rollout.Node) map[string]error {
+	return s.walk(ctx, nodes, func(p settings.Profile) []string { return p.Leave })
+}
+
+// Prepare makes nodes ready to work.
+func (s *Site) Prepare(ctx context.Context, nodes []*rollout.Node) map[string]error {
+	return s.walk(ctx, nodes, func(p settings.Profile) []string { return p.Steps })
+}
+
+func (s *Site) walk(ctx context.Context, nodes []*rollout.Node, steps func(settings.Profile) []string) map[string]error {
+	of := map[string][]string{}
+	for _, n := range nodes {
+		of[n.Profile] = append(of[n.Profile], n.Name)
+	}
+	failed := map[string]error{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for profile, some := range of {
+		wg.Go(func() {
+			got := s.steps().Do(ctx, some, steps(s.On.Files.Profile[profile]))
+			mu.Lock()
+			defer mu.Unlock()
+			maps.Copy(failed, got)
+		})
+	}
+	wg.Wait()
+	return failed
+}
+
+// Hook runs the hooks for a time. An error is one that has to be known: where a hook
+// decides, that it has not passed.
+func (s *Site) Hook(ctx context.Context, c Call) error {
+	var last error
+	call := hook.Call{ID: c.ID, On: c.On, Host: s.Host, Task: s.Task, Kind: s.Kind, By: s.By, Image: s.Image, Nodes: c.Nodes, Result: c.Result, Code: c.Why.Code, About: c.Why.About}
+	err := hook.Run(ctx, s.On.Run, s.On.Env, hook.Set(s.On.Files.Hook, c.On, s.Kind), call, s.Output, func(text string) error {
+		last = reason.New(reason.Refusal, text)
+		return nil
+	})
+	if err == nil && c.On != rollout.Before && c.On != rollout.CanaryDone {
+		return last // It decides nothing, and is only written down.
+	}
+	return err
+}
+
+// Hooks are the times that a site has hooks for.
+func Hooks(all []settings.Hook, kind string) map[string]bool {
+	at := map[string]bool{}
+	for _, on := range []string{rollout.Before, rollout.CanaryDone, rollout.NodeFailed, rollout.Done, rollout.Stopped} {
+		at[on] = len(hook.Set(all, on, kind)) > 0
+	}
+	return at
+}
+
+var _ Cluster = (*Site)(nil)

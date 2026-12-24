@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -46,7 +47,8 @@ type Crew struct {
 	Nodes  Shell
 	Here   run.Runner // For the commands that run on this machine, with Env.
 	Env    []string
-	SSH    string // The options that ssh is given, for the same.
+	SSH    string   // The options that ssh is given, for the same.
+	Keep   *os.File // Stays open in them, as run.Cmd has it.
 	Steps  map[string]settings.Step
 	Script func(step string) ([]byte, error) // The script of a step, as it was when the task began.
 	Log    io.Writer                         // Gets what the commands say.
@@ -203,7 +205,7 @@ func (w *walk) act(name string, s settings.Step, nodes []string) map[string]xcat
 			}
 			args = append(args, strings.NewReplacer("{nodes}", strings.Join(nodes, ","), "{ssh_options}", w.SSH).Replace(a))
 		}
-		r, err := w.Here.Run(w.ctx, run.Cmd{Args: args, Env: w.Env, Timeout: limit})
+		r, err := w.Here.Run(w.ctx, run.Cmd{Args: args, Env: w.Env, Timeout: limit, Keep: w.Keep})
 		a := xcat.Answer{Said: strings.Split(strings.TrimSpace(r.Stdout+r.Stderr), "\n")}
 		if err != nil {
 			a.Exit = 1

@@ -2,6 +2,7 @@
 package hook
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -33,6 +34,8 @@ type Call struct {
 	Image  string   `json:"image,omitempty"`
 	Nodes  []string `json:"nodes,omitempty"`
 	Result string   `json:"result,omitempty"`
+	Code   string   `json:"code,omitempty"` // Why, as the events of a task have it.
+	About  string   `json:"about,omitempty"`
 }
 
 // Set returns the hooks for a time and a kind of task.
@@ -51,8 +54,9 @@ func Set(all []settings.Hook, on, kind string) []settings.Hook {
 // Run runs hooks one after the other. The first one that has to pass and does not
 // ends it. say is given what went wrong with one that need not.
 func Run(ctx context.Context, r run.Runner, env []string, hooks []settings.Hook, c Call, out io.Writer, say func(string) error) error {
+	id := cmp.Or(c.ID, c.Task+":"+c.On)
 	for i, h := range hooks {
-		c.Type, c.Format, c.ID = "hook", format, fmt.Sprintf("%s:%s:%d", c.Task, c.On, i)
+		c.Type, c.Format, c.ID = "hook", format, fmt.Sprintf("%s:%d", id, i)
 		text, err := json.Marshal(c)
 		if err != nil {
 			return err

@@ -295,7 +295,7 @@ func TestWhatNodesHadBefore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for n, want := range map[string]Past{"n1": {true, "t1", "a.0", "a.9", "id-9"}, "n2": {true, "t2", "a.1", "a.1", ""}, "n3": {}} {
+	for n, want := range map[string]Past{"n1": {true, "t1", "t1", "a.0", "a.9", "id-9"}, "n2": {true, "t2", "t2", "a.1", "a.1", ""}, "n3": {}} {
 		if got[n] != want {
 			t.Errorf("%s: got %+v, want %+v", n, got[n], want)
 		}

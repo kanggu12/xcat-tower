@@ -94,7 +94,8 @@ func (s *Store) Holds(but string) (map[string]Hold, error) {
 
 // Past is what the tasks from before say about a node.
 type Past struct {
-	Seen bool // One of them has seen it run an image.
+	Seen bool   // One of them has seen it run an image.
+	By   string // The last one that has.
 	// Of the last one that has given it another image, and has ended. Had is what it was
 	// assigned until then, and Ran what it ran.
 	Task, Had, Ran, RanID string
@@ -123,7 +124,9 @@ func (s *Store) Past() (map[string]Past, error) {
 		for i := range p.Nodes {
 			n := &p.Nodes[i]
 			b := all[n.Name]
-			b.Seen = b.Seen || n.Ran != "" && !n.Disk
+			if !b.Seen && n.Ran != "" && !n.Disk {
+				b.Seen, b.By = true, id
+			}
 			at := r.Nodes[n.Name].State
 			if b.Task == "" && p.Assign && r.Result != "" && at.Final() && at != rollout.Skipped {
 				b.Task, b.Had, b.Ran, b.RanID = id, n.Had, n.Ran, n.RanID

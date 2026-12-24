@@ -198,6 +198,11 @@ func (s *Store) Task(id string) (*Task, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(events) == 0 { // Its records can have been deleted since the plan was read.
+		if _, err := os.Lstat(s.path(at, "plan.json")); err != nil {
+			return nil, err
+		}
+	}
 	t.State = task.Fold(events)
 	return t, nil
 }

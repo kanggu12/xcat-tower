@@ -488,6 +488,11 @@ func (a *app) launch(q *request, files map[string][]byte) error {
 	if err != nil {
 		return err
 	}
+	// Records grow only here, so here is where old ones go. The task goes on without that.
+	now := time.Now()
+	if err := q.records.Trim(now.AddDate(0, 0, -q.s.Files.State.KeepDays), now); err != nil {
+		fmt.Fprintln(a.err, "xcat-tower: "+words.T("task.trim", err))
+	}
 	if q.detach {
 		return a.begun(q.c, p)
 	}

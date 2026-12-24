@@ -1,0 +1,193 @@
+// Package xcat is the only one that calls xCAT's commands and reads its files.
+package xcat
+
+import (
+	"context"
+	"encoding/csv"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/kanggu12/xcat-tower/internal/core/cluster"
+	"github.com/kanggu12/xcat-tower/internal/machine/run"
+)
+
+// answer is how long a command that only reads xCAT's database may take. The
+// daemon answers one of these in well under a second; a daemon that is stuck
+// does not answer at all.
+const answer = 30 * time.Second
+
+// XCAT is an xCAT installation on this machine.
+type XCAT struct {
+	Root string // "/opt/xcat"
+	Run  run.Runner
+	Env  []string // The environment of every command.
+	// Zone is where the times in xCAT's database are read: it writes the local
+	// time of the management node without saying so.
+	Zone *time.Location
+}
+
+// Environ is the environment xCAT's commands are given, made from this
+// program's own. They need XCATROOT, and sudo's PATH may lack their folders.
+func Environ(root string, own []string) []string {
+	env := []string{
+		"XCATROOT=" + root,
+		"PATH=" + root + "/bin:" + root + "/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"LC_ALL=C", // Their words are read here, and Perl warns about a missing locale.
+	}
+	for _, e := range own {
+		name, _, _ := strings.Cut(e, "=")
+		switch {
+		// Which daemon and which user it is stays as the administrator set it.
+		case name == "HOME", name == "USER", name == "LOGNAME", name == "PERL5LIB",
+			name == "XCATHOST", name == "XCATCFG", name == "SSH_AUTH_SOCK":
+			env = append(env, e)
+		}
+	}
+	return env
+}
+
+// call runs one of xCAT's commands and returns what it answered.
+func (x *XCAT) call(ctx context.Context, limit time.Duration, name string, args ...string) (string, error) {
+	path := x.Root + "/bin/" + name
+	r, err := x.Run.Run(ctx, run.Cmd{Args: append([]string{path}, args...), Env: x.Env, Timeout: limit})
+	return r.Stdout, err
+}
+
+var nodeAttrs = []string{"arch", "groups", "mgt", "netboot", "nodetype", "provmethod", "servicenode", "status", "statustime", "xcatmaster"}
+
+// Nodes returns every node, in the order of xCAT.
+func (x *XCAT) Nodes(ctx context.Context) ([]cluster.Node, error) {
+	// A list that was cut short looks like a smaller cluster. nodels lists the
+	// names by another way through xCAT, and both have to agree.
+	type names struct {
+		all []string
+		err error
+	}
+	second := make(chan names, 1)
+	go func() {
+		out, err := x.call(ctx, answer, "nodels")
+		second <- names{strings.Fields(out), err}
+	}()
+	out, err := x.call(ctx, answer, "lsdef", "-t", "node", "-l", "-i", strings.Join(nodeAttrs, ","))
+	list := <-second
+	if err = errors.Join(err, list.err); err != nil {
+		return nil, err
+	}
+	objects, err := stanzas(out, nodeAttrs)
+	if err != nil {
+		return nil, err
+	}
+	nodes := make([]cluster.Node, 0, len(objects))
+	defined := make([]string, 0, len(objects))
+	for _, o := range objects {
+		// With -i every attribute is printed, set or not. One that is missing means
+		// that the answer ends in the middle of this node.
+		if len(o.attrs) != len(nodeAttrs) {
+			return nil, fmt.Errorf("lsdef: the answer about %s is not complete", o.name)
+		}
+		n, err := x.node(o)
+		if err != nil {
+			return nil, err
+		}
+		nodes, defined = append(nodes, n), append(defined, o.name)
+	}
+	slices.Sort(defined)
+	slices.Sort(list.all)
+	if !slices.Equal(defined, list.all) {
+		return nil, fmt.Errorf("lsdef names %d nodes and nodels %d: not the same list", len(defined), len(list.all))
+	}
+	return nodes, nil
+}
+
+func (x *XCAT) node(o object) (cluster.Node, error) {
+	n := cluster.Node{
+		Name: o.name, Groups: list(o.attrs["groups"]), Arch: o.attrs["arch"], Mgt: o.attrs["mgt"],
+		Netboot: o.attrs["netboot"], Assigned: o.attrs["provmethod"], Status: o.attrs["status"],
+		ServiceNode: o.attrs["servicenode"], NodeType: o.attrs["nodetype"],
+	}
+	if n.ServiceNode == "" {
+		n.ServiceNode = o.attrs["xcatmaster"]
+	}
+	if at := o.attrs["statustime"]; at != "" {
+		t, err := time.ParseInLocation("01-02-2006 15:04:05", at, x.zone())
+		if err != nil {
+			return n, fmt.Errorf("lsdef: %s has the status time %q", o.name, at)
+		}
+		n.StatusAt = t
+	}
+	return n, nil
+}
+
+func (x *XCAT) zone() *time.Location {
+	if x.Zone == nil {
+		return time.Local
+	}
+	return x.Zone
+}
+
+// list cuts a value of names with commas between them.
+func list(value string) []string {
+	return strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' })
+}
+
+var imageAttrs = []string{"addkcmdline", "osarch", "osvers", "profile", "provmethod", "rootimgdir"}
+
+// Images returns every osimage definition, in the order of xCAT.
+func (x *XCAT) Images(ctx context.Context) ([]cluster.Image, error) {
+	out, err := x.call(ctx, answer, "lsdef", "-t", "osimage", "-l", "-i", strings.Join(imageAttrs, ","))
+	if err != nil {
+		return nil, err
+	}
+	objects, err := stanzas(out, imageAttrs)
+	if err != nil {
+		return nil, err
+	}
+	images := make([]cluster.Image, 0, len(objects))
+	for _, o := range objects {
+		images = append(images, cluster.Image{
+			Name: o.name, Provmethod: o.attrs["provmethod"], Profile: o.attrs["profile"], Arch: o.attrs["osarch"],
+			OS: o.attrs["osvers"], RootImgDir: o.attrs["rootimgdir"], KernelArgs: o.attrs["addkcmdline"],
+		})
+	}
+	return images, nil
+}
+
+// Site returns the site table: the settings of the whole cluster.
+func (x *XCAT) Site(ctx context.Context) (map[string]string, error) {
+	out, err := x.call(ctx, answer, "tabdump", "site")
+	if err != nil {
+		return nil, err
+	}
+	rows, err := csv.NewReader(strings.NewReader(out)).ReadAll()
+	if err != nil {
+		return nil, fmt.Errorf("tabdump site: %w", err)
+	}
+	if len(rows) == 0 || !slices.Equal(rows[0], []string{"#key", "value", "comments", "disable"}) {
+		return nil, errors.New("tabdump site: not the columns that were expected")
+	}
+	site := make(map[string]string, len(rows))
+	for _, r := range rows[1:] {
+		// A row that is switched off is as if it were not there.
+		if off := strings.ToLower(r[3]); off != "" && off != "0" && off != "no" {
+			continue
+		}
+		site[r[0]] = r[1]
+	}
+	return site, nil
+}
+
+// Version returns xCAT's version, "2.20.1".
+func (x *XCAT) Version(ctx context.Context) (string, error) {
+	out, err := x.call(ctx, answer, "lsxcatd", "-v")
+	if err != nil {
+		return "", err
+	}
+	f := strings.Fields(out)
+	if len(f) < 2 || f[0] != "Version" {
+		return "", fmt.Errorf("lsxcatd: cannot read %q", strings.TrimSpace(out))
+	}
+	return f[1], nil
+}

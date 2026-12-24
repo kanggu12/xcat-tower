@@ -64,6 +64,35 @@ func (a Ident) Same(b Ident) bool {
 	return a.Born.Equal(b.Born)
 }
 
+// Deletion is what is kept about an image while it is deleted, and after. It is written
+// before anything is done to the image, with what somebody was shown of it. It is no
+// part of the Record: that one is the proof that this program made an image, and other
+// images are deleted, too.
+type Deletion struct {
+	Format int    `json:"format"`
+	Name   string `json:"name"`
+	Folder string `json:"folder"` // Its rootimgdir.
+	Ident
+	ID    string    `json:"id,omitempty"` // IMAGEUUID. It is in one of the first files that go.
+	Files []string  `json:"files,omitempty"`
+	In    int       `json:"in,omitempty"` // How many things there were right in its rootimg.
+	Task  string    `json:"task,omitempty"`
+	By    string    `json:"by,omitempty"`
+	At    time.Time `json:"at,omitzero"`
+	Began time.Time `json:"began,omitzero"` // From here on, files of it can be missing.
+	Gone  time.Time `json:"gone,omitzero"`
+}
+
+// Half reports whether an image can be neither used nor taken for deleted.
+func (d *Deletion) Half() bool { return d != nil && !d.Began.IsZero() && d.Gone.IsZero() }
+
+// PackedAs are the files that packimage makes, in the order that xCAT looks for them. It
+// takes the first that is there, also when one of the others is newer.
+var PackedAs = []string{"rootimg.cpio.gz", "rootimg.cpio.xz", "rootimg.tar.gz", "rootimg.tar.xz", "rootimg.sfs", "rootimg.gz"}
+
+// Statelite is the one that liteimg makes.
+const Statelite = "rootimg-statelite.gz"
+
 // File is one of the files that nodes load.
 type File struct {
 	Name string    `json:"name"`

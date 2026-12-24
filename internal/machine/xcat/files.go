@@ -18,6 +18,7 @@ import (
 
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
+	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/visible"
 	"github.com/kanggu12/xcat-tower/internal/machine/run"
@@ -193,10 +194,6 @@ type Packed struct {
 	Name string          // The osimage that it was packed for, as its own files have it, or "".
 }
 
-// packedNames are the files packimage makes, in the order that xCAT looks for them.
-// It takes the first that is there, also when one of the others is newer.
-var packedNames = []string{"rootimg.cpio.gz", "rootimg.cpio.xz", "rootimg.tar.gz", "rootimg.tar.xz", "rootimg.sfs", "rootimg.gz"}
-
 // info is where an image has its number.
 const info = "opt/xcat/xcatinfo"
 
@@ -228,9 +225,9 @@ func (x *XCAT) Packed(i cluster.Image) Packed {
 	if !filepath.IsAbs(i.RootImgDir) {
 		return Packed{ID: fact.Unknown[string](reason.New(reason.ImageFolder, i.RootImgDir))}
 	}
-	names := packedNames
+	names := image.PackedAs
 	if i.Statelite() { // It can be in the same folder as an image that is not.
-		names = []string{"rootimg-statelite.gz"}
+		names = []string{image.Statelite}
 	}
 	var p Packed
 	open := false // Whether the web server can read it.

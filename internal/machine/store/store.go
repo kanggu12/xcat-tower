@@ -46,7 +46,7 @@ func Open(dir string, read bool) (*Store, error) {
 		return s, nil
 	}
 	if !read {
-		for _, d := range []string{dir, s.path("tasks"), s.path("images")} {
+		for _, d := range []string{dir, s.path("tasks"), s.path("images"), s.path("deletions")} {
 			if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 				return nil, err
 			}

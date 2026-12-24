@@ -141,6 +141,11 @@ const (
 	Rejected        = "rejected"         // About: what a build.done hook said about an image.
 	Unfinished      = "unfinished"       // About: an image that is not whole, or that nobody has checked.
 	NotFirst        = "not-first"        // About: a node that is to go first, and cannot take part.
+	Taken           = "taken"            // About: the tasks that have some of the nodes, and which.
+	OneGo           = "one-go"           // About: a task that cannot be paused or gone on with.
+	AtWork          = "at-work"          // About: a task that has not stopped.
+	GoesBack        = "goes-back"        // About: a task that was aborted, and is on its way back.
+	GaveNone        = "gave-none"        // About: a task that has not given nodes an osimage.
 	WayBack         = "way-back"         // About: the tasks before which nodes ran an image.
 	Other           = "error"            // About: the words of whatever failed.
 )

@@ -95,9 +95,9 @@ func TestTasksAndHistory(t *testing.T) {
 		"a.3": {Name: "a.3", Recipe: "a", At: noon.Add(2 * time.Second), Whole: noon},
 		"a.4": {Name: "a.4", Recipe: "a", At: noon.Add(3 * time.Second), Whole: noon, Checked: noon},
 	}, ""), map[string]*image.Deletion{"a.3": {Began: noon, Gone: noon}, "a.4": {Began: noon}, "r.1": {}}, noon.Add(time.Hour))
-	want := `  TASK  DOES   OSIMAGE  STATE        BEGAN  BY  AT
-+ t7    build  r.1      running  1 min ago  me  genimage
-# t7    build  r.1      done     1 min ago  me
+	want := `  TASK  DOES   OSIMAGE  NODES  STATE        BEGAN  BY  AT
++ t7    build  r.1             running  1 min ago  me  genimage
+# t7    build  r.1             done     1 min ago  me
   OSIMAGE  STATE              MADE  SIZE  KERNEL  BY  NOTE
 ! a.4      half gone    59 min ago
   a.3      deleted      59 min ago

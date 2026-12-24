@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/rollout"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/front/mark"
 )
@@ -21,6 +22,10 @@ func TestEveryTextIsUsed(t *testing.T) {
 	}
 	for w := mark.Going; w <= mark.Held; w++ {
 		used["task."+w.String()] = true
+	}
+	for _, s := range []rollout.State{rollout.Draining, rollout.Assigning, rollout.Leaving, rollout.Booting, rollout.Halting, rollout.Checking, rollout.Returning,
+		rollout.Undoing, rollout.Mending, rollout.Held, rollout.Failed, rollout.Skipped, rollout.Waiting} {
+		used["roll."+string(s)] = true
 	}
 	for _, fit := range []string{"ready", "rejected", "unchecked", "unfinished", "deleted", "half-gone"} { // As report.Fitness has them.
 		used["build."+fit] = true
@@ -38,7 +43,7 @@ func TestEveryTextIsUsed(t *testing.T) {
 		}
 	}
 	call := regexp.MustCompile(`words\.[TN]\(\s*"([^"]+)"`)
-	table := regexp.MustCompile(`"((?:key|help|sort)\.[a-z-]+)"`) // The screen has these in tables.
+	table := regexp.MustCompile(`"((?:key|help|sort|roll|at)\.[a-z.-]+)"`) // These are in tables, or are given to something.
 	err := filepath.WalkDir("..", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 			return err

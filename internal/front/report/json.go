@@ -228,6 +228,7 @@ type Result struct {
 	Task    string         `json:"task,omitempty"`
 	Changed *bool          `json:"changed,omitempty"`     // For a command that can change something.
 	BootNo  int            `json:"boot_unread,omitempty"` // How many nodes have a boot file that was not read.
+	Counts  map[string]int `json:"counts,omitempty"`      // How many nodes of a task are in each state.
 }
 
 // Result writes the last line. v and err may be nil.

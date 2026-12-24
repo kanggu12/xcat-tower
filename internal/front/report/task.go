@@ -84,7 +84,11 @@ func (t Text) Step(s task.Step, going bool, now time.Time) string {
 
 // Task is the first line about a task.
 func (t Text) Task(p task.Plan) {
-	fmt.Fprintln(t.W, strings.Join(append([]string{p.ID, p.Kind}, p.Images...), "  "))
+	parts := append([]string{p.ID, p.Kind}, p.Images...)
+	if p.Nodes > 0 {
+		parts = append(parts, words.N("head.nodes", p.Nodes))
+	}
+	fmt.Fprintln(t.W, strings.Join(parts, "  "))
 }
 
 // Ended is the last line about a task, once nobody works at it any more.
@@ -122,10 +126,17 @@ func (t Text) Tasks(all []*store.Task, now time.Time) {
 		if k.Err != nil {
 			what = strings.TrimPrefix(what+": "+words.Why(k.Err), ": ")
 		}
-		rows = append(rows, []string{mark.OfTask(Went(k), t.ASCII) + " " + k.ID, k.Kind, strings.Join(k.Images, " "),
+		if k.Of != "" {
+			what = strings.TrimPrefix(what+"  "+words.T("tasks.of", k.Of), "  ")
+		}
+		count := ""
+		if k.Nodes > 0 {
+			count = words.Count(k.Nodes)
+		}
+		rows = append(rows, []string{mark.OfTask(Went(k), t.ASCII) + " " + k.ID, k.Kind, strings.Join(k.Images, " "), count,
 			words.T("task." + Went(k).String()), Ago(now.Sub(k.At)), k.By, what})
 	}
-	table(t.W, "", []column{{"  " + words.T("col.task"), false}, {words.T("col.does"), false}, {words.T("col.image"), false},
+	table(t.W, "", []column{{"  " + words.T("col.task"), false}, {words.T("col.does"), false}, {words.T("col.image"), false}, {words.T("col.nodes"), true},
 		{words.T("col.state"), false}, {words.T("col.began"), true}, {words.T("col.by"), false}, {words.T("col.at"), false}}, rows)
 }
 
@@ -322,8 +333,10 @@ func (l Lines) Task(k *store.Task) {
 		Ended  *time.Time `json:"ended"`
 		Why    *why       `json:"why"`
 		Note   string     `json:"note,omitempty"`
+		Nodes  int        `json:"nodes,omitempty"`
+		Of     string     `json:"of,omitempty"` // The task that it does again or takes back.
 		Steps  []part     `json:"steps"`
-	}{"task", k.ID, k.Kind, Went(k).String(), k.Images, k.By, k.Host, k.At, moment(k.Ended), whyOf(k.Err), k.Note, steps})
+	}{"task", k.ID, k.Kind, Went(k).String(), k.Images, k.By, k.Host, k.At, moment(k.Ended), whyOf(k.Err), k.Note, k.Nodes, k.Of, steps})
 }
 
 // moment is null for a time that has not come.

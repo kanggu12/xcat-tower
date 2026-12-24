@@ -111,7 +111,7 @@ runs. --without leaves out nodes that do not answer.`,
 				}
 				return nil
 			}
-			if !yes && !a.confirm(c.Context()) {
+			if !yes && a.ask(c.Context(), words.T("prune.ask")) != "yes" {
 				fmt.Fprintln(a.out, words.T("prune.no"))
 				a.exit = exitDone
 				return nil
@@ -129,9 +129,9 @@ runs. --without leaves out nodes that do not answer.`,
 	return c
 }
 
-// confirm asks whether to go on. Only the whole word is a yes.
-func (a *app) confirm(ctx context.Context) bool {
-	fmt.Fprint(a.out, words.T("prune.ask"))
+// ask asks something and returns what was typed, or "" when nobody answers any more.
+func (a *app) ask(ctx context.Context, what string) string {
+	fmt.Fprint(a.out, what)
 	said := make(chan string, 1)
 	go func() {
 		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
@@ -143,10 +143,13 @@ func (a *app) confirm(ctx context.Context) bool {
 	}()
 	select {
 	case word := <-said:
-		return word == "yes" && ctx.Err() == nil
+		if ctx.Err() != nil {
+			return ""
+		}
+		return word
 	case <-ctx.Done():
 		fmt.Fprintln(a.out)
-		return false
+		return ""
 	}
 }
 

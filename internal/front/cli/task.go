@@ -26,6 +26,7 @@ import (
 
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/rollout"
 	"github.com/kanggu12/xcat-tower/internal/core/settings"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
 	"github.com/kanggu12/xcat-tower/internal/engine/build"
@@ -99,8 +100,9 @@ type request struct {
 	m       *build.Maker
 	plan    task.Plan
 	order   build.Order
-	script  []byte // nil: there is none.
-	runs    string // What it is called.
+	script  []byte        // nil: there is none.
+	runs    string        // What it is called.
+	nodes   *rollout.Plan // What is done to nodes, or nil.
 	detach  bool
 }
 
@@ -480,7 +482,7 @@ func (a *app) start(q *request, r *image.Record) error {
 
 // launch starts the process of a task, and follows it unless nobody waits for it.
 func (a *app) launch(q *request, files map[string][]byte) error {
-	p, err := work.Start(q.records, q.plan, files, nil, os.Environ(), func(p task.Plan) error {
+	p, err := work.Start(q.records, q.plan, files, q.nodes, os.Environ(), func(p task.Plan) error {
 		return q.records.Note(store.Entry{At: p.At, By: p.By, Host: p.Host, Command: p.Command, Task: p.ID, Images: p.Images})
 	})
 	if err != nil {
@@ -505,6 +507,11 @@ func (a *app) follow(c *cobra.Command, records *store.Store, id string, output b
 	}
 	if err != nil {
 		return err
+	}
+	if p, err := records.Nodes(id); err != nil {
+		return err
+	} else if p != nil {
+		return a.trail(c, records, first, p, output, 0)
 	}
 	changed := name(c) != "attach" // It only looks.
 	var v work.View
@@ -726,6 +733,11 @@ func (a *app) abort() *cobra.Command {
 			case !k.Alive():
 				return reason.New(reason.NotAtWork, id)
 			}
+			if p, err := records.Nodes(id); err != nil {
+				return err
+			} else if p != nil { // There can be nodes that have to go back.
+				return a.tell(c, records, k, rollout.Abort, nil)
+			}
 			if err := records.Note(store.Entry{At: time.Now().UTC(), By: by, Host: a.host, Command: a.args, Task: id, Images: k.Images}); err != nil {
 				return err
 			}
@@ -940,6 +952,13 @@ func (a *app) do(ctx context.Context, s *site.Site, records *store.Store, r *sto
 	if err != nil {
 		return err
 	}
+	nodes, err := records.Nodes(id)
+	if err != nil {
+		return err
+	}
+	if nodes != nil {
+		return a.noted(records, id, a.roller(ctx, s, records, r, k, nodes))
+	}
 	if k.Kind == task.Prune {
 		return a.noted(records, id, a.spared(ctx, s, records, r, k))
 	}
@@ -982,8 +1001,13 @@ func (a *app) do(ctx context.Context, s *site.Site, records *store.Store, r *sto
 
 // noted writes down how a task has ended.
 func (a *app) noted(records *store.Store, id string, err error) error {
-	if k, bad := records.Task(id); bad == nil {
-		err = errors.Join(err, records.Note(store.Entry{At: time.Now().UTC(), By: k.By, Host: a.host, Task: id, Images: k.Images, Result: k.Result}))
+	k, bad := records.Task(id)
+	if bad != nil {
+		return err
+	}
+	how := cmp.Or(k.Result, k.Phase)
+	if how == task.OK || how == task.Broke || how == task.Stopped || how == string(rollout.Paused) || how == string(rollout.Resting) {
+		err = errors.Join(err, records.Note(store.Entry{At: time.Now().UTC(), By: k.By, Host: a.host, Task: id, Images: k.Images, Result: how}))
 	}
 	return err
 }

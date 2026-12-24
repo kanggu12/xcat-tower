@@ -1,0 +1,4 @@
+#node,os,arch,profile,provmethod,supportedarchs,nodetype,comments,disable
+"cn1","rocky9.9","x86_64","compute","rocky9.9-x86_64-netboot-compute",,,,
+"cn2","rocky9.9","x86_64","compute","rocky9.9-x86_64-netboot-compute",,,,
+"cn3","rocky9.9","x86_64","compute","rocky9.9-x86_64-netboot-compute.20261224-17",,,,

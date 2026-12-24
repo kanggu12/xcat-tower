@@ -70,6 +70,7 @@ const (
 	PostFailed      = "post-failed"      // About: the postscript, and what it returned.
 	NoPostscript    = "no-postscript"    // About: the postscript.
 	BootFailed      = "boot-failed"      // About: "".
+	StaysOff        = "stays-off"        // It was switched on, and its BMC says that it is off.
 	BMCSilent       = "bmc-silent"       // About: why.
 	WentSilent      = "went-silent"      // About: when its start was done.
 	NoTrace         = "no-trace"         // About: since when the logs were read.

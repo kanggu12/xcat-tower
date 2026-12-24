@@ -9,6 +9,7 @@
 package deploy
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -80,6 +81,10 @@ type Cluster interface {
 	Prepare(ctx context.Context, nodes []*rollout.Node) map[string]error
 	Hook(ctx context.Context, c Call) error
 
+	// Lost finds out why nodes have not come back that were restarted after some time. One
+	// that is not in it has left no trace.
+	Lost(ctx context.Context, nodes []*rollout.Node, since time.Time) map[string]error
+
 	// Left reports whether commands from before still change some of the nodes, and Keep has
 	// a file stay open in those that are run from here on.
 	Left(nodes []*rollout.Node) bool
@@ -126,6 +131,8 @@ const (
 	lone = 64
 	// rests is the time after a reading that could not be done at all.
 	rests = 10 * time.Second
+	// looks is how long it may take to find out why nodes have not come back.
+	looks = 20 * time.Second
 )
 
 // Run works at the task until it has ended or stopped, or ctx has. An error is about the
@@ -290,6 +297,39 @@ func (e *Engine) add(v task.Event) error {
 	return nil
 }
 
+// lost adds the event of nodes that have not come back, with what is known about each. It
+// is written down in one go with their failing: hooks are told it, too.
+func (e *Engine) lost(ctx context.Context, v task.Event) error {
+	nodes := make([]*rollout.Node, 0, len(v.Nodes))
+	since := e.Now()
+	for _, n := range v.Nodes {
+		nodes = append(nodes, e.of[n])
+		if at := e.run.Nodes[n].Since; at.Before(since) {
+			since = at
+		}
+	}
+	asks, stop := context.WithTimeout(ctx, looks) // Everything else waits for it.
+	defer stop()
+	known := e.Cluster.Lost(asks, nodes, since)
+	groups := map[task.Why][]string{}
+	for _, n := range v.Nodes {
+		is := task.Why{Code: v.Code, About: v.About}
+		if err := known[n]; err != nil {
+			is = why(err)
+		}
+		groups[is] = append(groups[is], n)
+	}
+	for _, is := range slices.SortedFunc(maps.Keys(groups), func(a, b task.Why) int {
+		return cmp.Or(cmp.Compare(a.Code, b.Code), cmp.Compare(a.About, b.About))
+	}) {
+		v.Nodes, v.Code, v.About = groups[is], is.Code, is.About
+		if err := e.add(v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // requests reads what somebody asks for.
 func (e *Engine) requests() error {
 	all, _ := e.Record.Requests() // Not to know it is no reason to stop.
@@ -311,7 +351,12 @@ func (e *Engine) next(ctx context.Context) (over bool, err error) {
 		}
 		s := rollout.Next(e.Plan, e.run, doing, e.world, e.Now())
 		for _, v := range s.Events {
-			if err := e.add(v); err != nil {
+			if v.What == task.Goes && v.Code == reason.NotBack {
+				err = e.lost(ctx, v)
+			} else {
+				err = e.add(v)
+			}
+			if err != nil {
 				return false, err
 			}
 		}

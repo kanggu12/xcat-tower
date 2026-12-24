@@ -5,6 +5,7 @@ package diagnose
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -119,9 +120,9 @@ func TestLook(t *testing.T) {
 		"no kernel":             {is: one{status: "powering-on", power: on, silent: true}, log: "nokernel.log", want: "file-refused 404 *"},
 		"no root image":         {is: one{status: "netbooting", power: on, silent: true}, log: "noroot.log", want: "file-refused 404 *"},
 		"a bad initrd": {is: one{status: "powering-on", power: on, silent: true, since: now.Add(-3 * time.Hour)}, log: "badinitrd.log", console: "badinitrd.console",
-			want: "kernel-silent; console-says *Unable to mount root fs on unknown-block(0,0)"},
+			want: "console-says *Unable to mount root fs on unknown-block(0,0); kernel-silent"},
 		"the site has a name for it": {is: one{status: "powering-on", power: on, silent: true, since: now.Add(-3 * time.Hour)}, log: "badinitrd.log", console: "badinitrd.console", rules: rules,
-			want: "kernel-silent; console-says it had no initrd(0,0)"},
+			want: "console-says it had no initrd(0,0); kernel-silent"},
 		"it is on its way":            {is: one{status: "powering-on", power: on, silent: true}, log: "badinitrd.log"},
 		"its console is from before":  {is: one{status: "powering-on", power: on, silent: true, since: now.Add(-3 * time.Hour)}, log: "badinitrd.log", console: "badinitrd.console", written: time.Hour, want: "kernel-silent"},
 		"another server starts it":    {is: one{status: "booted", power: on, silent: true, server: "sn1"}, want: "elsewhere sn1"},
@@ -165,6 +166,35 @@ func TestLook(t *testing.T) {
 				t.Errorf("got %q, want %q (%s, came to %s)", got, c.want, found[0].State, found[0].Start.Furthest())
 			}
 		})
+	}
+}
+
+// A node that a task has restarted, and that does not come back.
+func TestLost(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	for name, c := range map[string]struct{ log, console, want string }{
+		"no root image": {log: "noroot.log", want: "file-refused: 404 /install/netboot/rocky9.9/x86_64/r9.20261224-1/rootimg.cpio.gz"},
+		"a bad initrd":  {log: "badinitrd.log", console: "badinitrd.console", want: "console-says: "},
+		"no console":    {log: "badinitrd.log", want: "kernel-silent"},
+		"no trace":      {},
+	} {
+		root := t.TempDir()
+		ends := now.Add(-3 * time.Minute)
+		if c.log != "" {
+			put(t, filepath.Join(root, "var/log/messages"), shifted(t, c.log, ends), ends)
+		}
+		if c.console != "" {
+			put(t, filepath.Join(root, "var/log/consoles/c001"), read(t, c.console), ends)
+		}
+		d := Doctor{On: &one{Cluster: demo.New(now, 20)}, Set: settings.Default(), Now: func() time.Time { return now }, Root: root}
+		got := d.Lost(t.Context(), []string{"c001"}, now.Add(-time.Hour))["c001"]
+		if text := fmt.Sprint(got); c.want == "" && got != nil || !strings.HasPrefix(text, c.want) {
+			t.Errorf("%s: got %q", name, text)
+		}
+		// What was before it was restarted is of no use.
+		if got := d.Lost(t.Context(), []string{"c001"}, now.Add(-time.Minute)); len(got) != 0 && c.console == "" {
+			t.Errorf("%s: got %v from before", name, got)
+		}
 	}
 }
 

@@ -97,7 +97,7 @@ func (d *Doctor) Look(ctx context.Context, noderange string) (*look.View, []Find
 	if len(found) == 0 {
 		return v, nil, nil
 	}
-	d.logs(ctx, found, names)
+	d.logs(ctx, found, names, d.since(found))
 	touched, err := d.Records.Touched(names)
 	if err != nil {
 		return nil, nil, err
@@ -107,17 +107,7 @@ func (d *Doctor) Look(ctx context.Context, noderange string) (*look.View, []Find
 		if t, ok := touched[f.Name]; ok {
 			f.Touch = &t
 		}
-		f.Console, f.ConsoleErr = logs.Last(d.Root, d.Set.Diagnose.ConsoleDir, f.Name)
-		if c := f.Console; c != nil {
-			// A console that nobody writes to any more has what was wrong some other time.
-			begin := f.Since
-			if len(f.Start.Events) > 0 {
-				begin = f.Start.Events[0].At
-			}
-			if f.Old = c.At.Before(begin.Add(-5 * time.Second)); !f.Old {
-				f.Heard = boot.Find(c.Lines, d.Rules, len(f.Start.Events) == 0 || f.Start.Furthest() >= boot.Initrd)
-			}
-		}
+		d.console(f)
 	}
 	inner, err := d.inside(ctx, v, found)
 	if err != nil {
@@ -133,24 +123,47 @@ func (d *Doctor) Look(ctx context.Context, noderange string) (*look.View, []Find
 	return v, found, nil
 }
 
-// logs reads what the logs have about the last start of nodes.
-func (d *Doctor) logs(ctx context.Context, found []Finding, names []string) {
-	now := d.Now()
-	fail := func(err error) {
-		for i := range found {
-			found[i].LogsErr = err
+// Lost finds out what has become of nodes that were restarted at some time and have not
+// come back: what says most for each of which something is known.
+func (d *Doctor) Lost(ctx context.Context, names []string, since time.Time) map[string]error {
+	found := make([]Finding, len(names))
+	for i, n := range names {
+		found[i].Name, found[i].State = n, state.NoAnswer
+	}
+	d.logs(ctx, found, names, since)
+	all := map[string]error{}
+	for i := range found {
+		f := &found[i]
+		if d.console(f); f.Start.Furthest() == boot.Nowhere && len(f.Heard) == 0 {
+			continue // That there is nothing says nothing.
+		}
+		if causes := f.causes(inner{}); len(causes) > 0 {
+			all[f.Name] = causes[0]
 		}
 	}
-	who, err := d.On.Addresses(ctx, names)
-	if err != nil {
-		fail(err)
+	return all
+}
+
+// console reads what a node has written to its console since it started.
+func (d *Doctor) console(f *Finding) {
+	f.Console, f.ConsoleErr = logs.Last(d.Root, d.Set.Diagnose.ConsoleDir, f.Name)
+	c := f.Console
+	if c == nil {
 		return
 	}
-	site, err := d.On.Site(ctx)
-	if err != nil {
-		fail(err)
-		return
+	begin := f.Since
+	if len(f.Start.Events) > 0 {
+		begin = f.Start.Events[0].At
 	}
+	// One that nobody writes to any more has what was wrong some other time.
+	if f.Old = c.At.Before(begin.Add(-5 * time.Second)); !f.Old {
+		f.Heard = boot.Find(c.Lines, d.Rules, len(f.Start.Events) == 0 || f.Start.Furthest() >= boot.Initrd)
+	}
+}
+
+// since is from when on the logs have the last start of all nodes.
+func (d *Doctor) since(found []Finding) time.Time {
+	now := d.Now()
 	since := now
 	for _, f := range found {
 		at := f.StatusAt // xCAT hears of a start as soon as it makes one, or when the initrd runs.
@@ -170,7 +183,27 @@ func (d *Doctor) logs(ctx context.Context, found []Finding, names []string) {
 	if last := now.Add(-longest); since.Before(last) {
 		since = last
 	}
-	r := boot.NewReader(who, now)
+	return since
+}
+
+// logs reads what the logs have about the last start of nodes since then.
+func (d *Doctor) logs(ctx context.Context, found []Finding, names []string, since time.Time) {
+	fail := func(err error) {
+		for i := range found {
+			found[i].Since, found[i].LogsErr = since, err
+		}
+	}
+	who, err := d.On.Addresses(ctx, names)
+	if err != nil {
+		fail(err)
+		return
+	}
+	site, err := d.On.Site(ctx)
+	if err != nil {
+		fail(err)
+		return
+	}
+	r := boot.NewReader(who, d.Now())
 	_, err = logs.Read(ctx, d.Root, since, func(line string) time.Time { at, _ := r.When(line); return at }, r.Line)
 	size := sizes(site)
 	for i := range found {
@@ -307,17 +340,12 @@ func (f *Finding) causes(in inner) []error {
 			all = append(all, err)
 		}
 	}
-	wrong := func() {
+	wrong := func(quiet bool) {
 		for _, e := range f.Start.Wrong() {
 			// One that is on its way has always come to something last.
-			if !e.Quiet || f.State != state.Booting {
+			if e.Quiet == quiet && !(quiet && f.State == state.Booting) {
 				add(reason.New(e.Bad, e.What))
 			}
-		}
-	}
-	console := func() {
-		for _, h := range f.Heard {
-			add(reason.New(reason.ConsoleSays, cmp.Or(h.Says, h.Line)))
 		}
 	}
 	if r, ok := f.Running.Get(); ok {
@@ -326,7 +354,8 @@ func (f *Finding) causes(in inner) []error {
 		}
 		// What it is up with now is the start that the logs have, or an older one.
 		if f.Start.Heard().After(r.Since.Add(-early)) && f.Start.Furthest() >= boot.Services {
-			wrong()
+			wrong(false)
+			wrong(true)
 		}
 		add(in.step)
 		if q, ok := f.Queue.Get(); ok {
@@ -348,6 +377,10 @@ func (f *Finding) causes(in inner) []error {
 	if err := f.Power.Why(); err != nil && !errors.Is(err, fact.ErrNotAsked) { // Its BMC is silent, too.
 		add(reason.New(reason.BMCSilent, power(err)))
 	}
+	wrong(false)
+	for _, h := range f.Heard { // It says more than how far it came.
+		add(reason.New(reason.ConsoleSays, cmp.Or(h.Says, h.Line)))
+	}
 	switch f.Start.Furthest() {
 	case boot.Nowhere:
 		if f.State == state.Booting {
@@ -357,13 +390,12 @@ func (f *Finding) causes(in inner) []error {
 			add(reason.New(reason.NoTrace, f.Since.Local().Format("Jan 2 15:04")))
 		}
 	case boot.Done:
-		if wrong(); len(f.Start.Wrong()) == 0 {
+		if len(f.Start.Wrong()) == 0 {
 			add(reason.New(reason.WentSilent, f.Start.Heard().Local().Format("Jan 2 15:04")))
 		}
 	default:
-		wrong()
+		wrong(true)
 	}
-	console()
 	var on *reason.Reason
 	if err := f.BootErr(); f.Assigned != "" && !(errors.As(err, &on) && on.Code == reason.OnServiceN) { // As it would not start next time either.
 		add(err)

@@ -88,6 +88,7 @@ var texts = map[string]string{
 	"why.post-failed":        "a postscript has failed: %s",
 	"why.no-postscript":      "there is no postscript %s",
 	"why.boot-failed":        "xCAT was told that its start has failed",
+	"why.stays-off":          "it was switched on, and is off",
 	"why.bmc-silent":         "its BMC does not answer either: %s",
 	"why.went-silent":        "it had started by %s, and has stopped answering since",
 	"why.no-trace":           "the logs have no start of it since %s",

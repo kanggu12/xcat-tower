@@ -18,6 +18,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/rollout"
 	"github.com/kanggu12/xcat-tower/internal/core/settings"
+	"github.com/kanggu12/xcat-tower/internal/engine/diagnose"
 	"github.com/kanggu12/xcat-tower/internal/engine/hook"
 	"github.com/kanggu12/xcat-tower/internal/engine/ready"
 	"github.com/kanggu12/xcat-tower/internal/engine/site"
@@ -116,6 +117,23 @@ func (s *Site) Life(ctx context.Context, nodes []*rollout.Node) (map[string]Life
 		return nil, bad
 	}
 	return all, nil
+}
+
+// Lost finds out why nodes have not come back: from their BMCs, the logs and the consoles.
+func (s *Site) Lost(ctx context.Context, nodes []*rollout.Node, since time.Time) map[string]error {
+	rules, _ := s.On.Files.Rules() // A mistake in them is told where they are asked for.
+	d := diagnose.Doctor{On: s.On, Set: s.On.Files.Settings, Rules: rules, Now: time.Now}
+	var found map[string]error
+	var wg sync.WaitGroup
+	wg.Go(func() { found = d.Lost(ctx, names(nodes), since) })
+	power := s.Power(ctx, nodes)
+	wg.Wait()
+	for n, on := range power {
+		if fact.Is(on, false) { // Whatever it did before, nothing comes from it now.
+			found[n] = reason.New(reason.StaysOff, "")
+		}
+	}
+	return found
 }
 
 // site is xCAT's site table, which is read once.

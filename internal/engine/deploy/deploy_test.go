@@ -43,7 +43,7 @@ type box struct {
 	reason                string
 	jobs                  int
 	silent                bool // Its BMC.
-	off, hangs            bool
+	off, hangs            bool // It does not go down, or come back.
 	sick                  bool // It does not get ready.
 	restarts, readied     int
 }
@@ -57,6 +57,8 @@ type fake struct {
 	down   bool // xCAT does not.
 	asked  map[string]int
 	hooks  []Call
+	traces map[string]error // What the logs have about nodes that do not come back.
+	since  time.Time        // From when on they were read.
 	refuse map[string]error // What a hook says.
 	left   int              // How often something from before still runs.
 	// before is called before a node is restarted.
@@ -186,6 +188,9 @@ func (c *fake) Start(_ context.Context, nodes []Start) map[string]error {
 		}
 		b.restarts++
 		b.boot, b.runs, b.up = b.boot+1, b.boots, now().Add(4*time.Minute)
+		if b.hangs {
+			b.up = now().Add(1000 * time.Hour)
+		}
 	}
 	return nil
 }
@@ -229,6 +234,18 @@ func (c *fake) Hook(_ context.Context, call Call) error {
 	defer c.lock("hook")()
 	c.hooks = append(c.hooks, call)
 	return c.refuse[call.On]
+}
+
+func (c *fake) Lost(_ context.Context, nodes []*rollout.Node, since time.Time) map[string]error {
+	defer c.lock("lost")()
+	c.since = since
+	all := map[string]error{}
+	for _, n := range nodes {
+		if why := c.traces[n.Name]; why != nil {
+			all[n.Name] = why
+		}
+	}
+	return all
 }
 
 func (c *fake) Left([]*rollout.Node) bool {
@@ -409,6 +426,46 @@ func TestStoppedAndGoneOnWith(t *testing.T) {
 	}
 	if c.left > 0 {
 		t.Error("it did not wait for what was left")
+	}
+}
+
+// Why a node has not come back is found out when it is given up, and hooks hear of it.
+func TestWhyANodeIsLost(t *testing.T) {
+	names := some(4)
+	c := newFake(t, names...)
+	for _, n := range names[1:] {
+		c.boxes[n].hangs = true
+	}
+	c.traces = map[string]error{"n02": reason.New(reason.FileRefused, "404 /a"), "n03": reason.New(reason.FileRefused, "404 /a")}
+	p := plan(names...)
+	p.StopAfter = 10
+	j := begin(t, c, p)
+	if err := j.run(t.Context(), func(e *Engine) { e.Hooks[rollout.NodeFailed] = true }); err != nil {
+		t.Fatal(err)
+	}
+	j.want("failed, failed 3, ready 1")
+	events, err := j.s.Events(p.Task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"n02": "file-refused 404 /a", "n03": "file-refused 404 /a", "n04": "not-back booting"}
+	r := rollout.Fold(p, events)
+	for n, why := range want {
+		if at := r.Nodes[n]; at.Why.Code+" "+at.Why.About != why {
+			t.Errorf("%s has failed for %+v, not %s", n, at.Why, why)
+		}
+	}
+	for _, call := range c.hooks {
+		if n := call.Nodes[0]; call.Why.Code+" "+call.Why.About != want[n] {
+			t.Errorf("the hook for %s was told %+v", n, call.Why)
+		}
+	}
+	if len(c.hooks) != 3 {
+		t.Errorf("%d hooks were called", len(c.hooks))
+	}
+	// From before the restart on: what the logs have is not from the start before.
+	if up := now().Sub(c.since); up < p.BootTimeout || up > 2*time.Hour {
+		t.Errorf("the logs were read from %s ago on", up)
 	}
 }
 

@@ -46,7 +46,7 @@ func TestADetachedProgramHasNoTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pid, ended, err := Detach([]string{"/bin/sh", "-c", `echo "$MARK $(pwd)"; cut -d" " -f6 /proc/$$/stat; echo no >&2; exit 3`}, []string{"MARK=here", "PATH=/usr/bin:/bin"}, out)
+	pid, ended, err := Detach([]string{"/bin/sh", "-c", `echo "$MARK $(pwd)"; cut -d" " -f6 /proc/$$/stat; echo no >&2; exit 3`}, []string{"MARK=here", "PATH=/usr/bin:/bin"}, out, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestADetachedProgramHasNoTerminal(t *testing.T) {
 	if want := "here /\n" + strconv.Itoa(pid) + "\nno\n"; string(got) != want { // The leader of its own session.
 		t.Errorf("got %q, want %q", got, want)
 	}
-	if _, _, err := Detach([]string{"/none"}, nil, out); err == nil {
+	if _, _, err := Detach([]string{"/none"}, nil, out, nil); err == nil {
 		t.Error("a program that is not there was started")
 	}
 }

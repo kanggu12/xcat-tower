@@ -78,6 +78,29 @@ func Using(dir string) []string {
 	return names
 }
 
+// Holding returns the names of the processes that have a file open.
+func Holding(file string) []string {
+	want, err := os.Stat(file)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, p := range processes() {
+		if p.pid == os.Getpid() {
+			continue
+		}
+		open, _ := filepath.Glob(filepath.Join("/proc", strconv.Itoa(p.pid), "fd", "*"))
+		for _, f := range open {
+			// The link leads to the file itself, whatever its name is by now.
+			if st, err := os.Stat(f); err == nil && os.SameFile(st, want) {
+				names = append(names, p.name)
+				break
+			}
+		}
+	}
+	return names
+}
+
 type process struct {
 	pid, parent int
 	name        string // What it is, with its number: "dnf (4711)".

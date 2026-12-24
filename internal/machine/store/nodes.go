@@ -1,0 +1,174 @@
+//go:build linux
+
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/kanggu12/xcat-tower/internal/core/rollout"
+	"github.com/kanggu12/xcat-tower/internal/core/task"
+	"github.com/kanggu12/xcat-tower/internal/machine/run"
+)
+
+// nodesFile has what a task is to do to each of its nodes, and how they were before.
+const nodesFile = "nodes.json"
+
+// Nodes returns what a task is to do to nodes, or nil for one that does nothing to any.
+func (s *Store) Nodes(id string) (*rollout.Plan, error) {
+	text, err := s.File(id, nodesFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	p := &rollout.Plan{}
+	if err := json.Unmarshal(text, p); err != nil {
+		return nil, fmt.Errorf("%s: %w", s.Path(id, nodesFile), err)
+	}
+	return p, nil
+}
+
+// Hold is a node that a task has for itself.
+type Hold struct {
+	Task  *Task
+	State rollout.State
+}
+
+// Holds returns who has each node that some task has for itself, but for those of one task.
+// It is worked out from the records of the tasks. A list beside them would be wrong as
+// soon as a process is killed between the two.
+func (s *Store) Holds(but string) (map[string]Hold, error) {
+	ids, err := s.ids()
+	if err != nil {
+		return nil, err
+	}
+	all := map[string]Hold{}
+	for _, id := range ids {
+		if id == but {
+			continue
+		}
+		// Most tasks have ended long ago, and the last line says so.
+		if over, err := s.ended(id); err != nil || over {
+			if err != nil {
+				return nil, err
+			}
+			continue
+		}
+		p, err := s.Nodes(id)
+		if err != nil {
+			return nil, err
+		}
+		if p == nil {
+			continue
+		}
+		t, err := s.Task(id)
+		if errors.Is(err, fs.ErrNotExist) { // It never got its plan.
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		events, err := s.Events(id)
+		if err != nil {
+			return nil, err
+		}
+		for name, state := range rollout.Fold(p, events).Has(t.Running) {
+			// Two have a node when one waits for it to be switched on, and the other does that.
+			if other, ok := all[name]; !ok || !other.Task.Running {
+				all[name] = Hold{t, state}
+			}
+		}
+	}
+	return all, nil
+}
+
+// ended reports whether the last thing in the record of a task is that it has ended.
+func (s *Store) ended(id string) (bool, error) {
+	f, err := os.OpenFile(s.path("tasks", id, "events.jsonl"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = f.Close() }()
+	end, err := (&lines{f}).whole()
+	if err != nil || end == 0 {
+		return false, err
+	}
+	// Such a line is short. One that does not fit is another one.
+	text := make([]byte, min(end, 4096))
+	if _, err := f.ReadAt(text, end-int64(len(text))); err != nil {
+		return false, err
+	}
+	text = text[:len(text)-1] // Its own end.
+	for i := len(text) - 1; i >= 0; i-- {
+		if text[i] == '\n' {
+			text = text[i+1:]
+			break
+		}
+	}
+	var e task.Event
+	if json.Unmarshal(text, &e) != nil { // The first half of it is missing, or it is damaged, which Events says.
+		return false, nil
+	}
+	return e.What == task.Ended, nil
+}
+
+// Taken is returned for nodes that other tasks have.
+type Taken struct{ By map[string]Hold }
+
+func (t *Taken) Error() string { return fmt.Sprintf("other tasks have %d of the nodes", len(t.By)) }
+
+// free returns an error when another task has a node.
+func (s *Store) free(p *rollout.Plan) error {
+	holds, err := s.Holds("")
+	if err != nil {
+		return err
+	}
+	by := map[string]Hold{}
+	for i := range p.Nodes {
+		h, ok := holds[p.Nodes[i].Name]
+		// A node that waits for somebody to switch it on can be switched on, which is what
+		// it waits for. While a process is at the task, that one takes it from there.
+		if !ok || h.State == rollout.Held && !h.Task.Running && !p.Assign {
+			continue
+		}
+		by[p.Nodes[i].Name] = h
+	}
+	if len(by) > 0 {
+		return &Taken{by}
+	}
+	return nil
+}
+
+// Calls returns the file that every command gets that changes nodes: as long as one of them
+// runs, it is locked, also after the process that called it was killed. So a process that
+// takes over waits for them here before it looks at a node. waits is told what for.
+func (r *Record) Calls(ctx context.Context, waits func(names []string)) (*os.File, error) {
+	name := filepath.Join("tasks", r.id, "call.lock")
+	for {
+		l, err := r.s.hold(name, false)
+		if err == nil {
+			return l.f, nil
+		}
+		if !errors.Is(err, ErrHeld) {
+			return nil, err
+		}
+		waits(run.Holding(r.s.path(name)))
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}

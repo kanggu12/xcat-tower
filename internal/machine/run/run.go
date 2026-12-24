@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -44,6 +45,9 @@ type Cmd struct {
 	// Alone has nothing that the program starts outlive it. Nothing else may run at the
 	// same time: it would be ended too.
 	Alone bool
+	// Keep is a file that stays open in the program and in what it starts. A lock on it
+	// lasts until all of them have ended, also when this program has before. May be nil.
+	Keep *os.File
 }
 
 // Result is what a program that ended by itself with 0 has written.
@@ -131,6 +135,9 @@ func (Local) Run(ctx context.Context, c Cmd) (Result, error) {
 	p.Env = c.Env
 	p.Stdin = strings.NewReader(c.Stdin)
 	p.Stdout, p.Stderr = &out, &errOut
+	if c.Keep != nil {
+		p.ExtraFiles = []*os.File{c.Keep}
+	}
 	if c.Also != nil {
 		// Both outputs come from goroutines of their own.
 		also := &shared{w: c.Also}

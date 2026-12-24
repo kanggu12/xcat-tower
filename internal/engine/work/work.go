@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/rollout"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
 	"github.com/kanggu12/xcat-tower/internal/machine/run"
 	"github.com/kanggu12/xcat-tower/internal/machine/store"
@@ -28,6 +29,9 @@ const Output = "output.log"
 // Command is the word that has this program work at a task. It is not in the help:
 // nobody has to type it.
 const Command = "work"
+
+// Given tells the process that it has the lock of its task already.
+const Given = "given"
 
 // Abort is what a task can be asked for.
 const Abort = "abort"
@@ -63,42 +67,99 @@ func (s *standing) Unwrap() error { return s.why }
 
 // Start writes a task down and starts the process that works at it. It returns when
 // that process has it: a task that nobody works at must not look as if it had begun.
-// ready is called in between, when the task has its number. It may be nil.
-func Start(s *store.Store, p task.Plan, files map[string][]byte, env []string, ready func(task.Plan) error) (task.Plan, error) {
-	p, err := s.New(p, files)
-	if err == nil && ready != nil {
-		err = ready(p)
-	}
+// nodes is what it does to nodes, or nil. ready is called in between, when the task has its
+// number. It may be nil.
+func Start(s *store.Store, p task.Plan, files map[string][]byte, nodes *rollout.Plan, env []string, ready func(task.Plan) error) (task.Plan, error) {
+	p, lock, err := s.Begin(p, files, nodes)
 	if err != nil {
 		return p, err
 	}
-	out, err := os.OpenFile(s.Path(p.ID, Output), os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, 0o600)
+	defer lock.Release()
+	if ready != nil {
+		if err := ready(p); err != nil {
+			return p, err
+		}
+	}
+	return p, start(s, p.ID, lock, env)
+}
+
+// start starts a process for a task and gives it the lock. It returns when the process
+// has written down that it has it.
+func start(s *store.Store, id string, lock *store.Lock, env []string) error {
+	before, err := s.Task(id)
 	if err != nil {
-		return p, err
+		return err
+	}
+	out, err := os.OpenFile(s.Path(id, Output), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
 	}
 	defer func() { _ = out.Close() }()
 	self, err := os.Executable()
 	if err != nil {
-		return p, err
+		return err
 	}
-	_, ended, err := run.Detach([]string{self, Command, p.ID}, env, out)
+	_, ended, err := run.Detach([]string{self, Command, id, Given}, env, out, lock.File())
 	if err != nil {
-		return p, err
+		return err
 	}
-	for {
-		events, err := s.Events(p.ID)
-		if err != nil || len(events) > 0 {
-			return p, err
+	for over := false; ; {
+		now, err := s.Task(id)
+		if err != nil || now.Owner > before.Owner {
+			return err
+		}
+		if over { // It said why, but not in a record.
+			said, _ := s.File(id, Output)
+			return reason.New(reason.NotStarted, last(said))
 		}
 		select {
 		case <-ended:
-			if events, err := s.Events(p.ID); err != nil || len(events) > 0 {
-				return p, err
-			}
-			// It said why, but not in a record.
-			said, _ := s.File(p.ID, Output)
-			return p, reason.New(reason.NotStarted, last(said))
+			over = true // What it wrote last can still be unread.
 		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// Ask asks a task for something, and returns when the process that works at it has written
+// down that it knows. Where there is none, or it ends without having seen it, another one
+// is started.
+func Ask(ctx context.Context, s *store.Store, id string, q store.Request, env []string) error {
+	name, err := s.Ask(id, q)
+	if err != nil {
+		return err
+	}
+	for {
+		t, err := s.Task(id)
+		if err != nil {
+			return err
+		}
+		events, err := s.Events(id)
+		if err != nil {
+			return err
+		}
+		switch {
+		case slices.ContainsFunc(events, func(e task.Event) bool { return e.What == task.Asked && e.Request >= name }):
+			return nil
+		case !t.Alive(): // It came to its end just then.
+			return store.ErrEnded
+		case !t.Running:
+			lock, err := s.Lock(id)
+			if errors.Is(err, store.ErrHeld) { // Somebody else has started one.
+				break
+			}
+			if err != nil {
+				return err
+			}
+			err = start(s, id, lock, env) // One that finds the task at its end says so.
+			lock.Release()
+			if err != nil {
+				return err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(look / 5):
 		}
 	}
 }
@@ -125,6 +186,21 @@ func Run(ctx context.Context, r *store.Record, steps []Step) error {
 		add <- func() error { err := r.Add(e); done <- err; return err }
 		return <-done
 	}
+	var bad error // The first thing that went wrong with the record.
+	// asked reads what somebody asks for.
+	asked := func() {
+		all, _ := r.Requests() // Not to know it is no reason to stop.
+		for _, q := range all {
+			if err := r.Add(task.Event{What: task.Asked, About: q.What, By: q.By, Request: q.Name}); err != nil && bad == nil {
+				bad = err
+				cancel(broken)
+			}
+			if q.What == Abort {
+				cancel(reason.New(reason.Aborted, q.By))
+			}
+		}
+	}
+	asked() // Before the first step: this process can have been started to be told.
 	go func() {
 		result <- func() error {
 			var first error // Of those that the others can do without.
@@ -166,8 +242,6 @@ func Run(ctx context.Context, r *store.Record, steps []Step) error {
 		}()
 	}()
 
-	var bad error // The first thing that went wrong with the record.
-	seen := ""
 	tick := time.NewTicker(look)
 	defer tick.Stop()
 	for {
@@ -178,20 +252,7 @@ func Run(ctx context.Context, r *store.Record, steps []Step) error {
 				cancel(broken)
 			}
 		case <-tick.C:
-			asked, now, err := r.Requests(seen)
-			seen = now
-			if err != nil { // Not to know what somebody asks for is no reason to stop.
-				continue
-			}
-			for _, q := range asked {
-				if err := r.Add(task.Event{What: task.Asked, About: q.What, By: q.By}); err != nil && bad == nil {
-					bad = err
-					cancel(broken)
-				}
-				if q.What == Abort {
-					cancel(reason.New(reason.Aborted, q.By))
-				}
-			}
+			asked()
 		case err := <-result:
 			if bad != nil {
 				return bad

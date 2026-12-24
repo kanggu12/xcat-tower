@@ -175,8 +175,11 @@ func (s *Store) busy(name string) (bool, error) {
 	}
 }
 
-// Release gives the lock back.
+// Release gives the lock back. A process that was started with its file still has it.
 func (l *Lock) Release() { _ = l.f.Close() }
+
+// File is the open file that the lock is on, to be given to another process.
+func (l *Lock) File() *os.File { return l.f }
 
 // write puts a whole file in place: after a crash there is the old one or the new
 // one, and nothing in between.

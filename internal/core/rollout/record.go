@@ -154,6 +154,22 @@ func (at *At) did(v Verb, when time.Time, why task.Why) {
 	at.Did[v] = Result{At: when, Why: why, Times: at.Did[v].Times + 1}
 }
 
+// Has returns the nodes that the task keeps for itself, and where they are. running is
+// whether a process is at it. A task that has stopped lets go of those that it has not
+// touched: whoever takes them finds them as they were.
+func (r *Run) Has(running bool) map[string]State {
+	has := map[string]State{}
+	if r.Result != "" {
+		return has
+	}
+	for name, at := range r.Nodes {
+		if !at.State.Final() && (running || at.State != Waiting) {
+			has[name] = at.State
+		}
+	}
+	return has
+}
+
 // asked is what a request changes.
 func (r *Run) asked(e task.Event) {
 	r.Request = e.Request

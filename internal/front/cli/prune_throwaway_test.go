@@ -195,7 +195,7 @@ func (l *lab) worker(id string) int {
 	all, err := filepath.Glob("/proc/[0-9]*/cmdline")
 	l.must(err)
 	for _, f := range all {
-		if text, err := os.ReadFile(f); err == nil && strings.HasSuffix(string(text), "\x00work\x00"+id+"\x00") {
+		if text, err := os.ReadFile(f); err == nil && strings.Contains(string(text), "\x00work\x00"+id+"\x00") {
 			pid, err := strconv.Atoi(filepath.Base(filepath.Dir(f)))
 			l.must(err)
 			return pid

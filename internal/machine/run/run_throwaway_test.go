@@ -142,3 +142,41 @@ func TestOnlyAProgramsOwnGroupIsSignalled(t *testing.T) {
 		}
 	}
 }
+
+// A lock that a program was given lasts for as long as the program, or what it has started.
+func TestALockGoesOnInAProgram(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "lock")
+	f, err := os.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	// The program ends at once, and leaves another one behind.
+	if _, err := (Local{}).Run(t.Context(), Cmd{Args: []string{"/bin/sh", "-c", "sleep 1 >/dev/null 2>&1 &"}, Timeout: 5 * time.Second, Keep: f}); err != nil {
+		t.Fatal(err)
+	}
+	// One that was not given it does not have it.
+	if _, err := sh(t.Context(), "sleep 3 >/dev/null 2>&1 &", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := Holding(name); len(got) != 1 || !strings.HasPrefix(got[0], "sleep (") {
+		t.Errorf("held by %v", got)
+	}
+	g, err := os.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	if err := syscall.Flock(int(g.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+		t.Errorf("it could be had: %v", err)
+	}
+	began := time.Now()
+	if err := syscall.Flock(int(g.Fd()), syscall.LOCK_EX); err != nil || time.Since(began) > 2500*time.Millisecond {
+		t.Errorf("%v after %s", err, time.Since(began))
+	}
+}

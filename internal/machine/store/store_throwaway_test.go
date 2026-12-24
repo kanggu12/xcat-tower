@@ -172,15 +172,15 @@ func TestRequestsComeInOrderAndOnce(t *testing.T) {
 	defer r.Close()
 	now := time.Unix(1_800_000_000, 0)
 	for i, what := range []string{"pause", "abort"} {
-		if err := s.Ask(id, Request{What: what, By: "kim", At: now.Add(time.Duration(i))}); err != nil {
+		if _, err := s.Ask(id, Request{What: what, By: "kim", At: now.Add(time.Duration(i))}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	got, seen, err := r.Requests("")
+	got, err := r.Requests()
 	if err != nil || len(got) != 2 || got[0].What != "pause" || got[1].What != "abort" {
 		t.Fatalf("%v, got %+v", err, got)
 	}
-	if got, _, err = r.Requests(seen); err != nil || len(got) != 0 {
+	if got, err = r.Requests(); err != nil || len(got) != 0 {
 		t.Errorf("%v, got %+v", err, got)
 	}
 }

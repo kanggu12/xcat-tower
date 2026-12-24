@@ -36,7 +36,11 @@ func worker(id string) int {
 		println(err.Error())
 		return 1
 	}
-	r, err := s.Take(id)
+	take := s.Take
+	if len(os.Args) > 3 && os.Args[3] == Given {
+		take = func(id string) (*store.Record, error) { return s.Receive(id, os.NewFile(run.Given, "given")) }
+	}
+	r, err := take(id)
 	if err != nil {
 		println(err.Error())
 		return 1
@@ -158,7 +162,7 @@ func TestAnErrorThatStands(t *testing.T) {
 		s, _ := records(t)
 		id := make(chan string, 1) // The step learns its task from here.
 		got := do(t, s, func(of string) { id <- of }, Step{Name: "a", Do: func(ctx context.Context, _ func(string) error) error {
-			if err := s.Ask(<-id, store.Request{What: Abort, By: "me", At: time.Now()}); err != nil {
+			if _, err := s.Ask(<-id, store.Request{What: Abort, By: "me", At: time.Now()}); err != nil {
 				t.Error(err)
 			}
 			<-ctx.Done()
@@ -175,7 +179,7 @@ func TestAbort(t *testing.T) {
 	s, _ := records(t)
 	got := do(t, s, func(id string) {
 		time.Sleep(100 * time.Millisecond)
-		if err := s.Ask(id, store.Request{What: Abort, By: "alice", At: time.Now()}); err != nil {
+		if _, err := s.Ask(id, store.Request{What: Abort, By: "alice", At: time.Now()}); err != nil {
 			t.Error(err)
 		}
 	}, sleep("a", time.Minute), sleep("b", 0))
@@ -192,7 +196,7 @@ func TestAbortEndsTheProgram(t *testing.T) {
 	s, _ := records(t)
 	got := do(t, s, func(id string) {
 		time.Sleep(100 * time.Millisecond)
-		_ = s.Ask(id, store.Request{What: Abort, By: "alice", At: time.Now()})
+		_, _ = s.Ask(id, store.Request{What: Abort, By: "alice", At: time.Now()})
 	}, Step{Name: "a", Do: func(ctx context.Context, _ func(string) error) error {
 		_, err := run.Local{}.Run(ctx, run.Cmd{Args: []string{"sleep", "300"}, Timeout: time.Hour})
 		return err
@@ -204,7 +208,7 @@ func TestAbortEndsTheProgram(t *testing.T) {
 
 func TestStart(t *testing.T) {
 	s, dir := records(t)
-	p, err := Start(s, task.Plan{Kind: task.Build}, map[string][]byte{"settings.json": []byte("{}")}, []string{"STORE=" + dir, "XCAT_TOWER_THROWAWAY=1"}, nil)
+	p, err := Start(s, task.Plan{Kind: task.Build}, map[string][]byte{"settings.json": []byte("{}")}, nil, []string{"STORE=" + dir, "XCAT_TOWER_THROWAWAY=1"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +228,7 @@ func TestStart(t *testing.T) {
 
 func TestStartOfWhatCannotStart(t *testing.T) {
 	s, dir := records(t)
-	p, err := Start(s, task.Plan{Kind: task.Build}, nil, []string{"STORE=" + dir, "WORK=refuse"}, nil)
+	p, err := Start(s, task.Plan{Kind: task.Build}, nil, nil, []string{"STORE=" + dir, "WORK=refuse"}, nil)
 	var r *reason.Reason
 	if !errors.As(err, &r) || r.Code != reason.NotStarted || r.About != "it cannot" {
 		t.Errorf("got %v", err)
@@ -232,4 +236,35 @@ func TestStartOfWhatCannotStart(t *testing.T) {
 	if got, err := s.Task(p.ID); err != nil || got.Running || got.Result != "" || !got.Began.IsZero() {
 		t.Errorf("got %+v, %v", got, err)
 	}
+}
+
+// Asking a task that no process works at starts one, and it knows of the request.
+func TestAskOfATaskThatWasCutOff(t *testing.T) {
+	s, dir := records(t)
+	p, err := s.New(task.Plan{Kind: task.Build}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"STORE=" + dir, "XCAT_TOWER_THROWAWAY=1"}
+	if err := Ask(t.Context(), s, p.ID, store.Request{What: Abort, By: "alice", At: time.Now()}, env); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Follow(t.Context(), s, p.ID, View{})
+	if err != nil || got.Result != task.Stopped || got.Owner != 1 {
+		t.Errorf("%v, got %+v", err, got)
+	}
+	if err := Ask(t.Context(), s, p.ID, store.Request{What: "pause", By: "alice", At: time.Now()}, env); !errors.Is(err, store.ErrEnded) {
+		t.Errorf("got %v", err)
+	}
+}
+
+// Asking one that is at work starts no other.
+func TestAskOfATaskAtWork(t *testing.T) {
+	s, dir := records(t)
+	do(t, s, func(id string) {
+		time.Sleep(100 * time.Millisecond)
+		if err := Ask(t.Context(), s, id, store.Request{What: "pause", By: "alice", At: time.Now()}, []string{"STORE=" + dir, "WORK=refuse"}); err != nil {
+			t.Error(err)
+		}
+	}, sleep("a", 2*time.Second))
 }

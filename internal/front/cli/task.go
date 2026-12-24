@@ -480,7 +480,7 @@ func (a *app) start(q *request, r *image.Record) error {
 
 // launch starts the process of a task, and follows it unless nobody waits for it.
 func (a *app) launch(q *request, files map[string][]byte) error {
-	p, err := work.Start(q.records, q.plan, files, os.Environ(), func(p task.Plan) error {
+	p, err := work.Start(q.records, q.plan, files, nil, os.Environ(), func(p task.Plan) error {
 		return q.records.Note(store.Entry{At: p.At, By: p.By, Host: p.Host, Command: p.Command, Task: p.ID, Images: p.Images})
 	})
 	if err != nil {
@@ -739,7 +739,7 @@ func (a *app) abort() *cobra.Command {
 				if err != nil {
 					return err
 				}
-			} else if err := records.Ask(id, store.Request{What: work.Abort, By: by, At: time.Now().UTC()}); err != nil {
+			} else if _, err := records.Ask(id, store.Request{What: work.Abort, By: by, At: time.Now().UTC()}); err != nil {
 				return err
 			}
 			return a.follow(c, records, id, false)
@@ -900,7 +900,7 @@ func (a *app) audit() *cobra.Command {
 // work is what the process of a task runs. Nobody has to type it.
 func (a *app) work() *cobra.Command {
 	return &cobra.Command{
-		Use: work.Command + " TASK", Args: cobra.ExactArgs(1), Hidden: true,
+		Use: work.Command + " TASK", Args: cobra.RangeArgs(1, 2), Hidden: true,
 		RunE: func(c *cobra.Command, args []string) error {
 			_, records, err := a.here(c.Context(), false)
 			if err != nil {
@@ -918,7 +918,13 @@ func (a *app) work() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			r, err := records.Take(args[0])
+			take := records.Take
+			if len(args) > 1 { // Whoever started this process had the lock, and has given it on.
+				take = func(id string) (*store.Record, error) {
+					return records.Receive(id, os.NewFile(run.Given, "the file that was given"))
+				}
+			}
+			r, err := take(args[0])
 			if err != nil {
 				return err
 			}

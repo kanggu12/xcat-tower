@@ -10,9 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
+
+	"github.com/kanggu12/xcat-tower/internal/core/rollout"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
 )
 
@@ -29,11 +33,38 @@ func (t *Task) Alive() bool { return t.Result == "" }
 // New writes the plan of a task down, with the files that it works with, and returns
 // it with its ID. A task without the last file, its plan, was never asked for.
 func (s *Store) New(p task.Plan, files map[string][]byte) (task.Plan, error) {
+	p, lock, err := s.Begin(p, files, nil)
+	if err == nil {
+		lock.Release()
+	}
+	return p, err
+}
+
+// Begin is New for a task that a process is about to be started for. It has the lock of
+// the task already, to be given to that process: there is no moment then in which nobody
+// is at the task, and another one could take its nodes. nodes is what is done to nodes,
+// and nil for a task that does nothing to any. It returns Taken when others have them.
+func (s *Store) Begin(p task.Plan, files map[string][]byte, nodes *rollout.Plan) (task.Plan, *Lock, error) {
 	l, err := s.hold("lock", true)
 	if err != nil {
-		return p, err
+		return p, nil, err
 	}
 	defer l.Release()
+	if nodes != nil {
+		if err := s.free(nodes); err != nil {
+			return p, nil, err
+		}
+	}
+	p, err = s.plan(p, files, nodes)
+	if err != nil {
+		return p, nil, err
+	}
+	lock, err := s.lock(p.ID)
+	return p, lock, err
+}
+
+// plan writes a new task down.
+func (s *Store) plan(p task.Plan, files map[string][]byte, nodes *rollout.Plan) (task.Plan, error) {
 	ids, err := s.ids()
 	if err != nil {
 		return p, err
@@ -52,6 +83,16 @@ func (s *Store) New(p task.Plan, files map[string][]byte) (task.Plan, error) {
 	}
 	for name, text := range files {
 		if err := s.write(filepath.Join(at, name), text); err != nil {
+			return p, err
+		}
+	}
+	if nodes != nil {
+		nodes.Task = p.ID
+		text, err := json.Marshal(nodes) // For thousands of nodes, on one line.
+		if err != nil {
+			return p, err
+		}
+		if err := s.write(filepath.Join(at, nodesFile), append(text, '\n')); err != nil {
 			return p, err
 		}
 	}
@@ -153,46 +194,119 @@ func (s *Store) Path(id, name string) string { return s.path("tasks", id, name) 
 
 // Record is the record of a task that this process works at.
 type Record struct {
+	// Others are the nodes that other tasks have for themselves, when this one does
+	// something to nodes. From here on they do not get those of this task.
+	Others map[string]Hold
+	Now    func() time.Time
+
 	s    *Store
 	id   string
 	lock *Lock
 	out  *lines
 	seq  int
-	Now  func() time.Time
+	seen string // The last request that the task knows of.
 }
 
-// Take makes this process the one that works at a task. It returns ErrHeld when
-// another one does.
-func (s *Store) Take(id string) (*Record, error) {
-	at := filepath.Join("tasks", id)
+// lock takes the lock that a process has as long as it works at a task.
+func (s *Store) lock(id string) (*Lock, error) {
 	// Whoever looks at the task has the lock for a moment. Only a process that works at
 	// it keeps it.
 	var lock *Lock
 	var err error
 	for range 40 {
-		if lock, err = s.hold(filepath.Join(at, "lock"), false); !errors.Is(err, ErrHeld) {
+		if lock, err = s.hold(filepath.Join("tasks", id, "lock"), false); !errors.Is(err, ErrHeld) {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	return lock, err
+}
+
+// Lock takes the lock of a task for a process that is about to be started for it. It
+// returns ErrHeld when there is one already.
+func (s *Store) Lock(id string) (*Lock, error) {
+	if _, err := s.Task(id); err != nil { // No lock is made for a task that is not there.
+		return nil, err
+	}
+	return s.lock(id)
+}
+
+// Take makes this process the one that works at a task. It returns ErrHeld when
+// another one does, and ErrEnded when there is nothing left to work at.
+func (s *Store) Take(id string) (*Record, error) {
+	lock, err := s.lock(id)
 	if err != nil {
 		return nil, err
 	}
-	r := &Record{s: s, id: id, lock: lock, Now: time.Now}
+	return s.take(id, lock)
+}
+
+// Receive is Take for a process that was given the lock of the task as an open file by
+// the one that started it.
+func (s *Store) Receive(id string, given *os.File) (*Record, error) {
+	unix.CloseOnExec(int(given.Fd())) // Or every program that is run would keep it.
+	st, err := given.Stat()
+	if err != nil {
+		return nil, err
+	}
+	is, err := os.Stat(s.path("tasks", id, "lock"))
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(st, is) {
+		return nil, fmt.Errorf("%s is not the lock of %s", given.Name(), id)
+	}
+	// It is this process's already. When it is not, somebody else has it.
+	if err := unix.Flock(int(given.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return nil, ErrHeld
+	}
+	return s.take(id, &Lock{given})
+}
+
+// ErrEnded is returned for a task to which nothing can happen any more.
+var ErrEnded = errors.New("the task has ended")
+
+func (s *Store) take(id string, lock *Lock) (r *Record, err error) {
+	at := filepath.Join("tasks", id)
+	r = &Record{s: s, id: id, lock: lock, Now: time.Now}
+	defer func() {
+		if err != nil {
+			lock.Release()
+			r = nil
+		}
+	}()
+	// Nobody takes nodes while it is looked at who has which.
+	all, err := s.hold("lock", true)
+	if err != nil {
+		return r, err
+	}
+	defer all.Release()
 	events, err := s.Events(id)
-	if err == nil {
-		r.out, err = s.appendTo(filepath.Join(at, "events.jsonl"))
-	}
 	if err != nil {
-		lock.Release()
-		return nil, err
+		return r, err
 	}
-	if n := len(events); n > 0 {
-		r.seq = events[n-1].Seq
+	for _, e := range events {
+		if r.seq = e.Seq; e.What == task.Asked {
+			r.seen = e.Request
+		}
+		if e.What == task.Ended {
+			return r, ErrEnded
+		}
+	}
+	switch _, err := os.Lstat(s.path(at, nodesFile)); {
+	case err == nil:
+		if r.Others, err = s.Holds(id); err != nil {
+			return r, err
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return r, err
+	}
+	if r.out, err = s.appendTo(filepath.Join(at, "events.jsonl")); err != nil {
+		return r, err
 	}
 	if err := r.Add(task.Event{What: task.Started, Owner: task.Fold(events).Owner + 1}); err != nil {
-		r.Close()
-		return nil, err
+		r.out.close()
+		return r, err
 	}
 	return r, nil
 }
@@ -220,40 +334,62 @@ type Request struct {
 	What string    `json:"what"` // "abort".
 	By   string    `json:"by"`
 	At   time.Time `json:"at"`
+	Name string    `json:"-"` // Its file, by which the record says that the task knows of it.
 }
 
-// Ask leaves a request where the process that works at a task finds it.
-func (s *Store) Ask(id string, r Request) error {
+// Ask leaves a request where the process that works at a task finds it, and returns the
+// name that it has there.
+func (s *Store) Ask(id string, r Request) (string, error) {
 	text, err := json.Marshal(r)
 	if err != nil {
-		return err
+		return "", err
 	}
-	// The name has the time, so that they are read in the order they came.
-	return s.write(filepath.Join("tasks", id, "requests", fmt.Sprintf("%020d-%s", r.At.UnixNano(), r.What)), append(text, '\n'))
+	l, err := s.hold("lock", true) // One after the other, from every terminal.
+	if err != nil {
+		return "", err
+	}
+	defer l.Release()
+	at := filepath.Join("tasks", id, "requests")
+	found, err := os.ReadDir(s.path(at))
+	if err != nil {
+		return "", err
+	}
+	// They are read in the order of their names. One that sorts before another that the
+	// task knows of would never be, and a clock can go back.
+	last := ""
+	for _, f := range found {
+		if !strings.HasPrefix(f.Name(), ".") {
+			last = max(last, f.Name())
+		}
+	}
+	number, _, _ := strings.Cut(last, "-")
+	before, _ := strconv.ParseInt(number, 10, 64) // None is 0.
+	name := fmt.Sprintf("%020d-%s", max(before+1, r.At.UnixNano()), r.What)
+	return name, s.write(filepath.Join(at, name), append(text, '\n'))
 }
 
-// Requests returns those that this process has not seen, given the name of the last
-// one that it has, and the name of the last one now.
-func (r *Record) Requests(seen string) ([]Request, string, error) {
+// Requests returns those that have come since it was last called, or since the last one
+// that the record has: what somebody asked of the process before is not asked for again.
+func (r *Record) Requests() ([]Request, error) {
 	at := filepath.Join("tasks", r.id, "requests")
 	found, err := os.ReadDir(r.s.path(at)) // By name.
 	if err != nil {
-		return nil, seen, err
+		return nil, err
 	}
 	var all []Request
 	for _, f := range found {
-		if f.Name() <= seen || strings.HasPrefix(f.Name(), ".") {
+		if f.Name() <= r.seen || strings.HasPrefix(f.Name(), ".") {
 			continue
 		}
 		text, err := os.ReadFile(r.s.path(at, f.Name()))
 		if err != nil {
-			return nil, seen, err
+			return all, err
 		}
-		var q Request
+		q := Request{Name: f.Name()}
 		if err := json.Unmarshal(text, &q); err != nil {
-			return nil, seen, fmt.Errorf("%s: %w", f.Name(), err)
+			return all, fmt.Errorf("%s: %w", f.Name(), err)
 		}
-		all, seen = append(all, q), f.Name()
+		all, r.seen = append(all, q), f.Name()
 	}
-	return all, seen, nil
+	return all, nil
 }

@@ -960,7 +960,7 @@ func TestAskedToStopWhileItFails(t *testing.T) {
 			}
 			f.during = nil
 			c.do(f)
-			if err := p.Store.Ask(p.Task, store.Request{What: work.Abort, By: "me", At: time.Now()}); err != nil {
+			if _, err := p.Store.Ask(p.Task, store.Request{What: work.Abort, By: "me", At: time.Now()}); err != nil {
 				t.Error(err)
 			}
 			for { // Until it is read.

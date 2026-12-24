@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/kanggu12/xcat-tower/internal/core/visible"
 )
 
 // grace is how long a program has to clean up after it was asked to stop, and
@@ -124,7 +126,9 @@ func (Local) Run(ctx context.Context, c Cmd) (Result, error) {
 
 	began := time.Now()
 	err := p.Run()
-	r := Result{Stdout: out.String(), Stderr: errOut.String(), Took: time.Since(began)}
+	// Everything that other programs say comes through here, and some of it was
+	// written on the nodes.
+	r := Result{Stdout: visible.Text(out.String()), Stderr: visible.Text(errOut.String()), Took: time.Since(began)}
 	stopped := limited.Err()
 	// The program itself is gone by now. What it started and did not end when
 	// asked to is still in the group.

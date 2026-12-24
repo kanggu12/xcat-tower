@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +35,8 @@ type Slurm struct {
 	Hosts      []string // The hosts its commands run on, the first that answers. None: this machine.
 	SSHOptions string
 	Again      time.Duration // How long to wait before asking again. 0 is a second.
+	// Keep stays open in the commands that change something, as run.Cmd has it.
+	Keep *os.File
 }
 
 // Here reports whether this machine has Slurm's commands.
@@ -70,8 +74,12 @@ func Environ(own []string) []string {
 
 // call runs a command of Slurm's and returns what it answered.
 func (s *Slurm) call(ctx context.Context, args ...string) (string, error) {
+	var keep *os.File
+	if slices.Contains(args, "update") {
+		keep = s.Keep
+	}
 	if len(s.Hosts) == 0 {
-		r, err := s.Run.Run(ctx, run.Cmd{Args: append([]string{find(args[0])}, args[1:]...), Env: s.Env, Timeout: answer})
+		r, err := s.Run.Run(ctx, run.Cmd{Args: append([]string{find(args[0])}, args[1:]...), Env: s.Env, Timeout: answer, Keep: keep})
 		return r.Stdout, err
 	}
 	line := "PATH=$PATH:" + folders
@@ -83,9 +91,9 @@ func (s *Slurm) call(ctx context.Context, args ...string) (string, error) {
 		ssh := append([]string{"ssh"}, strings.Fields(s.SSHOptions)...)
 		// Never a question for a password: nobody is there to answer it.
 		ssh = append(ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", host, line)
-		r, err := s.Run.Run(ctx, run.Cmd{Args: ssh, Env: s.Env, Timeout: answer})
-		if err == nil {
-			return r.Stdout, nil
+		r, err := s.Run.Run(ctx, run.Cmd{Args: ssh, Env: s.Env, Timeout: answer, Keep: keep})
+		if err == nil || refused(err) { // Another host would ask the same daemon.
+			return r.Stdout, err
 		}
 		errs = append(errs, fmt.Errorf("%s: %w", host, err))
 	}

@@ -15,10 +15,16 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Where the system tells about its processes and its disks. Tests have others.
 var proc, blocks = "/proc", "/sys/block"
+
+// readlink returns the name that a process has for something. That is not always one that
+// this machine has for it.
+var readlink = os.Readlink
 
 // By returns who uses any of some folders: programs that work in one, have a file of it
 // open or have it for their root, and mounts of one, on one or in one, whoever made
@@ -36,6 +42,7 @@ func By(ctx context.Context, folders ...string) ([]string, error) {
 	}
 	var tops []place
 	var names []string // Of the same, without links.
+	var files []thing
 	for _, f := range folders {
 		real, err := filepath.EvalSymlinks(f)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -48,9 +55,13 @@ func By(ctx context.Context, folders ...string) ([]string, error) {
 		if !ok {
 			return nil, fmt.Errorf("%s is on no mount", real)
 		}
-		tops, names = append(tops, at), append(names, real)
+		id, err := know(real)
+		if err != nil {
+			return nil, err
+		}
+		tops, names, files = append(tops, at), append(names, real), append(files, id)
 	}
-	l := &looker{tops: tops, names: names, own: own, spaces: map[string]space{}, told: map[string]bool{}}
+	l := &looker{tops: tops, names: names, files: files, own: own, spaces: map[string]space{}, told: map[string]bool{}}
 	if l.space, err = os.Readlink(filepath.Join(proc, "self", "ns", "mnt")); err != nil {
 		return nil, err
 	}
@@ -86,6 +97,7 @@ func By(ctx context.Context, folders ...string) ([]string, error) {
 type looker struct {
 	tops  []place
 	names []string
+	files []thing
 	own   space
 	space string // The name of the own one.
 	// What was read of others, by the names that the system has for them, and whether it
@@ -188,13 +200,15 @@ func (l *looker) whole(dir string) {
 // process looks at what one process uses.
 func (l *looker) process(ctx context.Context, dir string) error {
 	for try := 0; ; try++ {
-		err := l.look(dir)
-		if err == nil {
+		at, bad := living(dir)
+		if bad == nil && at == "" { // One that has ended holds nothing, also when nobody has waited for it yet.
 			return nil
 		}
-		// One that has ended holds nothing any more, also when nobody has waited for it yet.
-		if _, alive, bad := status(dir); bad == nil && !alive {
-			return nil
+		err := bad
+		if err == nil {
+			if err = l.look(at); err == nil {
+				return nil
+			}
 		}
 		if try == 50 {
 			return err
@@ -206,6 +220,26 @@ func (l *looker) process(ctx context.Context, dir string) error {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+}
+
+// living returns where the system tells about a process, or "" when it has ended. Its first
+// thread can have ended while the others go on, and then it is about one of those.
+func living(dir string) (string, error) {
+	_, alive, err := status(dir)
+	if err != nil || alive {
+		return dir, err
+	}
+	threads, err := os.ReadDir(filepath.Join(dir, "task"))
+	if err != nil { // It is gone.
+		return "", nil
+	}
+	for _, t := range threads {
+		at := filepath.Join(dir, "task", t.Name())
+		if _, alive, err := status(at); err != nil || alive {
+			return at, err
+		}
+	}
+	return "", nil
 }
 
 // look returns an error for whatever it cannot read. process knows which of them count.
@@ -220,7 +254,7 @@ func (l *looker) look(dir string) error {
 	}
 	s, ok := l.spaces[id]
 	if !ok { // Nobody sees all of it, so there is a part for each folder that somebody has for a /.
-		root, err := os.Readlink(filepath.Join(dir, "root"))
+		root, err := readlink(filepath.Join(dir, "root"))
 		if err != nil {
 			return err
 		}
@@ -268,7 +302,7 @@ func (l *looker) look(dir string) error {
 		}
 	}
 	for _, link := range links {
-		to, err := os.Readlink(link)
+		to, err := readlink(link)
 		if errors.Is(err, fs.ErrNotExist) { // Closed since. And the kernel's own have no program.
 			continue
 		}
@@ -279,16 +313,83 @@ func (l *looker) look(dir string) error {
 		if !filepath.IsAbs(to) { // "socket:[4711]".
 			continue
 		}
-		at, ok := s.find(to)
-		if !ok { // It is on what its / hides from it. Such a space begins as a copy of this machine's.
-			at, ok = l.own.find(to)
+		var in bool
+		if at, ok := s.find(to); ok {
+			in = l.uses(at)
+		} else if in, err = l.hidden(dir, link, to); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
 		}
-		if ok && l.uses(at) {
+		if in {
 			l.add(name)
 			return nil
 		}
 	}
 	return nil
+}
+
+// hidden finds out whether a process uses something that is on what its / hides from it,
+// when nobody else sees that either. The names that it has say nothing then, but the
+// system still leads to the thing itself. link is that way, and to the name.
+func (l *looker) hidden(dir, link, to string) (bool, error) {
+	it, err := know(link)
+	if errors.Is(err, fs.ErrNotExist) { // Closed since.
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(l.files, func(top thing) bool { return top.disk == it.disk }) {
+		return false, nil
+	}
+	// Mostly it is what this machine has by the same name: a space begins as a copy.
+	root := filepath.Join(dir, "root")
+	top, err := readlink(root)
+	if err != nil {
+		return false, err
+	}
+	if alike(link, to) || alike(root, top) {
+		at, ok := l.own.find(to)
+		return ok && l.uses(at), nil
+	}
+	// The way up from a folder leads out of its /, too.
+	for at := link; it.folder; {
+		if slices.Contains(l.files, it) {
+			return true, nil
+		}
+		at += "/.." // Not Join, which would leave out the link instead.
+		up, err := know(at)
+		if err != nil {
+			return false, err
+		}
+		if up == it {
+			break
+		}
+		it = up
+	}
+	return false, fmt.Errorf("nobody can tell where its %s is", to)
+}
+
+// alike reports whether a name leads to the same thing for a process and for this machine.
+func alike(link, name string) bool {
+	theirs, err := know(link)
+	ours, err2 := know(name)
+	return err == nil && err2 == nil && theirs == ours
+}
+
+// thing is what the system knows a file or a folder by, whatever its name.
+type thing struct {
+	disk   [2]uint32
+	number uint64
+	folder bool
+}
+
+func know(path string) (thing, error) {
+	var st unix.Statx_t
+	// What is on another machine is not asked for: that can take forever.
+	if err := unix.Statx(unix.AT_FDCWD, path, unix.AT_STATX_DONT_SYNC, unix.STATX_INO|unix.STATX_TYPE, &st); err != nil {
+		return thing{}, &fs.PathError{Op: "statx", Path: path, Err: err}
+	}
+	return thing{[2]uint32{st.Dev_major, st.Dev_minor}, st.Ino, st.Mode&unix.S_IFMT == unix.S_IFDIR}, nil
 }
 
 // status returns the name of a process with its number, and whether it still runs.

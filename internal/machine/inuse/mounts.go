@@ -62,6 +62,12 @@ func parse(text string) (space, error) {
 			// What is mounted of an NFS always looks like all of it, but in the name of its
 			// source: "mn1:/install/netboot".
 			if server, dir, ok := strings.Cut(plain(g[1]), ":/"); ok {
+				// The same server can have several names, and one address.
+				for o := range strings.SplitSeq(m.options, ",") {
+					if address, ok := strings.CutPrefix(o, "addr="); ok {
+						server = address
+					}
+				}
 				m.place = place{server, path.Clean("/" + dir)}
 			}
 		}

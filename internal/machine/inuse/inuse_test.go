@@ -29,16 +29,23 @@ func line(id, parent int, disk, root, at string, more ...string) string {
 
 // fake has a /proc with the processes that a test puts there.
 type fake struct {
-	t   *testing.T
-	dir string
+	t     *testing.T
+	dir   string
+	names map[string]string // Those that a process has for what a link leads to, where they are others.
 }
 
 func newFake(t *testing.T, own string) *fake {
 	t.Helper()
-	f := &fake{t, t.TempDir()}
+	f := &fake{t, t.TempDir(), map[string]string{}}
 	before, disks := proc, blocks
 	proc, blocks = f.dir, filepath.Join(f.dir, "block")
-	t.Cleanup(func() { proc, blocks = before, disks })
+	readlink = func(link string) (string, error) {
+		if name, ok := f.names[link]; ok {
+			return name, nil
+		}
+		return os.Readlink(link)
+	}
+	t.Cleanup(func() { proc, blocks, readlink = before, disks, os.Readlink })
 	f.put("self", own, "mnt:[1]", nil)
 	return f
 }
@@ -53,6 +60,9 @@ func (f *fake) put(pid, mounts, space string, links map[string]string) {
 		err = errors.Join(err, os.Symlink("/", filepath.Join(at, "root")))
 	}
 	for name, to := range links {
+		if as, real, ok := strings.Cut(to, " => "); ok {
+			f.names[filepath.Join(at, name)], to = as, real
+		}
 		err = errors.Join(err, os.Symlink(to, filepath.Join(at, name)))
 	}
 	if err != nil {
@@ -133,9 +143,14 @@ func TestAnNFS(t *testing.T) {
 		{"all of it", line(3, 1, "0:47", "/", "/all", "nfs4", "rw,vers=4.2", "mn1:/install"), "/", ""},
 		{"all of it, and it works there", line(3, 1, "0:47", "/", "/all", "nfs4", "rw,vers=4.2", "mn1:/install"), "/all/netboot/compute/rootimg", "vi m (7)"},
 		{"another folder", line(3, 1, "0:47", "/", "/img", "nfs4", "rw,vers=4.2", "mn1:/install/netboot/compute2"), "/img", ""},
+		{"by another name of the server", line(3, 1, "0:99", "/", "/img", "nfs4", "rw,vers=4.2,clientaddr=10.0.0.9,addr=10.0.0.1", "nas:/install/netboot/compute"), "/", "vi m (7)"},
 		{"that of another server", line(3, 1, "0:48", "/", "/img", "nfs4", "rw,vers=4.2", "mn2:/install/netboot/compute"), "/img", ""},
 	} {
-		f := newFake(t, line(1, 0, "8:1", "/", "/")+line(2, 1, "0:47", "/", disk, "nfs4", "rw,vers=4.2", "mn1:/install"))
+		address := ""
+		if strings.Contains(c.in, "addr=") {
+			address = ",clientaddr=10.0.0.1,addr=10.0.0.1"
+		}
+		f := newFake(t, line(1, 0, "8:1", "/", "/")+line(2, 1, "0:47", "/", disk, "nfs4", "rw,vers=4.2"+address, "mn1:/install"))
 		f.put("7", line(1, 0, "0:9", "/", "/", "overlay", "rw")+c.in, "mnt:[2]", map[string]string{"cwd": c.cwd, "root": "/"})
 		if got, err := By(t.Context(), image); err != nil || strings.Join(got, ", ") != c.want {
 			t.Errorf("%s: got %q, %v", c.what, got, err)
@@ -149,7 +164,8 @@ func TestAChrootInAnotherSpace(t *testing.T) {
 	disk := t.TempDir()
 	image := filepath.Join(disk, "compute")
 	root := filepath.Join(image, "rootimg")
-	if err := os.MkdirAll(root, 0o755); err != nil {
+	other := filepath.Join(disk, "other")
+	if err := errors.Join(os.MkdirAll(filepath.Join(root, "etc"), 0o755), os.Mkdir(other, 0o755), os.WriteFile(filepath.Join(other, "f"), nil, 0o644)); err != nil {
 		t.Fatal(err)
 	}
 	inside := line(1, 0, "0:9", "/", "/", "overlay", "rw") + line(2, 1, "8:1", image, "/img")
@@ -179,13 +195,49 @@ func TestAChrootInAnotherSpace(t *testing.T) {
 			f.put("7", "", "mnt:[2]", map[string]string{"cwd": "/img/rootimg", "root": "/img/rootimg"})
 			f.put("8", inside, "mnt:[2]", map[string]string{"cwd": "/", "root": "/"})
 		}, "vi m (7)"},
+		{"in what is mounted there from above the image", func(f *fake) { // Only its own / makes that a name.
+			f.put("7", line(5, 1, "8:1", disk, "/data"), "mnt:[2]", map[string]string{"cwd": "/jail/data/compute/rootimg", "root": "/jail"})
+		}, "vi m (7)"},
 		{"it has nothing to do with it", func(f *fake) {
 			f.put("7", "", "mnt:[2]", map[string]string{"cwd": "/jail", "root": "/jail"})
+		}, ""},
+		// A container begins with other files than this machine, and here nobody is left who
+		// sees what is mounted in it.
+		{"alone in a container", func(f *fake) {
+			f.put("7", "", "mnt:[2]", map[string]string{"cwd": "/img/rootimg => " + root, "root": "/img/rootimg => " + root})
+		}, "vi m (7)"},
+		{"alone in a container, and further down", func(f *fake) {
+			f.put("7", "", "mnt:[2]", map[string]string{"cwd": "/img/rootimg/etc => " + root + "/etc", "root": "/img/rootimg => " + root})
+		}, "vi m (7)"},
+		{"alone in a container, with a / elsewhere", func(f *fake) {
+			f.put("7", "", "mnt:[2]", map[string]string{"cwd": "/img/rootimg/etc => " + root + "/etc", "root": "/run/x => /proc"})
+		}, "vi m (7)"},
+		{"alone in a container, on another disk", func(f *fake) {
+			f.put("7", "", "mnt:[2]", map[string]string{"cwd": "/run/x => /proc", "root": "/run/x => /proc", "fd/3": "/run/y => /proc/version"})
+		}, ""},
+		{"alone in a container, in a folder that nobody knows", func(f *fake) {
+			f.put("7", "", "mnt:[2]", map[string]string{"cwd": "/", "root": "/run/x => " + other})
+		}, "error"},
+		{"alone in a container, with a file that nobody knows", func(f *fake) {
+			f.put("7", "", "mnt:[2]", map[string]string{"cwd": "/", "root": "/run/x => /proc", "fd/3": "/data/f => " + other + "/f"})
+		}, "error"},
+		{"a file that is deleted, in a copy of this machine's", func(f *fake) {
+			f.put("7", "", "mnt:[2]", map[string]string{"cwd": other, "root": other, "fd/3": root + "/x (deleted) => " + other + "/f"})
+		}, "vi m (7)"},
+		{"another file that is deleted there", func(f *fake) {
+			f.put("7", "", "mnt:[2]", map[string]string{"cwd": other, "root": other, "fd/3": other + "/x (deleted) => " + other + "/f"})
 		}, ""},
 	} {
 		f := newFake(t, line(1, 0, "8:1", "/", "/"))
 		c.put(f)
-		if got, err := By(t.Context(), image); err != nil || strings.Join(got, ", ") != c.want {
+		got, err := By(t.Context(), image)
+		if c.want == "error" {
+			if err == nil {
+				t.Errorf("%s: got %q", c.what, got)
+			}
+			continue
+		}
+		if err != nil || strings.Join(got, ", ") != c.want {
 			t.Errorf("%s: got %q, %v", c.what, got, err)
 		}
 	}
@@ -209,6 +261,30 @@ func TestAThreadAndADisk(t *testing.T) {
 	}
 	if got, err := By(t.Context(), image); err != nil || len(got) != 2 || got[0] != "the disk loop3 made of "+image+"/rootimg.sfs" || got[1] != "vi m (7)" {
 		t.Errorf("got %q, %v", got, err)
+	}
+}
+
+// The first thread of a program can have ended, and the others work on.
+func TestTheOtherThreads(t *testing.T) {
+	dir := t.TempDir()
+	top := line(1, 0, "8:1", "/", "/")
+	f := newFake(t, top)
+	f.put("7", top, "mnt:[1]", nil)
+	f.put("7/task/7", top, "mnt:[1]", nil)
+	f.put("7/task/9", top, "mnt:[1]", map[string]string{"cwd": dir})
+	ended := []byte("7 (x) Z 1")
+	if err := errors.Join(os.WriteFile(filepath.Join(f.dir, "7/stat"), ended, 0o644), os.WriteFile(filepath.Join(f.dir, "7/task/7/stat"), ended, 0o644),
+		os.WriteFile(filepath.Join(f.dir, "7/task/9/stat"), []byte("9 (x) S 1 1"), 0o644), os.Remove(filepath.Join(f.dir, "7/fd"))); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := By(t.Context(), dir); err != nil || !slices.Equal(got, []string{"x (9)"}) {
+		t.Errorf("got %q, %v", got, err)
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, "7/task/9/stat"), ended, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := By(t.Context(), dir); err != nil || len(got) > 0 {
+		t.Errorf("after it: got %q, %v", got, err)
 	}
 }
 

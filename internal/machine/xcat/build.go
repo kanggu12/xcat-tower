@@ -1,6 +1,7 @@
 package xcat
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -22,16 +23,32 @@ import (
 const making = 24 * time.Hour
 
 // ImageDir is the folder of an image: its rootimgdir, or where xCAT has it when that
-// is not set.
+// is not set. It is "" for one that has none.
 func ImageDir(i cluster.Image, site map[string]string) string {
 	if i.RootImgDir != "" {
 		return filepath.Clean(i.RootImgDir)
 	}
-	install := site["installdir"]
-	if install == "" {
-		install = "/install"
+	if i.OS == "" || i.Arch == "" || i.Profile == "" { // It would be a folder with many images in it.
+		return ""
 	}
-	return filepath.Join(install, "netboot", i.OS, i.Arch, i.Profile)
+	return filepath.Join(InstallDir(site), "netboot", i.OS, i.Arch, i.Profile)
+}
+
+// InstallDir is where xCAT has everything that nodes get.
+func InstallDir(site map[string]string) string { return cmp.Or(site["installdir"], "/install") }
+
+// NamedDir is the folder that xCAT takes for that of an osimage that is not defined, by
+// its name alone, or "" when the name has not the form for it.
+func NamedDir(name string, site map[string]string) string {
+	f := strings.SplitN(name, "-", 4)
+	if len(f) < 4 || f[0] == "" || f[1] == "" || f[3] == "" {
+		return ""
+	}
+	switch f[2] {
+	case "netboot", "statelite", "raw", "sysclone":
+		return filepath.Join(InstallDir(site), "netboot", f[0], f[1], f[3])
+	}
+	return ""
 }
 
 // Definition returns every attribute of an osimage that is set.

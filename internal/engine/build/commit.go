@@ -139,9 +139,11 @@ func (m *Maker) Room(ctx context.Context, r *image.Record) (*inside.Room, error)
 		return nil, err
 	}
 	room := &inside.Room{Root: filepath.Join(r.Folder, "rootimg"), Host: inside.Host(cmp.Or(attrs["profile"], "image"))}
-	if room.Dev, room.Ino, err = disk.Know(room.Root); err != nil {
+	root, err := disk.Know(room.Root)
+	if err != nil {
 		return nil, err
 	}
+	room.Dev, room.Ino = root.Dev, root.Ino
 	places := append(strings.Split(attrs["pkgdir"], ","), strings.Split(attrs["otherpkgdir"], ",")...)
 	room.Repos = disk.Repos(ctx, places)
 	return room, nil

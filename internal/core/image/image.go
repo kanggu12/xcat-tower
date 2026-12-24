@@ -28,8 +28,7 @@ type Record struct {
 	// The folder that was made for it, and what the system knows that folder by. Another
 	// folder that has its name later is not the one that was made.
 	Folder string `json:"folder"`
-	Dev    uint64 `json:"dev,omitempty"`
-	Ino    uint64 `json:"ino,omitempty"`
+	Ident
 
 	Copied time.Time `json:"copied,omitzero"` // What it is a copy of is in its folder, to be changed.
 
@@ -45,6 +44,24 @@ type Record struct {
 
 	Checked  time.Time `json:"checked,omitzero"`   // The hooks of build.done took it, or there were none.
 	Rejected string    `json:"rejected,omitempty"` // Why they did not.
+}
+
+// Ident is what the system knows a folder by, whatever its name is.
+type Ident struct {
+	Dev  uint64    `json:"dev,omitempty"` // Of the disk. It can be another one after a restart.
+	Ino  uint64    `json:"ino,omitempty"` // Of the folder on it. That of a deleted one is given away again.
+	Born time.Time `json:"born,omitzero"` // When it was made, or zero where the disk does not keep that.
+}
+
+// Same reports whether both are the same folder.
+func (a Ident) Same(b Ident) bool {
+	if a.Ino == 0 || a.Ino != b.Ino {
+		return false
+	}
+	if a.Born.IsZero() || b.Born.IsZero() {
+		return a.Dev == b.Dev
+	}
+	return a.Born.Equal(b.Born)
 }
 
 // File is one of the files that nodes load.

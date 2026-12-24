@@ -280,6 +280,34 @@ func TestATakenNameIsLeftAlone(t *testing.T) {
 	}
 }
 
+// xCAT takes the folder of an osimage that has lost its definition from the name. Such a
+// folder must never be that of another image.
+func TestANameDoesNotLeadToAnotherFolder(t *testing.T) {
+	f := newFake(t)
+	m := maker(t, f)
+	beside := filepath.Join(f.dir, "netboot", "os", "x86_64")
+	long := "os-x86_64-netboot-compute"
+	for _, name := range []string{long, "compute"} {
+		f.images[name] = map[string]string{"provmethod": "netboot", "osarch": machine(), "rootimgdir": filepath.Join(beside, name)}
+	}
+	// "os-x86_64-netboot-compute.20261224-1" would lead to this one.
+	if r, _ := m.make(t, t.Context(), "compute"); r.Name != "compute.20261224-1" {
+		t.Fatalf("got %s", r.Name)
+	}
+	if r, _ := m.make(t, t.Context(), long); r.Name != long+".20261224-2" {
+		t.Errorf("got %s", r.Name)
+	}
+	// And the other way around.
+	if p, err := m.Plan(t.Context(), "compute"); err != nil || p.Image.Name != "compute.20261224-3" {
+		t.Errorf("got %+v, %v", p, err)
+	}
+	f.images["none"] = map[string]string{"provmethod": "netboot", "osarch": machine(), "osvers": "os"}
+	var r *reason.Reason
+	if _, err := m.Plan(t.Context(), "none"); !errors.As(err, &r) || r.Code != reason.NoFolder {
+		t.Errorf("got %v", err)
+	}
+}
+
 // genimage and packimage can end with 0 and leave half an image.
 func TestHalfAnImageIsNotOne(t *testing.T) {
 	for _, c := range []struct {

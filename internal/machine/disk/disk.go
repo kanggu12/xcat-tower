@@ -21,42 +21,47 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/machine/run"
 )
 
-// Make makes a folder that was not there, and returns what the system knows it by.
+// Make makes a folder that was not there.
 // Only the last part of the path has to be new.
-func Make(folder string) (dev, ino uint64, err error) {
+func Make(folder string) (image.Ident, error) {
 	if err := os.MkdirAll(filepath.Dir(folder), 0o755); err != nil {
-		return 0, 0, err
+		return image.Ident{}, err
 	}
 	if err := os.Mkdir(folder, 0o755); err != nil {
-		return 0, 0, err
+		return image.Ident{}, err
 	}
 	// The web server has to get in, whatever the umask of who asked for the image.
 	if err := os.Chmod(folder, 0o755); err != nil {
-		return 0, 0, err
+		return image.Ident{}, err
 	}
 	return Know(folder)
 }
 
 // Know returns what the system knows a folder by. A link to one is not that folder.
-func Know(folder string) (dev, ino uint64, err error) {
-	info, err := os.Lstat(folder)
-	if err != nil {
-		return 0, 0, err
+func Know(folder string) (image.Ident, error) {
+	var st unix.Statx_t
+	if err := unix.Statx(unix.AT_FDCWD, folder, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_TYPE|unix.STATX_INO|unix.STATX_BTIME, &st); err != nil {
+		return image.Ident{}, &fs.PathError{Op: "statx", Path: folder, Err: err}
 	}
-	if !info.IsDir() {
-		return 0, 0, fmt.Errorf("%s is no folder", folder)
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return image.Ident{}, fmt.Errorf("%s is no folder", folder)
 	}
-	st := info.Sys().(*syscall.Stat_t)
-	return uint64(st.Dev), st.Ino, nil //nolint:unconvert // Dev has another type on other machines.
+	i := image.Ident{Dev: unix.Mkdev(st.Dev_major, st.Dev_minor), Ino: st.Ino}
+	if st.Mask&unix.STATX_BTIME != 0 {
+		i.Born = time.Unix(st.Btime.Sec, int64(st.Btime.Nsec)).UTC()
+	}
+	return i, nil
 }
 
 // Size is the room that a folder takes on its disk. What is mounted in it is left out.
 func Size(ctx context.Context, folder string) (int64, error) {
-	dev, _, err := Know(folder)
+	own, err := Know(folder)
 	if err != nil {
 		return 0, err
 	}
@@ -81,7 +86,7 @@ func Size(ctx context.Context, folder string) (int64, error) {
 			return err
 		}
 		st := info.Sys().(*syscall.Stat_t)
-		if uint64(st.Dev) != dev { //nolint:unconvert // As above.
+		if uint64(st.Dev) != own.Dev { //nolint:unconvert // As above.
 			if d.IsDir() {
 				return fs.SkipDir
 			}

@@ -14,6 +14,7 @@ const (
 	Unreadable   = "unreadable"      // About: the answer that was not understood.
 	NoBuild      = "no-build-id"     // It does not say which build it runs.
 	ImageUnread  = "image-unread"    // About: why the packed image could not be read.
+	NoFolder     = "no-folder"       // About: an osimage without a rootimgdir or what xCAT makes one from.
 	ImageFolder  = "image-folder"    // About: a rootimgdir that is no folder's path.
 	ImageNoID    = "image-no-id"     // The packed image has no IMAGEUUID.
 	Packing      = "packing"         // The packed file is from before the IMAGEUUID, or not whole.

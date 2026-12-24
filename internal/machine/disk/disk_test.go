@@ -29,21 +29,24 @@ func write(t *testing.T, path, text string) {
 func TestMake(t *testing.T) {
 	dir := t.TempDir()
 	at := filepath.Join(dir, "netboot", "os", "i.1")
-	dev, ino, err := Make(at)
-	if err != nil || dev == 0 || ino == 0 {
-		t.Fatalf("got %d, %d, %v", dev, ino, err)
+	made, err := Make(at)
+	if err != nil || made.Dev == 0 || made.Ino == 0 {
+		t.Fatalf("got %+v, %v", made, err)
+	}
+	if again, err := Know(at); err != nil || !again.Same(made) || again.Dev != made.Dev {
+		t.Errorf("got %+v, %v", again, err)
 	}
 	if info, err := os.Stat(at); err != nil || info.Mode().Perm() != 0o755 {
 		t.Errorf("got %v, %v", info, err)
 	}
 	// What is there already belongs to somebody.
-	if _, _, err := Make(at); !errors.Is(err, fs.ErrExist) {
+	if _, err := Make(at); !errors.Is(err, fs.ErrExist) {
 		t.Errorf("made twice: %v", err)
 	}
 	if err := os.Symlink(at, filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := Know(filepath.Join(dir, "link")); err == nil {
+	if _, err := Know(filepath.Join(dir, "link")); err == nil {
 		t.Error("a link was taken for the folder")
 	}
 }

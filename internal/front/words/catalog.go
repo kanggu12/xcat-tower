@@ -25,6 +25,7 @@ var texts = map[string]string{
 	"why.unreadable":        "its answer cannot be read: %s",
 	"why.no-build-id":       "it does not say which build it runs",
 	"why.image-unread":      "its image cannot be read: %s",
+	"why.no-folder":         "%s has no rootimgdir, and not all of osvers, osarch and profile, from which xCAT makes one",
 	"why.image-folder":      "its osimage has the rootimgdir %s",
 	"why.image-folder.none": "its osimage has no rootimgdir",
 	"why.image-no-id":       "its osimage has no IMAGEUUID: pack it again",

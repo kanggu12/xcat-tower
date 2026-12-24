@@ -28,10 +28,13 @@ func (m *Maker) Describe(ctx context.Context, name string) (*image.Record, error
 		return nil, err
 	}
 	r := &image.Record{Name: name, Folder: xcat.ImageDir(*i, site)}
+	if r.Folder == "" {
+		return nil, reason.New(reason.NoFolder, name)
+	}
 	if r.Attrs, err = m.Machine.Definition(ctx, name); err != nil {
 		return nil, err
 	}
-	if _, _, err := disk.Know(filepath.Join(r.Folder, "rootimg")); err != nil {
+	if _, err := disk.Know(filepath.Join(r.Folder, "rootimg")); err != nil {
 		return nil, reason.New(reason.Incomplete, "rootimg")
 	}
 	if r.Packages, err = disk.Packages(ctx, m.Run, filepath.Join(r.Folder, "rootimg")); err != nil {

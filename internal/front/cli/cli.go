@@ -136,7 +136,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 
 // refusals are the reasons for which nothing is done, and trying again does not help.
 var refusals = map[string]bool{
-	reason.IsBuild: true, reason.NotDiskless: true, reason.OtherArch: true, reason.NotPlain: true, reason.NoRoom: true,
+	reason.IsBuild: true, reason.NotDiskless: true, reason.OtherArch: true, reason.NotPlain: true, reason.NoFolder: true, reason.NoRoom: true,
 	reason.Demo: true, reason.NotRoot: true, reason.NotOurs: true, reason.Finished: true, reason.NotCopied: true, reason.NotPacked: true, reason.NotAtWork: true, reason.NewerRecords: true,
 }
 

@@ -36,6 +36,27 @@ func TestImageDir(t *testing.T) {
 			t.Errorf("%q, %v: got %s", c.dir, c.site, got)
 		}
 	}
+	// Without one of them it would be the folder that many images are in.
+	if got := ImageDir(cluster.Image{OS: "rocky9.9", Arch: "x86_64"}, nil); got != "" {
+		t.Errorf("without a profile: got %s", got)
+	}
+}
+
+func TestNamedDir(t *testing.T) {
+	for name, want := range map[string]string{
+		"rocky9.9-x86_64-netboot-compute":            "/install/netboot/rocky9.9/x86_64/compute",
+		"rocky9.9-x86_64-netboot-compute.20261224-1": "/install/netboot/rocky9.9/x86_64/compute.20261224-1",
+		"rocky9.9-x86_64-statelite-compute":          "/install/netboot/rocky9.9/x86_64/compute",
+		"rocky9.9-x86_64-install-compute":            "",
+		"rocky9.9-x86_64-netboot-":                   "",
+		"rocky9.9-x86_64-netboot":                    "",
+		"-x86_64-netboot-compute":                    "",
+		"compute":                                    "",
+	} {
+		if got := NamedDir(name, nil); got != want {
+			t.Errorf("%s: got %q", name, got)
+		}
+	}
 }
 
 func TestDefine(t *testing.T) {

@@ -126,13 +126,14 @@ func (m *Maker) Plan(ctx context.Context, recipe string) (*Plan, error) {
 type all struct {
 	from  cluster.Image // What the new image will come from.
 	names map[string]bool
+	named map[string]bool // The folders that xCAT would take from those names.
 	site  map[string]string
 	made  map[string]*image.Record
 }
 
 // around reads what is there, and makes sure that an image can be made from another one.
 func (m *Maker) around(ctx context.Context, from string) (*all, error) {
-	a := &all{names: map[string]bool{}}
+	a := &all{names: map[string]bool{}, named: map[string]bool{}}
 	images, err := m.Machine.Images(ctx)
 	if err != nil {
 		return nil, err
@@ -144,7 +145,7 @@ func (m *Maker) around(ctx context.Context, from string) (*all, error) {
 		return nil, err
 	}
 	for _, i := range images {
-		a.names[i.Name] = true
+		a.names[i.Name], a.named[xcat.NamedDir(i.Name, a.site)] = true, true
 		if i.Name == from {
 			a.from = i
 		}
@@ -156,6 +157,8 @@ func (m *Maker) around(ctx context.Context, from string) (*all, error) {
 		return nil, reason.New(reason.NotDiskless, a.from.Provmethod)
 	case a.from.Arch != machine():
 		return nil, reason.New(reason.OtherArch, a.from.Arch)
+	case xcat.ImageDir(a.from, a.site) == "":
+		return nil, reason.New(reason.NoFolder, from)
 	}
 	return a, nil
 }
@@ -165,8 +168,14 @@ func (m *Maker) plan(a *all, r image.Record, need int64) (*Plan, error) {
 	// Beside the folder of what it comes from: on the same disk, and where xCAT has images.
 	beside := filepath.Dir(xcat.ImageDir(a.from, a.site))
 	r.Name = image.Name(r.Recipe, m.Settings.Build.Name, m.Now(), func(n string) bool {
-		_, err := os.Lstat(filepath.Join(beside, n))
-		return a.names[n] || a.made[n] != nil || !errors.Is(err, fs.ErrNotExist)
+		there := func(path string) bool {
+			_, err := os.Lstat(path)
+			return !errors.Is(err, fs.ErrNotExist)
+		}
+		own, other := filepath.Join(beside, n), xcat.NamedDir(n, a.site)
+		// Without its definition xCAT takes the folder of an image from its name. It must
+		// not come to that of another one, nor another one to this.
+		return a.names[n] || a.made[n] != nil || there(own) || other != "" && there(other) || a.named[own]
 	})
 	r.Folder = filepath.Join(beside, r.Name)
 	p := &Plan{Image: r, Need: need}
@@ -261,7 +270,7 @@ func (m *Maker) Close() error { return m.opened.Leave() }
 
 func (m *Maker) define(ctx context.Context, r *image.Record) error {
 	var err error
-	if r.Dev, r.Ino, err = disk.Make(r.Folder); err != nil {
+	if r.Ident, err = disk.Make(r.Folder); err != nil {
 		return err
 	}
 	// Written down before xCAT knows the name, so that the folder can be told from one
@@ -356,11 +365,11 @@ func (m *Maker) ours(ctx context.Context, r *image.Record) (attrs map[string]str
 	if attrs["rootimgdir"] != r.Folder {
 		return nil, reason.New(reason.Replaced, r.Name)
 	}
-	dev, ino, err := disk.Know(r.Folder)
+	now, err := disk.Know(r.Folder)
 	if err != nil {
 		return nil, err
 	}
-	if dev != r.Dev || ino != r.Ino {
+	if !now.Same(r.Ident) {
 		return nil, reason.New(reason.Replaced, r.Name)
 	}
 	return attrs, nil

@@ -431,6 +431,7 @@ var texts = map[string]string{
 	"setting.quotes":       "cannot have quotes: xCAT cuts it at every blank. The configuration of ssh can have such an option",
 	"setting.twice":        "is set in %s already",
 	"setting.syntax":       "%s",
+	"setting.misplaced":    "this file is not read. Settings are in config.toml and in conf.d/*.toml",
 	"setting.exposed":      "somebody other than root can change this file or its folder, and its commands run as root",
 	"setting.no-file":      "there is no file %s",
 	"setting.not-run":      "%s is not executable",

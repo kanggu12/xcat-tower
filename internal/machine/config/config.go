@@ -27,6 +27,7 @@ const Dir = "/etc/xcat-tower"
 // The codes of problems that come from the files themselves.
 const (
 	Syntax    = "syntax"     // About: what the parser says.
+	Misplaced = "misplaced"  // The file is where no settings are read from.
 	Exposed   = "exposed"    // Somebody other than root could change the file.
 	Twice     = "twice"      // About: where another file has the same setting.
 	NoFile    = "no-file"    // About: a file that a setting names and that is not there.
@@ -79,16 +80,19 @@ func (f *Files) Where(path string) string {
 // file that is there and cannot be used is an error, *Invalid when it is known
 // what is wrong with it.
 func Read(dir string) (*Files, error) {
-	names, err := list(dir)
+	names, odd, err := list(dir)
 	if err != nil {
 		return nil, err
 	}
 	f := &Files{Settings: settings.Default(), Names: names}
-	if len(names) == 0 {
+	if len(names)+len(odd) == 0 {
 		f.Fill()
 		return f, nil
 	}
 	var bad []Problem
+	for _, name := range odd { // It can be the one that says which nodes are not to be touched.
+		bad = append(bad, Problem{Problem: settings.Problem{Code: Misplaced}, File: name})
+	}
 	whole := map[string]any{} // What all the files say together.
 	f.lines = map[string]place{}
 	count := map[string]int{}
@@ -187,9 +191,8 @@ func tables(value any) ([]any, bool) {
 	return l, ok && len(l) > 0 && !slices.ContainsFunc(l, func(v any) bool { _, is := v.(map[string]any); return !is })
 }
 
-// list returns the files there are.
-func list(dir string) ([]string, error) {
-	var names []string
+// list returns the files there are, and those that look like settings and are not read.
+func list(dir string) (names, odd []string, err error) {
 	main := filepath.Join(dir, "config.toml")
 	// Not where a link leads: one to a disk that is not mounted yet would look like a
 	// site without settings.
@@ -197,21 +200,31 @@ func list(dir string) ([]string, error) {
 	case err == nil:
 		names = append(names, main)
 	case !errors.Is(err, fs.ErrNotExist):
-		return nil, err
+		return nil, nil, err
+	}
+	// An editor's backup, "a.toml~" or ".a.toml.swp", is not one of them.
+	is := func(name string) bool { return strings.HasSuffix(name, ".toml") && !strings.HasPrefix(name, ".") }
+	beside, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, err
+	}
+	for _, e := range beside {
+		if name := e.Name(); is(name) && name != "config.toml" {
+			odd = append(odd, filepath.Join(dir, name))
+		}
 	}
 	more, err := os.ReadDir(filepath.Join(dir, "conf.d"))
 	if err != nil {
 		if _, there := os.Lstat(filepath.Join(dir, "conf.d")); there == nil || !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	for _, e := range more { // Sorted by name.
-		// An editor's backup, "a.toml~" or ".a.toml.swp", is not one of them.
-		if name := e.Name(); strings.HasSuffix(name, ".toml") && !strings.HasPrefix(name, ".") {
-			names = append(names, filepath.Join(dir, "conf.d", name))
+		if is(e.Name()) {
+			names = append(names, filepath.Join(dir, "conf.d", e.Name()))
 		}
 	}
-	return names, nil
+	return names, odd, nil
 }
 
 // guarded finds the file that a name leads to, and reports whether only root or the

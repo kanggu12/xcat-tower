@@ -199,6 +199,8 @@ func TestFilesThatCannotBeRead(t *testing.T) {
 			"config.toml:2 rollout.fan_out unknown-key \nconfig.toml:4 rollout.canaries unknown-key \nconf.d/a.toml:1 x unknown-key \n"},
 		{map[string]string{"config.toml": "[rollout]\ncanary = \"one\"\n"}, "config.toml:2 "},
 		{map[string]string{"config.toml": "[rollout\n"}, "config.toml:1 "},
+		// One that is not read must not look as if it held.
+		{map[string]string{"protect.toml": "x", ".a.toml": "x", "b.toml~": "x"}, "protect.toml:0  misplaced \n"},
 		// One setting in two files: which one holds would depend on their names.
 		{map[string]string{"config.toml": "[rollout]\ncanary = 1\n", "conf.d/a.toml": "# more\n[rollout]\nfanout = 2\ncanary = 3\n"},
 			"conf.d/a.toml:4 rollout.canary twice DIR/config.toml:2\n"},
@@ -310,9 +312,9 @@ const plain = "[remote]\nfanout = 8\n"
 // The kernel goes up from where a link leads, and not from where it stands. What is
 // looked at has to be the file that it opens.
 func TestALinkAndTheWayUp(t *testing.T) {
-	dir := write(t, map[string]string{"etc/f.toml": plain, "far/away/x": "", "far/f.toml": plain})
+	dir := write(t, map[string]string{"etc/f": plain, "far/away/x": "", "far/f": plain})
 	etc := filepath.Join(dir, "etc")
-	for name, to := range map[string]string{"l": "../far/away", "config.toml": "l/../f.toml"} {
+	for name, to := range map[string]string{"l": "../far/away", "config.toml": "l/../f"} {
 		if err := os.Symlink(to, filepath.Join(etc, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -320,7 +322,7 @@ func TestALinkAndTheWayUp(t *testing.T) {
 	if _, err := Read(etc); err != nil {
 		t.Fatalf("with both of them safe: %v", err)
 	}
-	if err := os.Chmod(filepath.Join(dir, "far", "f.toml"), 0o666); err != nil {
+	if err := os.Chmod(filepath.Join(dir, "far", "f"), 0o666); err != nil {
 		t.Fatal(err)
 	}
 	if got := problems(t, etc); !strings.Contains(got, " exposed ") {

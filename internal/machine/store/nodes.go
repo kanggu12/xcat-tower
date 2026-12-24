@@ -215,3 +215,52 @@ func (r *Record) Calls(ctx context.Context, waits func(names []string)) (*os.Fil
 		}
 	}
 }
+
+// Touch is what a task did last to a node.
+type Touch struct {
+	Task  *Task
+	State rollout.State
+	Why   task.Why
+	At    time.Time
+}
+
+// lately is how many tasks are looked through for the last one that had a node.
+const lately = 100
+
+// Touched returns the last task that had each of these nodes. A node that none of the last
+// ones had is not in it.
+func (s *Store) Touched(names []string) (map[string]Touch, error) {
+	ids, err := s.ids()
+	if err != nil {
+		return nil, err
+	}
+	all := map[string]Touch{}
+	for _, id := range slices.Backward(ids[max(0, len(ids)-lately):]) {
+		if len(all) == len(names) {
+			break
+		}
+		p, err := s.Nodes(id)
+		if err != nil {
+			return nil, err
+		}
+		if p == nil || !slices.ContainsFunc(p.Nodes, func(n rollout.Node) bool { return slices.Contains(names, n.Name) }) {
+			continue
+		}
+		t, err := s.Task(id)
+		if err != nil {
+			return nil, err
+		}
+		events, err := s.Events(id)
+		if err != nil {
+			return nil, err
+		}
+		r := rollout.Fold(p, events)
+		for _, n := range p.Nodes {
+			at := r.Nodes[n.Name]
+			if _, ok := all[n.Name]; !ok && slices.Contains(names, n.Name) && at.State != rollout.Skipped {
+				all[n.Name] = Touch{Task: t, State: at.State, Why: at.Why, At: at.Since}
+			}
+		}
+	}
+	return all, nil
+}

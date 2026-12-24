@@ -475,6 +475,7 @@ var texts = map[string]string{
 	"setting.no-file":      "there is no file %s",
 	"setting.not-run":      "%s is not executable",
 	"setting.no-command":   "there is no command %s",
+	"setting.pattern":      "%s",
 
 	"count.nodes":     "%s nodes",
 	"count.nodes.one": "%s node",

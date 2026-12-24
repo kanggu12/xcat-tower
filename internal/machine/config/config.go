@@ -33,6 +33,7 @@ const (
 	NoFile    = "no-file"    // About: a file that a setting names and that is not there.
 	NotRun    = "not-run"    // About: a file that cannot be executed.
 	NoCommand = "no-command" // About: a command that is in no folder of PATH.
+	Pattern   = "pattern"    // About: what is wrong with a regular expression.
 )
 
 // Problem is a problem and the place it is at.
@@ -90,9 +91,6 @@ func Read(dir string) (*Files, error) {
 		return f, nil
 	}
 	var bad []Problem
-	for _, name := range odd { // It can be the one that says which nodes are not to be touched.
-		bad = append(bad, Problem{Problem: settings.Problem{Code: Misplaced}, File: name})
-	}
 	whole := map[string]any{} // What all the files say together.
 	f.lines = map[string]place{}
 	count := map[string]int{}
@@ -128,7 +126,17 @@ func Read(dir string) (*Files, error) {
 			}
 		}
 	}
-	if len(bad) > 0 {
+	rules := ""
+	if d, ok := whole["diagnose"].(map[string]any); ok {
+		rules, _ = d["rules"].(string)
+	}
+	var beside []Problem
+	for _, name := range odd { // It can be the one that says which nodes are not to be touched.
+		if rules == "" || filepath.Clean(rules) != filepath.Clean(name) { // That one has other things in it.
+			beside = append(beside, Problem{Problem: settings.Problem{Code: Misplaced}, File: name})
+		}
+	}
+	if bad = append(beside, bad...); len(bad) > 0 {
 		return nil, &Invalid{bad}
 	}
 	text, err := toml.Marshal(whole)
@@ -324,8 +332,8 @@ func ours(info fs.FileInfo) bool {
 	return writers == 0
 }
 
-// decode reads a document into s and returns what is wrong with it.
-func decode(text []byte, s *settings.Settings, at func(int) place) []Problem {
+// decode reads a document into s, a pointer, and returns what is wrong with it.
+func decode(text []byte, s any, at func(int) place) []Problem {
 	err := toml.NewDecoder(bytes.NewReader(text)).DisallowUnknownFields().Decode(s)
 	if err == nil {
 		return nil

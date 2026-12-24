@@ -172,6 +172,9 @@ func (a *app) config() *cobra.Command {
 				}
 			}
 			files, err := config.Read(dir)
+			if err == nil { // What lines on consoles mean is in a file of its own.
+				_, err = files.Rules()
+			}
 			var bad *config.Invalid
 			if err != nil && !errors.As(err, &bad) {
 				return err

@@ -211,6 +211,7 @@ func TestFilesThatCannotBeRead(t *testing.T) {
 		{map[string]string{"config.toml": "[rollout\n"}, "config.toml:1 "},
 		// One that is not read must not look as if it held.
 		{map[string]string{"protect.toml": "x", ".a.toml": "x", "b.toml~": "x"}, "protect.toml:0  misplaced \n"},
+		{map[string]string{"config.toml": "diagnose.rules = \"/elsewhere/rules.toml\"\n", "rules.toml": "x"}, "rules.toml:0  misplaced \n"},
 		// One setting in two files: which one holds would depend on their names.
 		{map[string]string{"config.toml": "[rollout]\ncanary = 1\n", "conf.d/a.toml": "# more\n[rollout]\nfanout = 2\ncanary = 3\n"},
 			"conf.d/a.toml:4 rollout.canary twice DIR/config.toml:2\n"},

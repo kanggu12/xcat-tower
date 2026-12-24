@@ -51,6 +51,9 @@ type machine struct {
 	ours    bool      // They went away because of the program.
 	broken  bool      // It never comes back with the new image.
 	sick    bool      // It comes back and does not get ready.
+	deaf    bool      // It is told to go down, and nobody complains, and it stays up.
+	stale   bool      // It comes back with the image that it had.
+	stuckTo bool      // What it is assigned cannot be taken back.
 }
 
 // event is something that comes to its end at a time.
@@ -160,6 +163,8 @@ func (w *world) start(ask string, cuts ...string) {
 	}
 	w.alive = true
 	clear(w.wrong) // It was made right.
+	// It knows nothing yet of what the one before has seen.
+	w.seen, w.noticed, w.unheard = map[string]Seen{}, time.Time{}, time.Time{}
 	w.add(task.Event{What: task.Started, Owner: w.owner})
 	if ask != "" {
 		w.ask(ask, cuts...)
@@ -354,7 +359,9 @@ func (w *world) happen() {
 		if !m.up && !m.comes.IsZero() && !w.now.Before(m.comes) {
 			m.up, m.comes, m.since = true, time.Time{}, w.now
 			m.boot++
-			m.runs, m.mounted = m.boots, !m.sick
+			if m.mounted = !m.sick; !m.stale {
+				m.runs = m.boots
+			}
 			m.status, m.statusAt = "postbooting", w.now.Format("01-02-2006 15:04:05")
 			m.ended = w.now.Add(20 * time.Second)
 			// Slurm's daemon is there early, and Slurm takes the node back unless it is drained.
@@ -555,7 +562,7 @@ func (w *world) done(k Work, name string, broken bool) task.Why {
 		}
 		m.drain, m.reason = true, queue.Mark("t47", "new image")+" [root@now]"
 	case Give, Undo:
-		if !w.down.IsZero() {
+		if !w.down.IsZero() || k.Verb == Undo && m.stuckTo {
 			return no(reason.Other)
 		}
 		if broken { // The database has it, and the boot file does not.
@@ -578,13 +585,16 @@ func (w *world) done(k Work, name string, broken bool) task.Why {
 			return no(reason.Refused)
 		}
 		w.restarts[name]++
+		if m.deaf {
+			return task.Why{}
+		}
 		m.ours = true
 		w.restart(name, m, time.Duration(2+w.rng.IntN(6))*time.Minute)
 	case Halt:
 		if !m.up && (!m.bmc || !w.down.IsZero()) || broken {
 			return no(reason.Refused)
 		}
-		if m.up && w.rng.IntN(4) == 0 { // It hangs on its way down.
+		if m.up && (m.deaf || w.rng.IntN(4) == 0) { // It hangs on its way down.
 			return task.Why{}
 		}
 		m.up, m.power, m.jobs, m.mounted, m.ours, m.down, m.comes = false, false, 0, false, true, true, time.Time{}
@@ -723,11 +733,11 @@ func (w *world) rest() {
 	for len(w.pending) > 0 {
 		w.step(time.Second)
 	}
-	// Nothing goes round and round.
+	// Nothing goes round and round. Each time that somebody goes on with it adds some.
 	steps := map[string]int{}
 	for _, e := range w.events {
 		for _, n := range e.Nodes {
-			if steps[n]++; steps[n] > 100 {
+			if steps[n]++; steps[n] > 100+8*w.owner {
 				w.fail("%s has %d events", n, steps[n])
 			}
 		}

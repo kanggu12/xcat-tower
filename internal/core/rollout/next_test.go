@@ -695,6 +695,79 @@ func rough(t *testing.T, seed uint64) *world {
 	return w
 }
 
+// Each way in which one node can fail has its own reason, and leaves the node as that says.
+func TestHowANodeFails(t *testing.T) {
+	off := func(p *Plan) { p.Assign, p.Boot, p.Back, p.Off = false, false, false, true }
+	for _, c := range []struct {
+		name string
+		plan func(p *Plan)
+		is   func(m *machine)
+		step func(w *world, m *machine) // Something that goes on meanwhile.
+		why  task.Why
+		out  bool   // It gets no jobs in the end.
+		has  string // What it is assigned then.
+	}{
+		{name: "it never comes back", is: func(m *machine) { m.broken = true }, why: task.Why{Code: reason.NotBack, About: "powering-on"}, out: true, has: "new"},
+		{name: "it does not go down", is: func(m *machine) { m.deaf = true }, why: task.Why{Code: reason.NotRestarted}, has: "old"},
+		{name: "it does not switch itself off", plan: off, is: func(m *machine) { m.deaf = true }, why: task.Why{Code: reason.NotOff}, out: true, has: "old"},
+		{name: "it comes back as it was", is: func(m *machine) { m.stale = true }, why: task.Why{Code: reason.Runs, About: "old"}, out: true, has: "new"},
+		{name: "it cannot be taken back", is: func(m *machine) { m.deaf, m.stuckTo = true, true }, why: task.Why{Code: reason.NotUndone, About: "new"}, has: "new"},
+		{name: "it does not stay up", why: task.Why{Code: reason.KeepsRestarting}, out: true, has: "new",
+			step: func(w *world, m *machine) {
+				if w.run.Nodes["n001"].State == Checking && m.up && m.runs == "new" && w.now.Sub(m.since) > 30*time.Second {
+					w.restart("n001", m, time.Minute)
+					m.ours, m.crashed = false, w.now
+				}
+			}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := plan(1)
+			if c.plan != nil {
+				c.plan(p)
+			}
+			w := newWorld(t, 27, p)
+			m := w.nodes["n001"]
+			if c.is != nil {
+				c.is(m)
+			}
+			w.start("")
+			for end := w.now.Add(6 * time.Hour); w.alive; w.step(2 * time.Second) {
+				if w.now.After(end) {
+					w.fail("it does not end")
+				}
+				if c.step != nil {
+					c.step(w, m)
+				}
+			}
+			if at := w.run.Nodes["n001"]; at.State != Failed || at.Why != c.why || m.drain != c.out || m.assigned != c.has || w.run.Result != task.Broke {
+				w.fail("%s %+v, out %v, assigned %s, and the task %s", at.State, at.Why, m.drain, m.assigned, w.run.Result)
+			}
+		})
+	}
+}
+
+// While xCAT tells nothing no more nodes are taken, and none is blamed for it.
+func TestXCATIsDownForLong(t *testing.T) {
+	w := newWorld(t, 28, plan(60))
+	w.start("")
+	for w.count()[Ready] < 10 {
+		w.step(2 * time.Second)
+	}
+	w.down = w.now.Add(3 * time.Hour)
+	w.till(3 * time.Hour)
+	w.rest()
+	if c := w.count(); w.run.Phase != Paused || w.run.Why.Code != reason.XCATSilent || c[Waiting] == 0 || c[Ready]+c[Failed]+c[Waiting]+c[Skipped] != 60 {
+		w.fail("%s %+v, %v", w.run.Phase, w.run.Why, c)
+	}
+	ready, waiting := w.count()[Ready], w.count()[Waiting]
+	w.down = time.Time{}
+	w.start(Resume)
+	w.till(6 * time.Hour)
+	if c := w.count(); c[Ready] != ready+waiting || c[Waiting] != 0 {
+		w.fail("%v", c)
+	}
+}
+
 // Nodes are switched off when their jobs have ended, and stay out.
 func TestOff(t *testing.T) {
 	p := plan(6)

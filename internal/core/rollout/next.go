@@ -871,7 +871,10 @@ func (j *judge) checking(n *Node, at *At) {
 	case did.OK():
 		j.goes(n, Returning, Ready, task.Why{})
 	default:
-		j.goes(n, Failed, "", did.Why)
+		// It may have failed because the node went down by itself, and then it begins anew.
+		if _, up, read := j.live(n, latest(at.Since, did.At), often); read && up {
+			j.goes(n, Failed, "", did.Why)
+		}
 	}
 }
 

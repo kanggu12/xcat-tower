@@ -714,10 +714,11 @@ func (j *judge) down(n *Node, at *At, live state.Running) {
 }
 
 // hangs returns why nothing is known of a node that has said nothing and may be on all the
-// same, or nil. ssh says it of one that is off. One that hangs takes the connection.
+// same, or nil. ssh says it of one that is off. One that hangs takes the connection, and one
+// whose service node is silent was not asked at all.
 func (j *judge) hangs(n *Node) *reason.Reason {
 	var why *reason.Reason
-	if errors.As(j.w.Nodes[n.Name].Live.Why(), &why) && why.Code == reason.AskFailed {
+	if errors.As(j.w.Nodes[n.Name].Live.Why(), &why) && (why.Code == reason.AskFailed || why.Code == reason.ServerSilent) {
 		return why
 	}
 	return nil
@@ -731,7 +732,7 @@ func (j *judge) speechless(n *Node, at *At) bool {
 	switch {
 	case !n.Leave || at.Left || why == nil || fact.Is(j.w.Nodes[n.Name].Power, false): // Nothing is on it then.
 		return false
-	case j.now.Sub(j.began(at)) <= back:
+	case j.now.Sub(j.began(at)) <= back, why.Code == reason.ServerSilent: // How long that may be is looked at elsewhere.
 		return true
 	case n.LeaveMust:
 		j.retreat(n, at, Failed, task.Why{Code: why.Code, About: why.About})

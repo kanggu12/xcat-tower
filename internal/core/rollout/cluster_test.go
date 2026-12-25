@@ -300,8 +300,9 @@ func (w *world) before(e task.Event) {
 				break // Nobody can know that yet.
 			}
 			if w.plan.Off {
-				// Whether it is on is asked for less often than what it says itself.
-				if (m.up || m.power && m.bmc) && w.now.Sub(m.crashed) > seldom+recent+10*time.Second {
+				// Whether it is on is asked for less often than what it says itself. And one that
+				// hangs holds up the answers of others.
+				if (m.up || m.power && m.bmc) && w.now.Sub(m.crashed) > seldom+recent+time.Minute {
 					w.fail("%s is said to be off, and is not", name)
 				}
 				break
@@ -684,7 +685,8 @@ func (w *world) allowed(k Work, name string) {
 		if k.Verb != Leave && n.Leave && n.LeaveMust && !at.Left && w.hung(m) && at.Since.Sub(m.hung) > time.Minute+recent {
 			w.fail("%s to %s without the steps that come before", k.Verb, name)
 		}
-		if k.Verb == Restart && m.up && m.runs == n.To && w.plan.Assign && w.restarts[name] > 0 && at.Boots != bootID(name, m.boot) {
+		// One that hung until a moment ago looks as if it still did.
+		if k.Verb == Restart && m.up && m.runs == n.To && w.now.Sub(m.hangs) > time.Minute+recent && w.plan.Assign && w.restarts[name] > 0 && at.Boots != bootID(name, m.boot) {
 			w.fail("%s is restarted again", name)
 		}
 	case Return:
@@ -827,6 +829,9 @@ func (w *world) read(r Read) {
 				takes = 45 * time.Second
 			case m.up && !w.cutOff(w.run.plan[name]):
 				s.Live = fact.Some(state.Running{Image: m.runs, ID: "id-" + m.runs, BootID: bootID(name, m.boot), Since: m.since, Slurmd: !m.idle})
+			case w.cutOff(w.run.plan[name]):
+				s.Live = fact.Unknown[state.Running](reason.New(reason.ServerSilent, w.run.plan[name].Servers[0]))
+				takes = max(takes, 6*time.Second)
 			default:
 				s.Live = fact.Unknown[state.Running](reason.New(reason.Silent, ""))
 				takes = max(takes, 6*time.Second)

@@ -162,8 +162,8 @@ xcat-tower recover                      # nodes that have restarted by themselve
   terminal you type how many there are, and `--expect 40` is that number in a script.
 - **on** makes them ready again and gives them back to Slurm, also when somebody else has switched them on meanwhile.
 - **recover** is for nodes that a power cut or a crash has restarted. Slurm has them down with a reason of its own. It
-  takes them through the steps and gives them back. Nodes that somebody keeps out stay out, and so do those that a task
-  has left out and that run something else than their image: `retry` or `power reboot` is for them.
+  takes them through the steps and gives them back. Nodes that somebody keeps out stay out, and so do those that have
+  come up with something else than their image: `retry` or `power reboot` is for them.
 - `xcat-tower ready NODES` takes nodes through their steps and tells Slurm nothing.
 
 ## Nodes that somebody has to switch on

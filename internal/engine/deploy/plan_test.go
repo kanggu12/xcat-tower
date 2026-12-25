@@ -86,6 +86,9 @@ func newScene() *scene {
 		if name == "arm" {
 			i.Arch = "aarch64"
 		}
+		if i.Packs() {
+			i.Packed.ID = fact.Some("id-" + name)
+		}
 		s.v.Images[name] = i
 	}
 	set := settings.Default()
@@ -410,11 +413,32 @@ func TestWhoIsRecovered(t *testing.T) {
 		n.Running = fact.Some(state.Running{BootID: "b2", Disk: true})
 	})
 	s.add("n12", "old", "old", left(state.Settings))
+	// Only its next start would give it something else.
+	s.add("n13", "old", "old", left(state.Misplaced))
+	s.add("n14", "arm", "old", left(state.Misplaced))
+	// A power cut has restarted them, and no task has to do with it. What they came up with counts all the same.
+	onDisk := fact.Some(state.Running{BootID: "b2", Disk: true})
+	cut := func(state state.State, disk bool) func(n *look.Node) {
+		return func(n *look.Node) {
+			in("DOWN", "Node unexpectedly rebooted [slurm@now]")(n)
+			if n.State = state; disk {
+				n.Running = onDisk
+			}
+		}
+	}
+	s.add("n15", "", "new", cut(state.Disk, true))
+	s.add("n16", "", "disk", cut(state.Disk, true))
+	s.add("n17", "old", "new", cut(state.Different, false))
+	s.add("n18", "old", "new", cut(state.Reboot, false)) // It was assigned the other one after that.
+	s.add("n19", "old", "old", cut(state.Unknown, false))
+	s.add("n20", "old", "new", cut(state.Unknown, false))
 	p, got, err := s.make(t, want(task.Recover, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
-	is(t, got, "n2 to=old", "n3 to=old", "n11 to=", "n12 to=old", "n1: works", "n4: kept-out: bad fan", "n5: kept-out: bad fan", "n6: in-task: t9", "n7: is-off", "n8: runs: old", "n9: runs: old", "n10: on-disk")
+	is(t, got, "n2 to=old", "n3 to=old", "n11 to=", "n12 to=old", "n13 to=old", "n16 to=", "n18 to=old", "n19 to=old",
+		"n1: works", "n4: kept-out: bad fan", "n5: kept-out: bad fan", "n6: in-task: t9", "n7: is-off", "n8: runs: old", "n9: runs: old", "n10: on-disk",
+		"n14: runs: arm", "n15: on-disk", "n17: runs: old", "n20: runs: old")
 	if p.Assign || p.Boot || p.Off || !p.Drain || !p.Back {
 		t.Errorf("got %+v", p.Plan)
 	}

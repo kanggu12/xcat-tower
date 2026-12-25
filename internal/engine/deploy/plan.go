@@ -554,18 +554,40 @@ func (m *making) fit(n look.Node, r *rollout.Node, profile settings.Profile) err
 		return reason.New(reason.InTask, id)
 	case !ok:
 		return reason.New(reason.Unscheduled, "")
-	// One that a task has left out must run what it is assigned. It can have been left out
-	// because it came up with something else, and then it needs a restart.
-	case q.Marked() != "" && n.State == state.Disk && m.loads(n.Assigned):
-		return reason.New(reason.OnDisk, "")
-	case q.Marked() != "" && n.State != state.Same && n.State != state.Settings && n.State != state.Disk:
-		return cmp.Or(n.Why, error(reason.New(reason.Runs, n.Runs)))
 	case q.Marked() != "", q.Down() && !q.Drain() && !q.ByHand():
-		return nil
+		return m.strange(n, live, q.Marked() != "")
 	case q.Drain(), q.Down():
 		return reason.New(reason.KeptOut, cmp.Or(q.Words(), q.State))
 	}
 	return reason.New(reason.Works, "")
+}
+
+// strange returns why jobs must not come to a node as it is, or nil. It can have come up with
+// something else than it is assigned, and then it needs a restart and no steps.
+func (m *making) strange(n look.Node, live state.Running, left bool) error {
+	switch n.State {
+	case state.Same, state.Settings, state.Unassigned:
+		return nil
+	case state.Disk:
+		if m.loads(n.Assigned) {
+			return reason.New(reason.OnDisk, "")
+		}
+		return nil // It is where it belongs.
+	case state.Misplaced: // It may be only its next start that would give it something else.
+		i := m.v.Images[n.Assigned]
+		if live.ID != "" && fact.Is(i.Packed.ID, live.ID) || !i.Packs() && n.Runs == n.Assigned {
+			return nil
+		}
+	case state.Reboot: // It was assigned another image since it started, as many that are at work.
+		if !left {
+			return nil
+		}
+	case state.Unknown: // The numbers of the builds cannot be compared, and the names say enough.
+		if n.Runs == n.Assigned {
+			return nil
+		}
+	}
+	return cmp.Or(n.Why, error(reason.New(reason.Runs, n.Runs)))
 }
 
 // loads reports whether nodes start from an osimage without a disk.

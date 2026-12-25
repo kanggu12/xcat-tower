@@ -6,7 +6,7 @@ GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.9.0
 # The project's own packages, without the ones in ignored folders.
 PKGS := ./cmd/... ./internal/...
 
-.PHONY: build check fmt tidy vet lint test throwaway vuln clean
+.PHONY: build check fmt tidy vet lint test throwaway vuln notices badges snapshot installer demo clean
 
 ## build: the binary, in dist/
 build:
@@ -44,6 +44,30 @@ throwaway:
 ## vuln: known vulnerabilities in the code paths the program reaches
 vuln:
 	go run $(GOVULNCHECK) $(PKGS)
+
+## notices: docs/THIRD_PARTY_NOTICES.md from what the binary is built from
+notices:
+	sh scripts/third-party-notices.sh
+
+## badges: the README's badges, and the newest release in the docs' install commands
+badges:
+	sh scripts/badges.sh
+
+## snapshot: a local release build in dist/, as the release workflow makes it
+# goreleaser needs a newer Go than this program. Run with go run, it would pass that Go on to
+# the build of this one, so it is installed on its own first.
+snapshot:
+	GOBIN=$(CURDIR)/build/tools go install github.com/goreleaser/goreleaser/v2@v2.19.0
+	build/tools/goreleaser release --snapshot --clean --config .github/goreleaser.yaml
+
+## installer: install that build in containers with the systems of management nodes
+installer:
+	sh scripts/try-installer.sh
+
+## demo: the demo image from this work tree, opened in this terminal (needs Docker)
+demo:
+	docker build -f docker/demo.Dockerfile -t xcat-tower-demo .
+	docker run --rm -it xcat-tower-demo
 
 clean:
 	rm -rf dist build

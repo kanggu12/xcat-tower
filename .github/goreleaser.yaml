@@ -65,6 +65,8 @@ checksum:
 release:
   # The notes come from CHANGELOG.md, written by hand for each release.
   mode: replace
+  # A tag such as v0.2.0-rc.1 must not become the latest release, which people install.
+  prerelease: auto
   # The install script travels with the release, with the release written in, so its address
   # names the release it installs.
   extra_files:

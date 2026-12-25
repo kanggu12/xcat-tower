@@ -196,6 +196,16 @@ func (m *model) changed() tea.Cmd {
 	return tea.Tick(m.calm, func(time.Time) tea.Msg { return settledMsg{s, round} })
 }
 
+// refuse says why something was not taken into a field. Nothing begins until it is changed.
+func (s *sheet) refuse(why string) {
+	s.round++ // What it is being asked is of no interest any more.
+	if s.stop != nil {
+		s.stop()
+	}
+	s.asking, s.asked, s.scroll = false, false, 0
+	s.says, s.exit = []string{why}, 2
+}
+
 // start begins what the sheet says. What was not looked at does not begin.
 func (m *model) start() tea.Cmd {
 	s := m.sheet

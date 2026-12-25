@@ -403,6 +403,7 @@ var texts = map[string]string{
 	"sheet.packages":     "names of packages",
 	"sheet.run":          "Run",
 	"sheet.line":         "a line for the shell of the image",
+	"sheet.script":       "What was pasted does not fit on one line. Save it as a file: xcat-tower commit %s --script FILE",
 	"sheet.pause":        "It takes no more nodes. Those on their way go to the end of it, and then it stops. Resume has it go on.",
 	"sheet.resume":       "Every node is looked at anew, and goes on from where it is. Failures are counted from the beginning.",
 	"sheet.abort":        "It stops where it is. An image that is not finished is never given to a node.",

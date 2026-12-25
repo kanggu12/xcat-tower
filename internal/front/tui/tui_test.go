@@ -578,11 +578,42 @@ func TestPastingWords(t *testing.T) {
 		"for i in a b; do\n\ttouch /$i\ndone":                               "for i in a b; do touch /$i; done",
 		"echo sudo\nid":                                                     "echo sudo; id",
 		"# nothing\n":                                                       "",
+		"dnf -y install kmod-x  # the new driver\nsystemctl enable x":       "dnf -y install kmod-x; systemctl enable x",
+		"echo 'a # b' \"c # d\" e#f \\# $#  # g\nid":                        `echo 'a # b' "c # d" e#f \# $#; id`,
+		"sleep 5 &\nid":                                                     "sleep 5 & id",
+		"echo do\nid":                                                       "echo do; id",
+		"if true\nthen\n\tid\nelse\n\tls\nfi":                               "if true; then id; else ls; fi",
+		"cat <<<\"$x\" > /a\nid":                                            "cat <<<\"$x\" > /a; id",
+		"make \\\n  install # all of it\nid":                                "make install; id",
 	} {
 		m := at(t, &typed{}, 0, 80, 24, "i", "e", "down")
 		next, _ := m.Update(tea.PasteMsg{Content: text})
 		if got := next.(model).sheet.value("run"); got != want {
 			t.Errorf("%q: it runs %q", text, got)
+		}
+	}
+}
+
+// One line cannot say what some scripts do. The field stays as it was, and nothing begins.
+func TestPastingWhatDoesNotFit(t *testing.T) {
+	for _, text := range []string{
+		"cat > /a <<EOF\nb\nEOF",
+		"printf 'a\nb\n'",
+		"echo \"a\nb\"\nid",
+		"echo a \\\n# b\n  c",
+	} {
+		d := &typed{}
+		m := at(t, d, 0, 100, 24, "i", "e", "down", "i", "d")
+		next, cmd := m.Update(tea.PasteMsg{Content: text})
+		if m = settle(next.(model), cmd); m.sheet.value("run") != "id" || !strings.Contains(ansi.Strip(m.draw()), "--script FILE") {
+			t.Errorf("%q: it runs %q\n%s", text, m.sheet.value("run"), ansi.Strip(m.draw()))
+		}
+		if m = press(m, "enter"); m.sheet.doing || m.sheet.can() {
+			t.Errorf("%q: it begins", text)
+		}
+		// Whoever writes on is asked again.
+		if m = press(m, "x"); m.sheet.value("run") != "idx" || strings.Contains(ansi.Strip(m.draw()), "--script FILE") {
+			t.Errorf("%q: then it says\n%s", text, ansi.Strip(m.draw()))
 		}
 	}
 }

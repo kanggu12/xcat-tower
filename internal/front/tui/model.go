@@ -18,6 +18,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/engine/doctor"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
+	"github.com/kanggu12/xcat-tower/internal/front/words"
 )
 
 // page is one of the screens.
@@ -286,7 +287,11 @@ func (m model) paste(text string) (tea.Model, tea.Cmd) {
 	case "nodes": // As a noderange has them.
 		text = strings.Join(lines, ",")
 	case "run":
-		text = script(lines)
+		var whole bool
+		if text, whole = script(lines); !whole {
+			s.refuse(words.T("sheet.script", s.line(s)[1]))
+			return m, nil
+		}
 	default:
 		text = strings.Join(lines, " ")
 	}
@@ -296,27 +301,66 @@ func (m model) paste(text string) (tea.Model, tea.Cmd) {
 	return m, m.changed()
 }
 
-// goesOn is how a line of a script ends that the next one belongs to.
-var goesOn = regexp.MustCompile(`(\\|&&|\|\|?|;|[({]|\b(do|then|else))$`)
+// goesOn is how a line of a script ends that needs no other end when the next one follows it.
+var goesOn = regexp.MustCompile(`(&&?|\|\|?|;|[({]|(^|[;&|({] *)(do|then|else))$`)
 
 // script makes one line of the lines of a script. As lines they end where the first one fails,
-// and so do its parts. A comment would hide whatever comes after it.
-func script(lines []string) string {
-	all := ""
+// and so do its parts. It is not whole when it says something else as one line.
+func script(lines []string) (all string, whole bool) {
+	open := false // The line before ends in the middle of a command.
 	for _, l := range lines {
-		if l = strings.TrimSpace(l); l == "" || strings.HasPrefix(l, "#") {
+		l, on, whole := bare(strings.TrimSpace(l))
+		if !whole || open && l == "" {
+			return "", false
+		}
+		if l == "" {
 			continue
 		}
 		switch {
 		case all == "":
-		case goesOn.MatchString(all):
-			all = strings.TrimRight(strings.TrimSuffix(all, `\`), " ") + " "
+		case open || goesOn.MatchString(all):
+			all += " "
 		default:
 			all += "; "
 		}
-		all += l
+		all, open = all+l, on
 	}
-	return all
+	return all, true
+}
+
+// bare is a line of a script without its comment, which would hide whatever comes after it. on
+// tells that the command goes on in the next line. The line is not whole when a quote does the
+// same, or when the lines after it are not commands but what one of them reads (<<).
+func bare(line string) (code string, on, whole bool) {
+	var quote byte
+	for i, before := 0, byte(' '); i < len(line); i++ {
+		c := line[i]
+		switch {
+		case quote == '\'':
+			if c == quote {
+				quote = 0
+			}
+		case c == '\\':
+			if i++; i == len(line) {
+				return strings.TrimRight(line[:i-1], " "), true, quote == 0
+			}
+			c = 0 // Whatever comes after it is a letter like any other.
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '#' && strings.IndexByte(" ;&|()", before) >= 0:
+			return strings.TrimRight(line[:i], " "), false, true
+		case strings.HasPrefix(line[i:], "<<<"):
+			i += 2
+		case strings.HasPrefix(line[i:], "<<"):
+			return line, false, false
+		}
+		before = c
+	}
+	return line, false, quote == 0
 }
 
 // press takes a key.

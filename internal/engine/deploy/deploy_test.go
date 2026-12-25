@@ -375,6 +375,25 @@ func (j *job) new(p *rollout.Plan) {
 	lock.Release()
 }
 
+// clocked is a record whose processes begin in the time of these tests. Take has the real one,
+// which is behind.
+type clocked struct {
+	*store.Record
+	at time.Time // When the last one began.
+}
+
+func (c clocked) Events() ([]task.Event, error) {
+	all, err := c.Record.Events()
+	at := c.at
+	for i, e := range slices.Backward(all) {
+		if e.What == task.Started {
+			all[i].At = at
+		}
+		at = all[i].At
+	}
+	return all, err
+}
+
 // run has a process work at the task.
 func (j *job) run(ctx context.Context, change func(e *Engine)) error {
 	j.t.Helper()
@@ -384,7 +403,7 @@ func (j *job) run(ctx context.Context, change func(e *Engine)) error {
 	}
 	defer r.Close()
 	r.Now = now
-	e := &Engine{Plan: j.p, Record: r, Cluster: j.c, Others: r.Others, Why: "new image", Now: now, Tick: time.Second / speed, Hooks: map[string]bool{}}
+	e := &Engine{Plan: j.p, Record: clocked{r, now()}, Cluster: j.c, Others: r.Others, Why: "new image", Now: now, Tick: time.Second / speed, Hooks: map[string]bool{}}
 	if change != nil {
 		change(e)
 	}

@@ -175,6 +175,7 @@ var texts = map[string]string{
 	"why.no-start.none":      "nothing says how it is started: it has no mgt",
 	"why.installs":           "xCAT is to install it with %s",
 	"why.unscheduled":        "Slurm does not have it. --include-unscheduled takes it all the same",
+	"why.outside":       "Slurm does not have it",
 	"why.unseen":             "it does not answer, and has never been seen to run an image. --include-unseen takes it all the same",
 	"why.node-arch":          "it is %s, and the image is not",
 	"why.is-on":              "it is on",

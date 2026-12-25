@@ -393,6 +393,8 @@ func TestWhoIsRecovered(t *testing.T) {
 	s.add("n5", "old", "old", in("DOWN", "bad fan [ann@now]"))
 	s.add("n6", "old", "old", in("IDLE+DRAIN", "xcat-tower t9: deploy [root@now]"))
 	s.add("n7", "", "old", in("DOWN", "Not responding"))
+	s.add("out", "old", "old", func(n *look.Node) { n.Queue = fact.None[queue.Node]() })
+	s.add("odd", "old", "old", func(n *look.Node) { n.Queue = fact.Unknown[queue.Node](reason.New(reason.NotListed, "")) })
 	s.add("n8", "old", "new", func(n *look.Node) { // Steps do not make it run its image.
 		in("IDLE+DRAIN", "xcat-tower t3: deploy [root@now]")(n)
 		n.State, n.Why = state.Different, reason.New(reason.Runs, "old")
@@ -437,7 +439,7 @@ func TestWhoIsRecovered(t *testing.T) {
 		t.Fatal(err)
 	}
 	is(t, got, "n2 to=old", "n3 to=old", "n11 to=", "n12 to=old", "n13 to=old", "n16 to=", "n18 to=old", "n19 to=old",
-		"n1: works", "n4: kept-out: bad fan", "n5: kept-out: bad fan", "n6: in-task: t9", "n7: is-off", "n8: runs: old", "n9: runs: old", "n10: on-disk",
+		"n1: works", "n4: kept-out: bad fan", "n5: kept-out: bad fan", "n6: in-task: t9", "n7: is-off", "out: outside", "odd: not-listed", "n8: runs: old", "n9: runs: old", "n10: on-disk",
 		"n14: runs: arm", "n15: on-disk", "n17: runs: old", "n20: runs: old")
 	if p.Assign || p.Boot || p.Off || !p.Drain || !p.Back {
 		t.Errorf("got %+v", p.Plan)
@@ -467,6 +469,25 @@ func TestGoals(t *testing.T) {
 	if n := p.Nodes[0]; n.Had != "arm" || n.Ran != "arm" || n.RanID != "id-arm" || p.Canary != 0 {
 		t.Errorf("got %+v", n)
 	}
+}
+
+// A node did not answer when it got its new image, and has failed with it. It is tried again,
+// and then somebody wants it back as it was before either.
+func TestBackAfterATry(t *testing.T) {
+	s := newScene()
+	s.add("n1", "new", "new", func(n *look.Node) {
+		n.Queue = fact.Some(queue.Node{State: "IDLE+DRAIN", Reason: "xcat-tower t1: deploy [root@now]", Jobs: fact.Some(0)})
+	})
+	first := &rollout.Plan{Assign: true, Nodes: []rollout.Node{{Name: "n1", To: "new", ToID: "id-new", Had: "old"}}}
+	w := want(task.Deploy, "")
+	w.Goals = Again(first, rollout.Fold(first, []task.Event{{What: task.Goes, To: "failed", Nodes: []string{"n1"}}}))
+	p, _, err := s.make(t, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := rollout.Fold(p.Plan, []task.Event{{What: task.Goes, To: "ready", Nodes: []string{"n1"}}})
+	s.v.Nodes[0].Queue = fact.Some(queue.Node{State: "IDLE", Jobs: fact.Some(0)})
+	is(t, goals(Back(p.Plan, r, s.v, s.g.Packed)), "n1 old")
 }
 
 func TestWhoGoesFirst(t *testing.T) {

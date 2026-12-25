@@ -120,7 +120,7 @@ func TestCommands(t *testing.T) {
 	}
 	lines := func(p rollout.Plan, kind string, some ...rollout.Node) (all []string) {
 		p.Nodes = some
-		for _, c := range (&Plan{Plan: &p, Kind: kind}).Commands(set, func(n string) string { return "x" + n }) {
+		for _, c := range (&Plan{Plan: &p, Kind: kind}).Commands(set, func(n string) string { return "x" + n }, "") {
 			line := c.Line
 			if c.Within {
 				line = strings.Join(c.Nodes, ",") + "$ " + line
@@ -131,6 +131,10 @@ func TestCommands(t *testing.T) {
 			all = append(all, line)
 		}
 		return all
+	}
+	// Slurm shows the note, so the plan does as well.
+	if all := (&Plan{Plan: &rollout.Plan{Drain: true, Nodes: some[:1]}, Kind: task.Deploy}).Commands(set, func(n string) string { return n }, "new driver"); !strings.HasSuffix(all[0].Line, `Reason="xcat-tower tN: new driver"`) {
+		t.Errorf("got %q", all[0].Line)
 	}
 	is(t, lines(rollout.Plan{Drain: true, Assign: true, Boot: true, Back: true}, task.Deploy, some...),
 		`scontrol update NodeName=xn[1-3],xn8,xn9 State=DRAIN Reason="xcat-tower tN: deploy"`,

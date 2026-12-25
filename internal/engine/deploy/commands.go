@@ -3,6 +3,7 @@
 package deploy
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strings"
@@ -23,7 +24,7 @@ type Command struct {
 
 // Commands are those that a plan would run, in the order in which a node gets them. All
 // nodes are in one that gets the same. In truth they come in parts, as places get free.
-func (p *Plan) Commands(set *settings.Settings, name func(node string) string) []Command {
+func (p *Plan) Commands(set *settings.Settings, name func(node string) string, note string) []Command {
 	var all []Command
 	add := func(within bool, line func(some []string) string, which func(n *rollout.Node) bool) {
 		var some []string
@@ -90,7 +91,7 @@ func (p *Plan) Commands(set *settings.Settings, name func(node string) string) [
 		all = append(all, Command{Nodes: c.Nodes, Line: "rsync " + p.View.Images[c.Image].RootImgDir + " " + c.Server + ":"})
 	}
 	if p.Drain {
-		add(false, slurm(`State=DRAIN Reason="`+queue.Mark("tN", p.Kind)+`"`), ours)
+		add(false, slurm(`State=DRAIN Reason="`+queue.Mark("tN", cmp.Or(note, p.Kind))+`"`), ours)
 	}
 	if p.Assign {
 		for _, image := range slices.Sorted(maps.Keys(images)) {

@@ -412,7 +412,12 @@ func (m *making) scheduled(n look.Node, r *rollout.Node) error {
 			r.Apart = cmp.Or(q.Words(), q.State)
 		}
 	case n.Queue.IsNone(), errors.As(n.Queue.Why(), &why) && why.Code == reason.NotListed:
-		if r.Outside = true; !m.w.Unscheduled {
+		switch r.Outside = true; {
+		case m.w.Kind == task.Recover && why != nil: // There is nothing to return it to, and no option for that.
+			return why
+		case m.w.Kind == task.Recover:
+			return reason.New(reason.Outside, "")
+		case !m.w.Unscheduled:
 			return reason.New(reason.Unscheduled, "")
 		}
 	default:
@@ -442,11 +447,10 @@ func (m *making) given(ctx context.Context, n look.Node, r *rollout.Node, profil
 		if !ok || goal.Why != nil {
 			return cmp.Or(goal.Why, reason.New(reason.NoWayBack, n.Assigned))
 		}
-		if r.To = goal.Image; goal.Ran != "" {
-			r.Ran, r.RanID = goal.Ran, goal.RanID
-		}
-		if goal.Had != "" {
-			r.Had = goal.Had
+		r.To = goal.Image
+		// What it runs now can come from the task before, which did not know what it ran then.
+		if goal.Had != "" || goal.Ran != "" {
+			r.Had, r.Ran, r.RanID = cmp.Or(goal.Had, r.Had), goal.Ran, goal.RanID
 		}
 	}
 	if err := m.image(ctx, r.To); err != nil {
@@ -553,7 +557,7 @@ func (m *making) fit(n look.Node, r *rollout.Node, profile settings.Profile) err
 	case held: // That one takes care of it, or waits for somebody.
 		return reason.New(reason.InTask, id)
 	case !ok:
-		return reason.New(reason.Unscheduled, "")
+		return cmp.Or(n.Queue.Why(), error(reason.New(reason.Outside, "")))
 	case q.Marked() != "", q.Down() && !q.Drain() && !q.ByHand():
 		return m.strange(n, live, q.Marked() != "")
 	case q.Drain(), q.Down():

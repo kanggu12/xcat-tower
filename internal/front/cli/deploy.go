@@ -267,7 +267,7 @@ func (a *app) rollOn(q *request, o *rolling, view look.Options, more func(q *req
 	if err != nil {
 		return err
 	}
-	if a.foretold(c, o, p, p.Commands(q.s.Files.Settings, q.s.QueueName)) {
+	if a.foretold(c, o, p, p.Commands(q.s.Files.Settings, q.s.QueueName, o.note)) {
 		return nil
 	}
 	switch {
@@ -412,7 +412,7 @@ func (a *app) imagine(c *cobra.Command, o *rolling, view look.Options) error {
 	if err != nil {
 		return err
 	}
-	a.foretold(c, o, p, p.Commands(set, func(node string) string { return node }))
+	a.foretold(c, o, p, p.Commands(set, func(node string) string { return node }, o.note))
 	return nil
 }
 

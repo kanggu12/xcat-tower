@@ -42,6 +42,7 @@ const (
 	NoSlurm         = "no-slurm"         // Nodes run slurmd, and Slurm's commands are not here.
 	NoSlurmSeen     = "no-slurm-seen"    // Slurm's commands are not here, and without an answer it cannot be told whether there is one.
 	NotListed       = "not-listed"       // It runs slurmd, and the scheduler does not list it.
+	Outside         = "outside"          // The scheduler does not have it, so there is nothing to return it to.
 	SameName        = "same-name"        // About: the name in the scheduler that this node shares with another.
 	JobsHidden      = "jobs-hidden"      // The scheduler says it is in use, and shows no job on it.
 	QueueNames      = "queue-names"      // About: a node's name in the scheduler, where none is the same as in xCAT.

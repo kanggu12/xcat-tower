@@ -53,6 +53,7 @@ type app struct {
 	live int      // How wide the terminal is that lines can be written again on, or 0.
 
 	json, ascii, demo bool
+	theme             string        // Of the screen. "": as the terminal says.
 	more              bool          // What is done now is only a part of the command.
 	files             *config.Files // What the settings say, once they are read.
 	began             bool          // A command's own code runs.
@@ -215,7 +216,7 @@ func (a *app) root() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.screen(c.Context(), src, tui.Options{Host: a.host, ASCII: a.ascii, Desk: a.desk(c.Context(), src)})
+			return a.screen(c.Context(), src, tui.Options{Host: a.host, ASCII: a.ascii, Theme: a.theme, Desk: a.desk(c.Context(), src)})
 		},
 	}
 	root.SetVersionTemplate("xcat-tower {{.Version}}\n")
@@ -254,7 +255,7 @@ func (a *app) source() (doctor.Source, error) {
 		return nil, err
 	}
 	a.files = files
-	a.ascii = a.ascii || files.Screen.ASCII
+	a.ascii, a.theme = a.ascii || files.Screen.ASCII, files.Screen.Theme
 	return a.open(files)
 }
 

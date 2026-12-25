@@ -160,6 +160,8 @@ prometheus = "tower.prom"
 on = "watch.changed"
 run = ["true"]
 tasks = ["deploy"]
+[screen]
+theme = "blue"
 `})
 	want := `config.toml:2 state.dir not-absolute tower
 config.toml:3 state.keep_days too-small 1
@@ -193,6 +195,7 @@ config.toml:37 step.a b name-chars a b
 config.toml:40 watch.after no-time soon
 config.toml:41 watch.prometheus not-absolute tower.prom
 config.toml:45 hook[2].tasks not-here build.done, task.before, canary.done, node.failed, task.done, task.stopped
+config.toml:47 screen.theme one-of dark, light
 `
 	if got := problems(t, dir); got != want {
 		t.Errorf("got\n%s", got)

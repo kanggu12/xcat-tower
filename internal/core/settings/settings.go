@@ -34,7 +34,8 @@ type State struct {
 
 // Screen is how things are shown.
 type Screen struct {
-	ASCII bool `toml:"ascii"`
+	ASCII bool   `toml:"ascii"`
+	Theme string `toml:"theme"` // "dark" or "light". "" asks the terminal, and not every one answers.
 }
 
 // XCAT is how xCAT's own commands are called.

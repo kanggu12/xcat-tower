@@ -81,6 +81,7 @@ func (s *Settings) Check() []Problem {
 	s.checkBuild(c)
 	c.least("rollout.canary", s.Rollout.Canary, 1)
 	c.oneOf("rollout.after_canary", s.Rollout.AfterCanary, "go", "stop")
+	c.oneOf("screen.theme", s.Screen.Theme, "", "dark", "light")
 	c.least("rollout.fanout", s.Rollout.Fanout, 1)
 	c.least("rollout.server_fanout", s.Rollout.ServerFanout, 0)
 	c.least("rollout.stop_after_failures", s.Rollout.StopAfterFailures, 0)

@@ -20,6 +20,7 @@ var known = Rule{Match: regexp.MustCompile(strings.Join([]string{
 	`Kernel panic - not syncing`, `Unable to mount root fs`, `Initramfs unpacking failed`, `BUG: (?:unable to handle|soft lockup)`,
 	`mce: \[Hardware Error\]`, `Out of memory: Killed process`, `blocked for more than \d+ seconds`,
 	`dracut.*(?:FATAL|Refusing to continue)`, `curl: \(\d+\)`, `wget: (?:server returned|can't|unable)`, `initqueue timeout`,
+	`No space left on device`, `Failed to execute /sbin/init`, `Failed to execute fallback shell`, // An image that is too large for the memory of a node ends so.
 	`You are in (?:emergency|rescue) mode`, `[Ee]ntering emergency mode`, `Give root password for maintenance`,
 }, "|"))}
 

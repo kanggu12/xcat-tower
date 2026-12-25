@@ -1,0 +1,39 @@
+[    0.000000] Linux version 4.18.0-553.134.1.el8_10.x86_64 (mockbuild@iad1-prod-build001.bld.equ.rockylinux.org) (gcc version 8.5.0 20210514 (Red Hat 8.5.0-28) (GCC)) #1 SMP Tue Jun 16 22:49:10 UTC 2026
+[    2.433101] IPv6: ADDRCONF(NETDEV_UP): enp0s2: link is not ready
+[    2.435777] IPv6: ADDRCONF(NETDEV_UP): enp0s2: link is not ready
+[    2.438538] IPv6: ADDRCONF(NETDEV_UP): enp0s2: link is not ready
+[    2.582819] dracut-initqueue[419]:   % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+[    2.592165] dracut-initqueue[419]:                                  Dload  Upload   Total   Spent    Left  Speed
+[    3.105953] IPv6: ADDRCONF(NETDEV_CHANGE): enp0s2: link becomes ready
+[    9.782319] dracut-initqueue[419]:   0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  7 1224M    7 87.8M    0     0   209M      0  0:00:05 --:--:--  0:00:05  209M 23 1224M   23  290M    0     0   204M      0  0:00:05  0:00:01  0:00:04  204M 40 1224M   40  501M    0     0   207M      0  0:00:05  0:00:02  0:00:03  207M 57 1224M   57  704M    0     0   205M      0  0:00:05  0:00:03  0:00:02  205M 71 1224M   71  876M    0     0   198M      0  0:00:06  0:00:04  0:00:02  198M 83 1224M   83 1024M    0     0   188M      0  0:00:06  0:00:05  0:00:01  187M 92 1224M   92 1136M    0     0   176M      0  0:00:06  0:00:06 --:--:--  169M100 1224M  100 1224M    0     0   170M      0  0:00:07  0:00:07 --:--:--  151M
+[   14.678371] hrtimer: interrupt took 3726217 ns
+[   29.335105] dracut-initqueue[423]: /bin/cpio: write error: No space left on device
+[   29.338142] dracut-initqueue[422]: gzip: stdout: Broken pipe
+[   29.341497] dracut-initqueue[425]: mount: /sysroot//.sllocal/log: mount point does not exist.
+[   29.347272] dracut-initqueue[424]: /sysroot/etc/init.d/localdisk: line 28: /sysroot//.sllocal/log/localdisk.log: No such file or directory
+[   29.352741] dracut-initqueue[424]: /sysroot/etc/init.d/localdisk: line 28: /sysroot//.sllocal/log/localdisk.log: No such file or directory
+[   29.388735] dracut-initqueue[424]: /sysroot/etc/init.d/localdisk: line 28: /sysroot//.sllocal/log/localdisk.log: No such file or directory
+[   29.391812] dracut-initqueue[424]: /sysroot/etc/init.d/localdisk: line 28: /sysroot//.sllocal/log/localdisk.log: No such file or directory
+[   29.395426] dracut-initqueue[424]: /sysroot/etc/init.d/localdisk: line 28: /sysroot//.sllocal/log/localdisk.log: No such file or directory
+[   29.398276] dracut-initqueue[424]: /sysroot/etc/init.d/localdisk: line 28: /sysroot//.sllocal/log/localdisk.log: No such file or directory
+[   29.403388] dracut-initqueue[424]: /sysroot/etc/init.d/localdisk: line 28: /sysroot//.sllocal/log/localdisk.log: No such file or directory
+[   29.420557] dracut-initqueue[424]: /sysroot/etc/init.d/localdisk: line 28: /sysroot//.sllocal/log/localdisk.log: No such file or directory
+[   29.424425] dracut-initqueue[424]: /sysroot/etc/init.d/localdisk: line 28: /sysroot//.sllocal/log/localdisk.log: No such file or directory
+[   29.427683] dracut-initqueue[424]: /sysroot/etc/init.d/localdisk: line 52: /sysroot//.sllocal/log/localdisk.log: No such file or directory
+[   29.430819] dracut-initqueue[457]: cp: cannot stat '/tmp/dhclient.*.lease': No such file or directory
+[   29.443222] dracut-initqueue[394]: /usr/sbin/xcatroot: line 366: echo: write error: No space left on device
+[   29.445695] dracut-initqueue[394]: /usr/sbin/xcatroot: line 367: echo: write error: No space left on device
+[   29.448271] dracut-initqueue[394]: /usr/sbin/xcatroot: line 368: echo: write error: No space left on device
+[  OK  ] Started dracut initqueue hook.
+[   29.451461] [  OK  ] Reached target Remote File Systems (Pre).
+[  OK  ] Reached target Remote File Systems.
+         Starting Cleanup udevd DB...
+[  OK  ] Started Cleanup udevd DB.
+[  OK  ] Reached target Switch Root.
+         Starting Switch Root...
+[  !!  ] Failed to execute /sbin/init
+[   29.642551] systemd[1]: No /sbin/init, trying fallback
+[   29.644534] systemd[1]: Failed to execute /bin/sh, giving up: No such file or directory
+[!!!!!!] Failed to execute fallback shell, freezing.
+[   29.649173] systemd[1]: Freezing execution.
+[   29.650601] printk: systemd: 15 output lines suppressed due to ratelimiting

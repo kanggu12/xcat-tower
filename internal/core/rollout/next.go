@@ -1016,10 +1016,21 @@ func (j *judge) returning(n *Node, at *At) {
 		}
 	case q.Drain(): // Somebody else has it out. It is theirs to give back.
 		then()
-	case at.Then != Ready || q.Takes():
+	case at.Then != Ready:
 		then()
-	case waited > back:
-		j.goes(n, Failed, "", task.Why{Code: reason.NotTaken, About: q.State})
+	default:
+		// An older Slurm says for some minutes that a node is idle that it has not heard of
+		// since the node restarted. So the node is asked for the daemon as well.
+		live, _, read := j.live(n, at.Since, often)
+		switch {
+		case q.Takes() && read && live.Slurmd:
+			then()
+		case waited <= back:
+		case q.Takes():
+			j.goes(n, Failed, "", task.Why{Code: reason.NoDaemon})
+		default:
+			j.goes(n, Failed, "", task.Why{Code: reason.NotTaken, About: q.State})
+		}
 	}
 }
 

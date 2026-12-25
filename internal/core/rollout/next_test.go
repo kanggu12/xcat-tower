@@ -217,6 +217,18 @@ func TestNodesThatAreOut(t *testing.T) {
 	}
 }
 
+// Slurm can call a node idle that it cannot start a job on, for minutes after a restart.
+func TestANodeWithoutTheDaemonIsNotReady(t *testing.T) {
+	w := newWorld(t, 8, plan(6))
+	w.nodes["n006"].idle = true
+	w.start("")
+	w.till(3 * time.Hour)
+	w.want(task.Broke, Window, map[State]int{Ready: 5, Failed: 1})
+	if at := w.run.Nodes["n006"]; at.State != Failed || at.Why.Code != reason.NoDaemon {
+		t.Errorf("got %+v", at)
+	}
+}
+
 // A node whose BMC does not answer keeps working with its image for the next boot.
 func TestNoBMC(t *testing.T) {
 	p := plan(8)
@@ -795,6 +807,7 @@ func rough(t *testing.T, seed uint64) *world {
 		m.broken = w.rng.IntN(25) == 0
 		m.sick = w.rng.IntN(25) == 0
 		m.unfit = w.rng.IntN(40) == 0
+		m.idle = w.rng.IntN(40) == 0
 		m.lost = w.rng.IntN(40) == 0
 		m.reboot = w.rng.IntN(40) == 0
 		m.slips = w.rng.IntN(40) == 0

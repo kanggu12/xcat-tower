@@ -197,6 +197,7 @@ var texts = map[string]string{
 	"why.no-power.none":      "its BMC does not answer. Somebody has to restart it",
 	"why.low-reg":            "Slurm does not take it as it is: %s",
 	"why.not-taken":          "Slurm has not taken it back. It is %s there",
+	"why.no-slurmd":          "slurmd does not run on it, so Slurm cannot start jobs there",
 	"why.queue-silent":       "Slurm has not answered for a while",
 	"why.canary-failed":      "%s went first, and failed",
 	"why.canary-failed.none": "a node that went first has failed",

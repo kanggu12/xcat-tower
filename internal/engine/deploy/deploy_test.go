@@ -116,7 +116,7 @@ func (c *fake) Life(_ context.Context, nodes []*rollout.Node) (map[string]Life, 
 		b := c.boxes[n.Name]
 		l := Life{Live: fact.Unknown[state.Running](reason.New(reason.Silent, "")), Status: "booting", StatusAt: fmt.Sprint(b.boot)}
 		if now().After(b.up) {
-			l.Live = fact.Some(state.Running{Image: b.runs, ID: "id-" + b.runs, BootID: fmt.Sprint(n.Name, "-", b.boot), Since: b.up})
+			l.Live = fact.Some(state.Running{Image: b.runs, ID: "id-" + b.runs, BootID: fmt.Sprint(n.Name, "-", b.boot), Since: b.up, Slurmd: true})
 			l.Status = "booted"
 		}
 		all[n.Name] = l

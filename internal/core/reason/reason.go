@@ -146,6 +146,7 @@ const (
 	NoPower         = "no-power"         // About: why the BMC of a node could not be asked.
 	LowReg          = "low-reg"          // About: what Slurm says is missing of a node.
 	NotTaken        = "not-taken"        // About: the state that a node has in the scheduler after it was given back.
+	NoDaemon        = "no-slurmd"        // It was given back to Slurm, and does not run Slurm's daemon.
 	QueueSilent     = "queue-silent"     // The scheduler has not answered for long.
 	CanaryFailed    = "canary-failed"    // About: the node.
 	NoCanary        = "no-canary"        // There is no node that could go first.

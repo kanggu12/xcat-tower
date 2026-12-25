@@ -36,6 +36,7 @@ type machine struct {
 	reason string
 	down   bool
 	unfit  bool
+	idle   bool // Slurm's daemon does not run on it, and Slurm has not noticed.
 	reboot bool // Slurm is about to restart it.
 	slips  bool // Whoever takes it out is told that it is, and it is not.
 	lost   bool // The scheduler does not know it any more.
@@ -765,7 +766,7 @@ func (w *world) read(r Read) {
 		case Live:
 			s.Status, s.StatusAt = m.status, m.statusAt
 			if m.up && !w.cutOff(w.run.plan[name]) {
-				s.Live = fact.Some(state.Running{Image: m.runs, ID: "id-" + m.runs, BootID: bootID(name, m.boot), Since: m.since})
+				s.Live = fact.Some(state.Running{Image: m.runs, ID: "id-" + m.runs, BootID: bootID(name, m.boot), Since: m.since, Slurmd: !m.idle})
 			} else {
 				s.Live = fact.Unknown[state.Running](reason.New(reason.Silent, ""))
 				takes = 6 * time.Second
@@ -934,7 +935,7 @@ func (w *world) rest() {
 		}
 		// One that came back and did not get ready stays out. Nobody can give back a node
 		// that Slurm finds unfit, nor one while Slurm is silent.
-		if ours && !w.plan.Off && !at.Booted && at.Checks == 0 && !m.unfit && !m.lost && at.Why.Code != reason.QueueSilent && at.Why.Code != reason.ServerSilent && at.Why.Code != reason.NotTaken && at.Why.Code != reason.ScriptFailed {
+		if ours && !w.plan.Off && !at.Booted && at.Checks == 0 && !m.unfit && !m.lost && at.Why.Code != reason.QueueSilent && at.Why.Code != reason.ServerSilent && at.Why.Code != reason.NotTaken && at.Why.Code != reason.NoDaemon && at.Why.Code != reason.ScriptFailed {
 			w.fail("%s was never restarted, has failed (%s %s) and is out", name, at.Why.Code, at.Why.About)
 		}
 	}

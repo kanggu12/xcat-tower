@@ -513,8 +513,13 @@ func (m *Maker) all(ctx context.Context, r *image.Record, attrs map[string]strin
 	if err != nil {
 		return err
 	}
-	lists := slices.Collect(maps.Values(disk.Lists(map[string]string{"exlist": attrs["exlist"]})))
-	n, one, err := disk.Lacks(ctx, filepath.Join(r.Folder, "rootimg"), in, image.Exlist(lists...).Out, p.At)
+	// Somebody can have changed the list for the next image since this one was packed. What it
+	// left out when this one was begun is not missing either.
+	list := map[string]string{"exlist": attrs["exlist"]}
+	now := image.Exlist(slices.Collect(maps.Values(disk.Lists(list)))...)
+	then := image.Exlist(slices.Collect(maps.Values(disk.Then(list, r.Lists)))...)
+	out := func(path string) bool { return now.Out(path) || then.Out(path) }
+	n, one, err := disk.Lacks(ctx, filepath.Join(r.Folder, "rootimg"), in, out, p.At)
 	if err != nil || n == 0 {
 		return err
 	}

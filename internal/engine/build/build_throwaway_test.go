@@ -87,6 +87,9 @@ func (f *fake) Define(_ context.Context, name, from, folder string) error {
 		return err
 	}
 	f.images[name] = map[string]string{"provmethod": f.images[from]["provmethod"], "osarch": f.images[from]["osarch"], "rootimgdir": folder}
+	if list := f.images[from]["exlist"]; list != "" {
+		f.images[name]["exlist"] = list
+	}
 	return nil
 }
 
@@ -385,6 +388,41 @@ func TestHalfAnImageIsNotOne(t *testing.T) {
 		// The next one starts anew, in another folder.
 		if p, err := m.Plan(t.Context(), "r"); err != nil || p.Image.Folder == r.Folder {
 			t.Errorf("%s: then %+v, %v", c.what, p, err)
+		}
+	}
+}
+
+// Somebody changes the list of what is not packed while an image is made, or before it is
+// looked at again. What was left out by the list of before is no reason to call it half packed.
+func TestTheListOfWhatIsNotPackedChanges(t *testing.T) {
+	for _, c := range []struct{ then, now, code string }{
+		{"./etc/os-release\n", "", ""},
+		{"", "./etc/os-release\n", ""},
+		{"./var/*\n", "./tmp/*\n", reason.HalfPacked},
+	} {
+		f := newFake(t)
+		m := maker(t, f)
+		list, more := filepath.Join(f.dir, "compute.exlist"), filepath.Join(f.dir, "site.exlist")
+		write := func(path, text string) {
+			if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(list, "#INCLUDE:site.exlist#\n")
+		write(more, c.then)
+		f.images["r"]["exlist"], f.short = list, "etc/os-release"
+		f.during = func(step string) {
+			if step == "packimage" {
+				write(more, c.now)
+			}
+		}
+		r, k := m.make(t, t.Context(), "r")
+		var why *reason.Reason
+		if errors.As(k.Err, &why); (why != nil) != (c.code != "") || why != nil && why.Code != c.code {
+			t.Errorf("%q, then %q: got %s, %v", c.then, c.now, k.Result, k.Err)
+		}
+		if got := m.kept(t, r.Name); got.Fit() != (c.code == "") || got.Lacking != "" != (c.code != "") {
+			t.Errorf("%q, then %q: got %+v", c.then, c.now, got)
 		}
 	}
 }

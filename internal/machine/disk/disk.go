@@ -189,25 +189,36 @@ const most = 1 << 20
 // Lists reads the files that a definition names, such as its list of packages, with
 // those that they include. A file that cannot be read has its error for its text: the
 // image was made without it, too.
-func Lists(attrs map[string]string) map[string]string {
+func Lists(attrs map[string]string) map[string]string { return named(attrs, text) }
+
+// Then are those files as they were when an image was made, out of all that its record has.
+func Then(attrs, kept map[string]string) map[string]string {
+	return named(attrs, func(path string) string { return kept[path] })
+}
+
+// text is what is in a list, or why it cannot be read.
+func text(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return err.Error()
+	}
+	all, err := io.ReadAll(io.LimitReader(f, most))
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err.Error()
+	}
+	return string(all)
+}
+
+// named finds the files that a definition names, and what they include.
+func named(attrs map[string]string, text func(path string) string) map[string]string {
 	all := map[string]string{}
 	var add func(path string, depth int)
 	add = func(path string, depth int) {
 		if _, ok := all[path]; ok || !filepath.IsAbs(path) || depth > 8 {
 			return
 		}
-		f, err := os.Open(path)
-		if err != nil {
-			all[path] = err.Error()
-			return
-		}
-		text, err := io.ReadAll(io.LimitReader(f, most))
-		if err = errors.Join(err, f.Close()); err != nil {
-			all[path] = err.Error()
-			return
-		}
-		all[path] = string(text)
-		for line := range strings.Lines(string(text)) {
+		all[path] = text(path)
+		for line := range strings.Lines(all[path]) {
 			// As the lists of packages have it: #INCLUDE:/a/file#
 			if name, ok := strings.CutPrefix(strings.TrimSpace(line), "#INCLUDE:"); ok {
 				name = strings.TrimSuffix(name, "#")

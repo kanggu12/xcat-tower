@@ -48,13 +48,14 @@ func (c *Cluster) Records(clock func() time.Time) *Records {
 		return c.records
 	}
 	r := &Records{c: c, clock: clock, images: map[string]*image.Record{}}
-	r.made("t38", c.Before, "", 612, 58)
-	r.made("t40", c.GPUBefore, "", 731, 91)
-	r.made("t41", c.Last, "kernel update, and lustre-client 2.16", 615, 61)
-	r.made("t42", c.GPU, "driver 580", 733, 94)
-	r.moved("t43", task.Assign, c.GPU, 48*time.Hour, []string{"gpu08"}, "try the driver first")
-	r.moved("t44", task.Deploy, c.Last, 26*time.Hour, c.with(c.Last), "")
-	r.moved("t45", task.Assign, c.GPU, 20*time.Hour, []string{"gpu05", "gpu06", "gpu07"}, "")
+	r.made("t31", c.Old, "", 612, 57, 0)
+	r.made("t38", c.Before, "", 612, 58, 1)
+	r.made("t40", c.GPUBefore, "", 731, 91, 1)
+	r.made("t41", c.Last, "kernel update, lustre-client 2.16", 613, 61, 2)
+	r.made("t42", c.GPU, "driver 580", 731, 94, 2)
+	r.moved("t43", task.Assign, c.GPU, c.GPUBefore, 48*time.Hour, []string{"gpu08"}, "try the driver first")
+	r.moved("t44", task.Deploy, c.Last, c.Before, 26*time.Hour, c.with(c.Last), "", c.lost...)
+	r.moved("t45", task.Assign, c.GPU, c.GPUBefore, 20*time.Hour, []string{"gpu05", "gpu06", "gpu07"}, "")
 	r.broke("t46", 5*time.Hour)
 	r.rolls(c.Last, c.Before)
 	c.records = r
@@ -93,20 +94,18 @@ func steps(at time.Time, all ...any) []task.Event {
 	return events
 }
 
-// made is a build that went well, and the image that it made.
-func (r *Records) made(number, name, note string, packages int, tens int64) {
+// made is a build that went well, and the image that it made. step says how new its packages
+// are.
+func (r *Records) made(number, name, note string, packages int, tens int64, step int) {
 	at := r.c.made(name)
 	of := name[:strings.LastIndexByte(name, '.')]
 	events := steps(at, build.Define, 3*time.Second, build.Generate, 4*time.Minute+21*time.Second, build.Pack, 71*time.Second, build.Check, 9*time.Second)
 	end := events[len(events)-1].At
-	kernel := "5.14.0-570.62.1.el9_6.x86_64"
-	if name == r.c.Before || name == r.c.GPUBefore {
-		kernel = "5.14.0-570.17.1.el9_6.x86_64"
-	}
 	r.add(recorded{events: append(events, task.Event{At: end, What: task.Ended, Result: task.OK})}, number, task.Build, r.c.now.Sub(at), note, name)
 	r.images[name] = &image.Record{Format: 1, Name: name, Recipe: of, Kind: task.Build, Task: number, At: at, By: "kim", Note: note,
-		Folder: "/install/netboot/" + name, Whole: end, Checked: end, ID: id(name), Unpacked: tens * 100_000_000, Kernel: kernel,
-		Files: []image.File{{Name: "rootimg.cpio.gz", Size: 1_640_000_000, At: end}}, Packages: make([]string, packages)}
+		Folder: folder(name), Whole: end, Checked: end, ID: id(name), Unpacked: tens * 100_000_000,
+		Files: []image.File{{Name: "rootimg.cpio.gz", Size: 1_640_000_000, At: end}}}
+	contents(r.images[name], packages, step)
 }
 
 // broke is a build that did not go well.
@@ -117,7 +116,7 @@ func (r *Records) broke(id string, ago time.Duration) {
 	at = events[len(events)-1].At
 	events = append(events, task.Event{At: at, What: task.Begins, Step: build.Generate})
 	at = at.Add(48 * time.Second)
-	why := task.Event{At: at, Code: reason.Other, About: "genimage: Error: Unable to find a match: lustre-client-2.17"}
+	why := task.Event{At: at, Code: reason.Other, About: "Error: Unable to find a match: lustre-client-2.17"}
 	failed, ended := why, why
 	failed.What, failed.Step = task.Failed, build.Generate
 	ended.What, ended.Result = task.Ended, task.Broke
@@ -130,10 +129,10 @@ yum invocation failed
 }
 
 // moved is a change of nodes that went well.
-func (r *Records) moved(id, kind, image string, ago time.Duration, names []string, note string) {
+func (r *Records) moved(id, kind, image, before string, ago time.Duration, names []string, note string, lost ...string) {
 	p := &rollout.Plan{Task: id, Assign: true, Fanout: 25}
 	for _, n := range names {
-		p.Nodes = append(p.Nodes, rollout.Node{Name: n, To: image, Well: true, Stay: kind == task.Assign})
+		p.Nodes = append(p.Nodes, rollout.Node{Name: n, To: image, Had: before, Well: true, Stay: kind == task.Assign})
 	}
 	at := r.c.now.Add(-ago)
 	end := at.Add(4 * time.Second)
@@ -142,11 +141,21 @@ func (r *Records) moved(id, kind, image string, ago time.Duration, names []strin
 		p.Drain, p.Boot, p.Back, p.Canary = true, true, true, 1
 		end = at.Add(68 * time.Minute)
 	}
-	events = append(events, task.Event{At: end, What: task.Goes, To: string(rollout.Ready), Nodes: names}, task.Event{At: end, What: task.Ended, Result: task.OK})
+	well := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return slices.Contains(lost, n) })
+	events = append(events, task.Event{At: end, What: task.Goes, To: string(rollout.Ready), Nodes: well})
+	result := task.OK
+	if len(lost) > 0 {
+		result = task.Broke
+		events = append(events, task.Event{At: end, What: task.Goes, To: string(rollout.Failed), Nodes: lost, Code: reason.NotBack, About: "powering-on"})
+	}
+	events = append(events, task.Event{At: end, What: task.Ended, Result: result})
 	k := recorded{nodes: p, events: events}
 	k.plan.Nodes = len(names)
 	r.add(k, id, kind, ago, note, image)
 }
+
+// scratch is what keeps one of the nodes from working.
+const scratch = "filesystems: /scratch is not mounted"
 
 // on is a node of the deployment that goes on, with when it comes to each of its states.
 type on struct {
@@ -215,7 +224,7 @@ func (r *Records) rolls(image, before string) {
 		goes(w.boots, rollout.Booting, n.Name)
 		goes(w.back, rollout.Checking, n.Name)
 		if w.fails {
-			goes(w.ends, rollout.Failed, n.Name, reason.NotReady, "filesystems: /scratch is not mounted")
+			goes(w.ends, rollout.Failed, n.Name, reason.NotReady, scratch)
 		} else {
 			goes(w.ends, rollout.Ready, n.Name)
 		}

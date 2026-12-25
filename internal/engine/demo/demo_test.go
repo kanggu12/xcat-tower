@@ -38,11 +38,11 @@ func TestTheNamesFitTheDays(t *testing.T) {
 	now := time.Date(2027, 3, 2, 9, 0, 0, 0, time.Local)
 	c := New(now, 200)
 	known, err := c.Records(func() time.Time { return now }).Images()
-	if err != nil || len(known) != 4 {
+	if err != nil || len(known) != 5 {
 		t.Fatalf("%d images are known, %v", len(known), err)
 	}
 	for _, i := range c.images {
-		if i.Provmethod != "netboot" {
+		if known[i.Name] == nil { // An osimage that is no build of another one.
 			continue
 		}
 		at := c.Packed(i).At

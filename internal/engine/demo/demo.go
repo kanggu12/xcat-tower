@@ -1,4 +1,4 @@
-// Package demo is a cluster that does not exist, with a little of everything that
+// Package demo is a made-up cluster, with a little of everything that
 // can be seen on a real one.
 package demo
 
@@ -35,6 +35,7 @@ type Cluster struct {
 	images []cluster.Image
 	runs   map[string]fact.Of[state.Running]
 	off    map[string]bool
+	lost   []string // Those that failed in the last deployment that has ended.
 	boots  map[string]string
 
 	rolling map[string]*on // The nodes of the deployment that goes on, once there are records.
@@ -45,20 +46,24 @@ type Cluster struct {
 
 // Names are the images of the demo. A name has the day on which the image was made, so the
 // days go along with whoever looks: they would not fit what is said to be a week ago.
-type Names struct{ Last, Before, GPU, GPUBefore string }
+type Names struct{ Last, Before, Old, GPU, GPUBefore string }
 
 // The images were made that many days ago.
-const lastAge, beforeAge, gpuAge, gpuBeforeAge = 7, 35, 3, 24
+const lastAge, beforeAge, oldAge, gpuAge, gpuBeforeAge = 7, 35, 77, 3, 24
+
+// firstAge is that of the osimages themselves, which the others were built from.
+const firstAge = 160
 
 // Named returns the names as they are at a time.
 func Named(now time.Time) Names {
 	on := func(days int, number string) string { return now.AddDate(0, 0, -days).Format(".20060102-") + number }
-	return Names{compute + on(lastAge, "1"), compute + on(beforeAge, "2"), gpu + on(gpuAge, "1"), gpu + on(gpuBeforeAge, "1")}
+	return Names{Last: compute + on(lastAge, "1"), Before: compute + on(beforeAge, "2"), Old: compute + on(oldAge, "1"),
+		GPU: gpu + on(gpuAge, "1"), GPUBefore: gpu + on(gpuBeforeAge, "1")}
 }
 
 // made is when an image was made.
 func (c *Cluster) made(name string) time.Time {
-	days := map[string]int{c.Last: lastAge, c.Before: beforeAge, c.GPU: gpuAge, c.GPUBefore: gpuBeforeAge}[name]
+	days := map[string]int{compute: firstAge, gpu: firstAge, c.Last: lastAge, c.Before: beforeAge, c.Old: oldAge, c.GPU: gpuAge, c.GPUBefore: gpuBeforeAge}[name]
 	return c.now.AddDate(0, 0, -days)
 }
 
@@ -66,11 +71,11 @@ func (c *Cluster) made(name string) time.Time {
 func New(now time.Time, size int) *Cluster {
 	c := &Cluster{now: now, runs: map[string]fact.Of[state.Running]{}, off: map[string]bool{}, boots: map[string]string{}, Names: Named(now)}
 	for _, i := range []struct{ name, profile string }{
-		{c.Last, "compute"}, {c.Before, "compute"},
-		{c.GPU, "gpu"}, {c.GPUBefore, "gpu"},
+		{compute, "compute"}, {c.Last, "compute"}, {c.Before, "compute"}, {c.Old, "compute"},
+		{gpu, "gpu"}, {c.GPU, "gpu"}, {c.GPUBefore, "gpu"},
 	} {
 		c.images = append(c.images, cluster.Image{Name: i.name, Provmethod: "netboot", Profile: i.profile, Arch: "x86_64",
-			OS: "rocky9.6", RootImgDir: "/install/netboot/" + i.name, KernelArgs: "quiet"})
+			OS: "rocky9.6", RootImgDir: folder(i.name), KernelArgs: "quiet"})
 	}
 	c.images = append(c.images, cluster.Image{Name: service, Provmethod: "install", Profile: "service", Arch: "x86_64", OS: "rocky9.6"})
 
@@ -85,7 +90,11 @@ func New(now time.Time, size int) *Cluster {
 	}
 	// A few that are not as they should be.
 	c.runs[at(17)] = fact.Unknown[state.Running](reason.New(reason.SSH, "Connection timed out"))
+	// One that did not come back from the deployment before, and that somebody has switched off.
 	c.off[at(23)], c.runs[at(23)] = true, fact.Unknown[state.Running](reason.New(reason.SSH, "No route to host"))
+	if size >= 23 {
+		c.nodes[22].Status, c.lost = "powering-on", []string{at(23)}
+	}
 	for i := 30; i < 34 && i <= size; i++ { // They started after the change, and got the image from before.
 		c.runs[at(i)] = running(c.Before, now.Add(-20*time.Minute))
 	}
@@ -118,6 +127,14 @@ func (c *Cluster) add(name, group, image string, up time.Duration) {
 	c.boots[name] = image
 }
 
+// folder is where an image is: that of an osimage itself is where xCAT puts it.
+func folder(image string) string {
+	if of, profile, ok := strings.Cut(image, "-x86_64-netboot-"); ok && !strings.Contains(profile, ".") {
+		return "/install/netboot/" + of + "/x86_64/" + profile
+	}
+	return "/install/netboot/" + image
+}
+
 // id is the number of an image: any that differs between images will do.
 func id(image string) string {
 	s := sha256.Sum256([]byte(image))
@@ -126,7 +143,7 @@ func id(image string) string {
 
 func running(image string, since time.Time) fact.Of[state.Running] {
 	return fact.Some(state.Running{Image: image, ID: id(image), BootID: since.String(), Since: since, Args: "quiet",
-		Root: state.Root{Folder: "/install/netboot/" + image}})
+		Root: state.Root{Folder: folder(image)}})
 }
 
 // Version is the xCAT that the demo stands for.
@@ -222,6 +239,8 @@ func (c *Cluster) Queue(context.Context) (look.Queue, error) {
 			continue
 		case w != nil && !c.clock().Before(w.drains) && (w.fails || c.clock().Before(w.ends)):
 			nodes[n.Name] = queue.Node{State: "DRAINED", Jobs: fact.Some(0), Reason: "xcat-tower t47: deploy [root@" + w.drains.Format("2006-01-02T15:04:05") + "]"}
+		case slices.Contains(c.lost, n.Name):
+			nodes[n.Name] = queue.Node{State: "DOWN+DRAIN+NOT_RESPONDING", Jobs: fact.Some(0), Reason: "xcat-tower t44: deploy [root@" + c.now.Add(-26*time.Hour).Format("2006-01-02T15:04:05") + "]"}
 		case !c.runs[n.Name].Known():
 			nodes[n.Name] = queue.Node{State: "DOWN+NOT_RESPONDING", Jobs: fact.Some(0), Reason: "Not responding [slurm@" + c.now.Add(-2*time.Hour).Format("2006-01-02T15:04:05") + "]"}
 		case i%5 == 0:

@@ -1,6 +1,6 @@
 //go:build linux
 
-package diagnose
+package diagnose_test
 
 import (
 	"cmp"
@@ -23,6 +23,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/settings"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/engine/demo"
+	"github.com/kanggu12/xcat-tower/internal/engine/diagnose"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
 	"github.com/kanggu12/xcat-tower/internal/machine/store"
 	"github.com/kanggu12/xcat-tower/internal/machine/xcat"
@@ -171,7 +172,7 @@ func TestLook(t *testing.T) {
 			set := settings.Default()
 			set.Profile = map[string]settings.Profile{"compute": {Steps: []string{"network", "scratch", "last"}}}
 			set.Step = map[string]settings.Step{"network": {Check: "true"}, "scratch": {Check: "mountpoint -q /scratch"}, "last": {Check: "last"}}
-			d := Doctor{On: &c.is, Records: touched{}, Set: set, Rules: c.rules, Now: func() time.Time { return now }, Root: root}
+			d := diagnose.Doctor{On: &c.is, Records: touched{}, Set: set, Rules: c.rules, Now: func() time.Time { return now }, Root: root}
 			_, found, err := d.Look(t.Context(), "c001")
 			if err != nil || len(found) != 1 {
 				t.Fatal(err, found)
@@ -209,7 +210,7 @@ func TestLost(t *testing.T) {
 		if c.console != "" {
 			put(t, filepath.Join(root, "var/log/consoles/c001"), read(t, c.console), ends)
 		}
-		d := Doctor{On: &one{Cluster: demo.New(now, 20)}, Set: settings.Default(), Now: func() time.Time { return now }, Root: root}
+		d := diagnose.Doctor{On: &one{Cluster: demo.New(now, 20)}, Set: settings.Default(), Now: func() time.Time { return now }, Root: root}
 		none := func(string) []string { return nil }
 		got := d.Lost(t.Context(), []string{"c001"}, none, now.Add(-time.Hour))["c001"]
 		if text := fmt.Sprint(got); c.want == "" && got != nil || !strings.HasPrefix(text, c.want) {
@@ -226,7 +227,7 @@ func TestLost(t *testing.T) {
 func TestLostBehindAServiceNode(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	o := &one{Cluster: demo.New(now, 20), far: shifted(t, "noroot.log", now.Add(-3*time.Minute))}
-	d := Doctor{On: o, Set: settings.Default(), Now: func() time.Time { return now }, Root: t.TempDir()}
+	d := diagnose.Doctor{On: o, Set: settings.Default(), Now: func() time.Time { return now }, Root: t.TempDir()}
 	got := d.Lost(t.Context(), []string{"c001"}, func(string) []string { return []string{"sn1"} }, now.Add(-time.Hour))["c001"]
 	if got == nil || !strings.HasPrefix(got.Error(), "file-refused: 404 ") {
 		t.Errorf("got %v", got)

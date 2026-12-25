@@ -523,6 +523,34 @@ func TestAGap(t *testing.T) {
 	}
 }
 
+// An earlier task has left a node out. This one can not restart it, and somebody does that at
+// the machine: it is given back all the same.
+func TestHeldAndOutBefore(t *testing.T) {
+	for _, hand := range []bool{false, true} {
+		w := newWorld(t, 8, plan(1))
+		w.plan.Nodes[0].ByHand = hand
+		m := w.nodes["n001"]
+		m.bmc, m.drain, m.reason = hand, true, "xcat-tower t40: deploy [root@now]"
+		w.start("")
+		for w.alive && w.run.Nodes["n001"].State != Held {
+			w.step(time.Second)
+		}
+		w.restart("n001", m, 3*time.Minute)
+		m.mounted, m.ours = true, false
+		for range 400 {
+			w.step(time.Second)
+		}
+		if !w.alive {
+			w.start(Resume)
+		}
+		w.till(3 * time.Hour)
+		w.want(task.OK, w.run.Phase, map[State]int{Ready: 1})
+		if m.drain || m.runs != "new" {
+			t.Errorf("by hand %v: it runs %s and is out: %s", hand, m.runs, m.reason)
+		}
+	}
+}
+
 // Steps can take longer than anybody would wait for Slurm, and one node that hangs while it
 // is asked holds up the answers of the others.
 func TestWhatTakesLong(t *testing.T) {

@@ -989,7 +989,9 @@ func (j *judge) checking(n *Node, at *At) {
 			}
 			return
 		}
-		if !q.Drain() {
+		// One that an earlier task has left out, and that was back in that state while this one
+		// waited for somebody to start it, is taken over: nobody else would give it back.
+		if !q.Drain() || q.Marked() != "" && q.Marked() != j.p.Task {
 			switch now, never := j.again(at.Did[Out]); {
 			case never:
 				j.goes(n, Failed, "", task.Why{Code: reason.GivenBack})

@@ -37,6 +37,8 @@ set_to() {
 start() {
   image=$(sed -n 's|^imgfetch -n kernel .*/osimage/\(.*\)/kernel$|\1|p' "$at/../tftpboot/xcat/xnba/nodes/$1")
   printf 'image=%s\nboot=%s\nsince=%s\n' "$image" "$(cat /proc/sys/kernel/random/uuid)" "$(date +%s)" > "$at/run/$1"
+  # Slurm has a node that restarts while it is drained as down, too, and for the same reason.
+  ! [ -e "$at/slurm/$1" ] || sed -i 's/^IDLE+DRAIN$/DOWN+DRAIN/' "$at/slurm/$1"
   set_to "nodes/$1" status booted
   set_to "nodes/$1" statustime "$(date '+%m-%d-%Y %H:%M:%S')"
 }
@@ -117,7 +119,9 @@ scontrol)
     echo "scontrol $3 $4" >> "$at/log"
     for n in $(each "${3#NodeName=}"); do
       case $4 in
-      State=DRAIN) printf 'IDLE+DRAIN\n%s\n' "${5#Reason=}" > "$at/slurm/$n" ;;
+      State=DRAIN)
+        read -r state < "$at/slurm/$n"
+        printf '%s+DRAIN\n%s\n' "${state%+DRAIN}" "${5#Reason=}" > "$at/slurm/$n" ;;
       *) echo IDLE > "$at/slurm/$n" ;;
       esac
     done ;;

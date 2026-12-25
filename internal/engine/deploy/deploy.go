@@ -548,7 +548,8 @@ func (e *Engine) call(w rollout.Work) Call {
 }
 
 // out takes nodes out of the scheduler. It is looked once more whether somebody else has just
-// done that: their reason is the one that stays.
+// done that: their reason is the one that stays. That of an earlier task does not, and a node
+// that has restarted since then is down as well.
 func (e *Engine) out(ctx context.Context, nodes []*rollout.Node) map[string]error {
 	now, err := e.Cluster.Queue(ctx, nodes)
 	if err != nil {
@@ -556,7 +557,7 @@ func (e *Engine) out(ctx context.Context, nodes []*rollout.Node) map[string]erro
 	}
 	return e.Cluster.Out(ctx, slices.DeleteFunc(slices.Clone(nodes), func(n *rollout.Node) bool {
 		q, _ := now[n.Name].Get()
-		return q.Drain() && q.Marked() == "" || q.Down() && q.ByHand()
+		return q.Drain() && q.Marked() == "" || q.Down() && !q.Drain() && q.ByHand()
 	}), queue.Mark(e.Plan.Task, e.Why))
 }
 

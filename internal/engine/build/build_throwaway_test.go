@@ -134,6 +134,9 @@ func (f *fake) Packed(i cluster.Image) xcat.Packed {
 	if err != nil {
 		return xcat.Packed{ID: fact.None[string]()}
 	}
+	if _, err := os.Stat(filepath.Join(i.RootImgDir, "rootimg")); err != nil { // Its number is in there.
+		return xcat.Packed{ID: fact.Unknown[string](err)}
+	}
 	name := i.Name
 	if f.packed != "" {
 		name = f.packed

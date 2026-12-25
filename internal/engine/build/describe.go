@@ -5,6 +5,7 @@ package build
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"path/filepath"
 
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
@@ -38,7 +39,10 @@ func (m *Maker) Describe(ctx context.Context, name string) (*image.Record, error
 		// Somebody can have changed it since, and packed it again.
 		at := *i
 		at.RootImgDir = r.Folder
-		if now := m.Machine.Packed(at); fact.Is(now.ID, kept.ID) {
+		now := m.Machine.Packed(at)
+		// Without the folder that was packed nobody can tell, and there is nothing else to read.
+		_, gone := disk.Know(filepath.Join(r.Folder, "rootimg"))
+		if fact.Is(now.ID, kept.ID) || !now.ID.Known() && errors.Is(gone, fs.ErrNotExist) {
 			return kept, nil
 		}
 	}

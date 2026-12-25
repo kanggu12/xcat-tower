@@ -517,8 +517,13 @@ func (m *Maker) all(ctx context.Context, r *image.Record, attrs map[string]strin
 }
 
 func (m *Maker) hooks(ctx context.Context, r *image.Record, say func(string) error) error {
-	// They judge what is there, and that can be another image by now, or none.
-	if _, err := m.ours(ctx, r); err != nil {
+	// They judge what is there, and that can be another image by now, or none. Of one that was
+	// brought here with import only the name of its folder and its number are known.
+	if r.Ino != 0 {
+		if _, err := m.ours(ctx, r); err != nil {
+			return err
+		}
+	} else if attrs, err := m.Machine.Definition(ctx, r.Name); err != nil {
 		return err
 	}
 	if now := m.Machine.Packed(cluster.Image{Name: r.Name, Provmethod: "netboot", RootImgDir: r.Folder}); !fact.Is(now.ID, r.ID) {

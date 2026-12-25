@@ -6,12 +6,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/settings"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
 )
 
@@ -21,7 +23,7 @@ func TestImport(t *testing.T) {
 	for _, name := range []string{"old", "older", "oldest", "a", "b"} {
 		at := filepath.Join(f.dir, name)
 		f.images[name] = map[string]string{"provmethod": "netboot", "osarch": machine(), "rootimgdir": at}
-		if err := errors.Join(os.Mkdir(at, 0o755), os.WriteFile(filepath.Join(at, "rootimg.cpio.gz"), []byte("packed"), 0o644)); err != nil {
+		if err := errors.Join(os.MkdirAll(filepath.Join(at, "rootimg"), 0o755), os.WriteFile(filepath.Join(at, "rootimg.cpio.gz"), []byte("packed"), 0o644)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -117,6 +119,40 @@ func TestImport(t *testing.T) {
 	}
 }
 
+// The hooks can be asked about one that was brought. Nothing is known of its folder but the name.
+func TestHooksOfOneThatWasBrought(t *testing.T) {
+	for _, c := range []struct {
+		change func(f *fake)
+		result string
+	}{
+		{nil, task.OK},
+		{func(f *fake) { delete(f.images["old"], "rootimgdir") }, task.OK}, // xCAT makes it from the name.
+		{func(f *fake) { f.images["old"]["rootimgdir"] = f.dir }, task.Broke},
+		{func(f *fake) { f.id = "u-2" }, task.Broke},
+		{func(f *fake) { delete(f.images, "old") }, task.Broke},
+	} {
+		f := newFake(t)
+		m := maker(t, f)
+		at := filepath.Join(f.dir, "old")
+		f.images["old"] = map[string]string{"provmethod": "netboot", "osarch": machine(), "rootimgdir": at}
+		if err := errors.Join(os.MkdirAll(filepath.Join(at, "rootimg"), 0o755), os.WriteFile(filepath.Join(at, "rootimg.cpio.gz"), []byte("packed"), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Import(t.Context(), strings.NewReader(`{"image":"old"}`), true); err != nil {
+			t.Fatal(err)
+		}
+		m.Settings.Hook = []settings.Hook{{On: "build.done", Run: []string{"drivers", "{image}"}}}
+		r := m.kept(t, "old")
+		if c.change != nil {
+			c.change(f)
+		}
+		k := m.work(t, t.Context(), r, m.Steps(r, Order{Steps: []string{Hooks}}))
+		if asked := slices.Contains(f.did, "drivers old"); k.Result != c.result || asked != (c.result == task.OK) {
+			t.Errorf("got %s, %v, did %q", k.Result, k.Err, f.did)
+		}
+	}
+}
+
 func TestALineThatCannotBeRead(t *testing.T) {
 	for _, bad := range []string{"nonsense", `{"image":"r","author":"me"}`, `{"note":"x"}`, `{"image":"r","date":"yesterday"}`, "{\"image\":\"r\"}\n{\"image\":\"r\"}"} {
 		m := maker(t, newFake(t))
@@ -167,6 +203,18 @@ func TestBeforeAndDescribe(t *testing.T) {
 	f.id = "u-2"
 	if r, err := m.Describe(t.Context(), first.Name); err != nil || r.ID != "" || len(r.Packages) != 1 {
 		t.Errorf("got %+v, %v", r, err)
+	}
+	// Without the folder that was packed there is only the record. Nodes need no more than the file.
+	f.id = ""
+	root := filepath.Join(first.Folder, "rootimg")
+	if err := os.Rename(root, root+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := m.Describe(t.Context(), first.Name); err != nil || r.ID != "u-1" {
+		t.Errorf("got %+v, %v", r, err)
+	}
+	if err := os.Rename(root+".away", root); err != nil {
+		t.Fatal(err)
 	}
 	// What is deleted is only on record.
 	defined := f.images[first.Name]

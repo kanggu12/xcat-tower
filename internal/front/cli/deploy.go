@@ -391,7 +391,8 @@ func rolled(records *store.Store, id string) (*store.Task, *rollout.Plan, *rollo
 }
 
 func (a *app) pause() *cobra.Command {
-	return &cobra.Command{
+	var detach bool
+	c := &cobra.Command{
 		Use: "pause TASK", Args: cobra.ExactArgs(1),
 		Short: "Have a task take no more nodes, and stop when those on their way are done",
 		RunE: func(c *cobra.Command, args []string) error {
@@ -405,12 +406,16 @@ func (a *app) pause() *cobra.Command {
 				return err
 			case !k.Alive():
 				return reason.New(reason.NotAtWork, args[0])
+			case !k.Running && detach:
+				return a.begun(c, k.Plan)
 			case !k.Running: // It does nothing, and does not have to be started for that.
 				return a.follow(c, records, k.ID, false)
 			}
-			return a.tell(c, records, k, rollout.Pause, nil, false)
+			return a.tell(c, records, k, rollout.Pause, nil, detach)
 		},
 	}
+	c.Flags().BoolVar(&detach, "detach", false, "return as soon as it was asked")
+	return c
 }
 
 func (a *app) resume() *cobra.Command {

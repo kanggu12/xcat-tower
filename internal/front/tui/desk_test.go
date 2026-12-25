@@ -124,9 +124,9 @@ func TestARolloutOnTheScreen(t *testing.T) {
 			t.Errorf("no %q in\n%s", want, text)
 		}
 	}
-	// Those that have failed say why, and enter lists them.
-	for m.selected() != "at:"+string(rollout.Failed) {
-		m = press(m, "down")
+	// Those that have failed are selected as it opens and say why, and enter lists them.
+	if m.selected() != "at:"+string(rollout.Failed) {
+		t.Errorf("it opens on %s", m.selected())
 	}
 	if text := ansi.Strip(m.draw()); !strings.Contains(text, "filesystems: /scratch is not mounted") {
 		t.Errorf("no reason in\n%s", text)

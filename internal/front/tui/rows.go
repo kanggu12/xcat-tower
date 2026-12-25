@@ -9,9 +9,9 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kanggu12/xcat-tower/internal/core/nodes"
+	"github.com/kanggu12/xcat-tower/internal/core/rollout"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
-	"github.com/kanggu12/xcat-tower/internal/front/mark"
 	"github.com/kanggu12/xcat-tower/internal/front/report"
 	"github.com/kanggu12/xcat-tower/internal/front/words"
 )
@@ -48,24 +48,17 @@ func (p pick) has(n look.Node) bool {
 	return true
 }
 
-// body is how many lines there are between the header and what is at the bottom: the
-// totals on most pages, and only the keys on those that are not about the nodes.
-func (m model) body() int {
-	if m.page == help || m.page == checks {
-		return m.h - 4
-	}
-	if m.page == tasks || m.page == progress || m.page == paper { // One line about the selected row, or the command.
-		return m.h - 5
-	}
-	return m.h - 6
-}
-
 // wide is the least width with room for a second pane.
 const wide = 110
 
 // left is the width of the left pane, or of the only one.
 func (m model) left() int {
-	if m.w < wide || m.page == single || m.page == help || m.page == checks || m.page == tasks || m.page == progress || m.page == paper {
+	switch {
+	case m.w < wide:
+		return m.w
+	case m.page == home, m.page == list, m.page == builds:
+	case m.page == progress && m.one != nil && m.one.run != nil: // One without nodes has only its steps.
+	default:
 		return m.w
 	}
 	if m.page == list || m.page == builds {
@@ -87,7 +80,7 @@ func (m model) rows() []row {
 	case tasks:
 		return m.taskRows()
 	case progress:
-		return m.stateRows()
+		return m.progressRows()
 	case builds:
 		return m.buildRows()
 	}
@@ -146,6 +139,9 @@ func (m model) selected() string {
 	}
 	if slices.Contains(ids, m.sel[m.page]) {
 		return m.sel[m.page]
+	}
+	if at := "at:" + string(rollout.Failed); m.page == progress && m.sel[progress] == "" && slices.Contains(ids, at) {
+		return at // Why some have failed is what somebody opens a task for.
 	}
 	return ids[min(m.at[m.page], len(ids)-1)]
 }
@@ -222,7 +218,7 @@ func (m model) lookRows() ([]row, int) {
 	// The images get what they need, and at least half: a cluster on which much is
 	// wrong still has to show what runs on it.
 	images := len(m.imageRows(m.left()))
-	room := max(3, m.body()-m.liveLines()-5-min(images, max(4, m.body()/2-2)))
+	room := max(3, m.body()-m.liveLines()-3-min(images, max(4, m.body()/2-2)))
 	shown := all
 	if len(all) > room {
 		shown = all[:room-1]
@@ -284,9 +280,6 @@ func some(names []string, w int) string {
 // build finds the part of an osimage's name that is one build of it.
 var build = regexp.MustCompile(`^(.+)\.(\d{8}-\d+)$`)
 
-// barWidth is the width of the bars. All of them have the same.
-const barWidth = 12
-
 // imageRows are the rows of the images, or of the groups, with a title above the
 // builds that belong together.
 func (m model) imageRows(w int) []row {
@@ -315,7 +308,8 @@ func (m model) imageRows(w int) []row {
 		return cmp.Or(cmp.Compare(b2i(a == ""), b2i(b == "")), nodes.Compare(ra, rb), -nodes.Compare(ba, bb))
 	})
 	// The cursor, the name, the count and the bar.
-	name := w - 4 - 8 - 2 - barWidth - 1
+	cells := bars(w)
+	name := w - 4 - 8 - 2 - cells
 	var rows []row
 	last := ""
 	for _, n := range names {
@@ -341,7 +335,7 @@ func (m model) imageRows(w int) []row {
 			all += c
 		}
 		p := pick{kind: kind, name: n}
-		rows = append(rows, row{id: kind + ":" + n, pick: p, text: fg(m.th.Ink, fit(label, name)) + fg(m.th.Muted, right(words.Count(all), 8)) + "  " + m.bar(counts[n], all)})
+		rows = append(rows, row{id: kind + ":" + n, pick: p, text: fg(m.th.Ink, fit(label, name)) + fg(m.th.Muted, right(words.Count(all), 8)) + "  " + m.bar(counts[n], all, cells)})
 	}
 	return rows
 }
@@ -361,69 +355,17 @@ func recipe(name string) (title, part string) {
 	return name, ""
 }
 
-// barOrder is the order of the parts of a bar: what is right, what is on its way,
-// what is wrong.
-var barOrder = []state.State{state.Same, state.Disk, state.Booting, state.Settings, state.Reboot, state.Off, state.Unknown,
-	state.Different, state.Misplaced, state.NoAnswer, state.Unassigned, state.Unread}
-
-// bar draws how many nodes are in each state. A single node that is wrong among
-// thousands still has a cell.
-func (m model) bar(counts map[state.State]int, all int) string {
-	cells := map[state.State]int{}
-	left := barWidth
-	for _, s := range barOrder {
-		if counts[s] > 0 {
-			cells[s] = max(1, counts[s]*barWidth/all)
-			left -= cells[s]
-		}
-	}
-	for ; left > 0; left-- { // What rounding left goes where the most is missing.
-		best := slices.MaxFunc(barOrder, func(a, b state.State) int {
-			return cmp.Compare(counts[a]*barWidth-cells[a]*all, counts[b]*barWidth-cells[b]*all)
-		})
-		cells[best]++
-	}
-	for ; left < 0; left++ { // What the smallest parts took comes from the largest.
-		most := slices.MaxFunc(barOrder, func(a, b state.State) int { return cmp.Compare(cells[a], cells[b]) })
-		cells[most]--
-	}
-	var b strings.Builder
-	for _, s := range barOrder {
-		if cells[s] > 0 {
-			b.WriteString(fg(m.th.Of(s), strings.Repeat(m.cell(s), cells[s])))
-		}
-	}
-	return b.String()
-}
-
-// mark is the sign of a state.
-func (m model) mark(s state.State) string { return mark.Of(s, m.o.ASCII) }
-
-// cell is the sign of a state in a bar and in the map of nodes, where an empty one
-// would not be seen.
-func (m model) cell(s state.State) string {
-	if sign := m.mark(s); sign != " " {
-		return sign
-	}
-	if m.o.ASCII {
-		return "."
-	}
-	return "·"
-}
-
 // homeRows lays out the first page.
 func (m model) homeRows() []row {
 	h, w := m.body(), m.left()
 	looks, total := m.lookRows()
-	title := func(text, note string) row {
-		return row{text: fit(bold(m.th.Ink, text), w-5-ansi.StringWidth(note)) + " " + fg(m.th.Muted, note)}
-	}
+	title := func(text, note string) row { return row{text: m.heading(text, note, w-4)} }
 	var out []row
 	switch {
 	case total > 0:
 		out = append(append(out, title(words.T("look.title"), words.N("count.looks", total))), looks...)
 	case m.whole:
-		out = append(out, row{text: fg(m.th.Muted, words.T("look.none"))})
+		out = append(out, row{text: fg(m.th.Fine, m.mark(state.Same)) + " " + fg(m.th.Ink, words.T("look.none"))})
 	default:
 		out = append(out, row{text: fg(m.th.Muted, words.T("look.reading"))})
 	}
@@ -449,7 +391,8 @@ func (m model) homeRows() []row {
 		note = words.T("count.of", place(images, from), place(images, from+len(shown)-1), len(m.only(images)))
 	}
 	// The titles of the columns stand over them.
-	head := fit(bold(m.th.Ink, what)+"  "+fg(m.th.Faint, note), w-4-8-2-barWidth-1) + fg(m.th.Muted, right(words.T("col.nodes.short"), 8)) + "  " + fg(m.th.Muted, words.T("col.state"))
+	cells := bars(w)
+	head := m.heading(what, note, w-4-8-2-cells+2) + fg(m.th.Muted, right(words.T("col.nodes.short"), 6)) + "  " + fg(m.th.Muted, fit(words.T("col.state"), cells))
 	return append(append(out, row{text: head}), shown...)
 }
 
@@ -599,9 +542,12 @@ func (m model) listRows() []row {
 		}
 		return n
 	}
-	for _, drop := range []*int{&up, &jo, &ru} {
-		if total() > w {
-			*drop = 0
+	shown := []*int{&ru, &jo, &up}
+	widths := []int{ru, jo, up}
+	ru, jo, up = 0, 0, 0
+	for i, c := range shown {
+		if *c = widths[i]; total() > w {
+			*c = 0
 		}
 	}
 	if len(m.chosen) > 0 { // Room for the sign of those that were picked.
@@ -622,7 +568,8 @@ func (m model) listRows() []row {
 	}
 	muted := func(s string) string { return fg(m.th.Muted, s) }
 	ink := func(s string) string { return fg(m.th.Ink, s) }
-	head.state = fg(m.th.Muted, head.state)
+	faint := func(s string) string { return fg(m.th.Faint, s) }
+	head.state = faint(head.state)
 	rows := make([]row, len(all))
 	from := 0
 	for i, n := range all {
@@ -633,17 +580,17 @@ func (m model) listRows() []row {
 	rows = rows[from:min(len(rows), from+room)]
 	for i := range rows {
 		n, c := all[from+i], table[from+i]
-		c.state = fg(m.th.Of(n.State), c.state)
+		c.state = fg(m.th.Says(n.State), c.state)
 		sign := fg(m.th.Of(n.State), m.mark(n.State)) + " "
 		if slices.Contains(m.chosen, n.Name) {
-			sign += fg(m.th.Ink, m.sign("●", "*")) + " "
+			sign += fg(m.th.Mark, m.sign("●", "*")) + " "
 		} else if len(m.chosen) > 0 {
 			sign += "  "
 		}
 		rows[i].text = line(c, sign, ink, muted)
 		rows[i].why = n.Name + " \x00 " + words.Why(n.Why)
 	}
-	return append([]row{{text: line(head, "", muted, muted)}}, rows...)
+	return append([]row{{text: line(head, "", faint, faint)}}, rows...)
 }
 
 // shortNames gives each osimage that nodes have a name for lists: its profile and

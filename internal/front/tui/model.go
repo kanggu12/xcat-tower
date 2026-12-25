@@ -192,11 +192,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.w, m.h = msg.Width, msg.Height
 	case tea.BackgroundColorMsg:
 		if m.o.Theme == "" {
-			m.th = NewTheme(msg.IsDark()).In(m.profile)
+			m.th = NewTheme(msg.IsDark()).Over(msg.Color).In(m.profile)
 		}
 	case tea.ColorProfileMsg:
 		m.profile = msg.Profile
-		m.th = NewTheme(m.th.Dark).In(m.profile)
+		m.th = NewTheme(m.th.Dark).Over(m.th.Ground).In(m.profile)
 	case tickMsg:
 		m.ticks++
 		return m, tea.Batch(tick(), m.records())
@@ -362,11 +362,22 @@ func (m *model) nodes(p pick) {
 
 // click selects the row that was clicked, and opens it when it was selected.
 func (m model) click(e tea.Mouse) (tea.Model, tea.Cmd) {
-	if e.Button != tea.MouseLeft || m.shown || m.view == nil || e.X >= m.left() {
+	if e.Button != tea.MouseLeft {
+		return m, nil
+	}
+	if e.Y == m.h-1 { // A key on the last line does what it does on the keyboard.
+		for _, k := range m.caps() {
+			if e.X >= k.from && e.X < k.to {
+				return m.tap(k.key)
+			}
+		}
+		return m, nil
+	}
+	if m.shown || m.view == nil || e.X >= m.left() {
 		return m, nil
 	}
 	rows := m.rows()
-	at := e.Y - 2 // Below the header and its rule.
+	at := e.Y - m.top()
 	if at < 0 || at >= len(rows) || rows[at].id == "" {
 		return m, nil
 	}
@@ -376,4 +387,25 @@ func (m model) click(e tea.Mouse) (tea.Model, tea.Cmd) {
 	}
 	m.sel[m.page] = rows[at].id
 	return m, nil
+}
+
+// tap presses a key by the name that it has on the last line.
+func (m model) tap(name string) (tea.Model, tea.Cmd) {
+	switch name {
+	case "pgdn":
+		name = "pgdown"
+	case "↑↓", "up/down", "←→", "left/right": // Two keys. Which of them is meant, a click does not say.
+		return m, nil
+	}
+	return m.press(key(name))
+}
+
+// key is the message of a key by its name, or of a letter.
+func key(name string) tea.KeyPressMsg {
+	codes := map[string]rune{"enter": tea.KeyEnter, "esc": tea.KeyEscape, "up": tea.KeyUp, "down": tea.KeyDown, "left": tea.KeyLeft,
+		"right": tea.KeyRight, "pgup": tea.KeyPgUp, "pgdown": tea.KeyPgDown, "home": tea.KeyHome, "end": tea.KeyEnd, "backspace": tea.KeyBackspace, "space": tea.KeySpace, "tab": tea.KeyTab}
+	if c, ok := codes[name]; ok {
+		return tea.KeyPressMsg{Code: c}
+	}
+	return tea.KeyPressMsg{Code: []rune(name)[0], Text: name}
 }

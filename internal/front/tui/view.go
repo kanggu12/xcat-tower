@@ -7,7 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/kanggu12/xcat-tower/internal/core/nodes"
+	"github.com/kanggu12/xcat-tower/internal/core/rollout"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
 	"github.com/kanggu12/xcat-tower/internal/front/report"
@@ -53,19 +53,61 @@ func (m model) draw() string {
 	default:
 		body = m.panes()
 	}
-	lines := append([]string{m.header(), m.rule(body)}, body...)
+	lines := []string{m.header()}
+	if m.banded() {
+		lines = append(append(lines, m.rule("─", "-")), m.bandLines()...)
+	}
+	lines = append(append(lines, m.rule("┬", "+")), body...)
 	for len(lines) < m.h {
 		lines = append(lines, "")
 	}
-	lines = append(lines[:2+m.body()], "")
-	switch m.page {
-	case help, checks:
-	case tasks, progress, paper:
+	lines = lines[:m.top()+m.body()]
+	if m.explains() {
 		lines = append(lines, m.about())
-	default:
-		lines = append(lines, m.about(), m.totals())
+	}
+	lines = append(lines, m.rule("┴", "+"))
+	if m.counted() {
+		lines = append(lines, m.totals())
 	}
 	return m.frame(append(lines, m.keys()))
+}
+
+// top is how many lines there are above the body: the first line and the one below it, and
+// between them the band where the page has one.
+func (m model) top() int {
+	if m.banded() {
+		return 5
+	}
+	return 2
+}
+
+// body is how many lines there are between those above and those below.
+func (m model) body() int {
+	n := m.h - m.top() - 2 // A line, and the keys.
+	if m.explains() {
+		n--
+	}
+	if m.counted() {
+		n--
+	}
+	return n
+}
+
+// explains reports whether there is a line below the body for what the selected row is
+// about, or for the command. Where a second pane says it, there is not.
+func (m model) explains() bool {
+	return m.page == paper || !m.split() && (m.page == home || m.page == list || m.page == tasks || m.page == builds)
+}
+
+// counted reports whether the nodes are counted below the body, on a page that has no room
+// for the band.
+func (m model) counted() bool {
+	return (m.page == home || m.page == list) && m.view != nil && len(m.view.Nodes) > 0 && !m.banded()
+}
+
+// split reports whether the page has two panes.
+func (m model) split() bool {
+	return m.view != nil && len(m.view.Nodes) > 0 && !m.shown && m.left() < m.w
 }
 
 func (m model) frame(lines []string) string {
@@ -98,7 +140,7 @@ func (m model) sign(sign, plain string) string {
 // header is the first line: the name and the page on the left, how much and how old
 // it is on the right.
 func (m model) header() string {
-	l := " " + fg(m.th.Ink, m.sign("▤", "#")) + " " + bold(m.th.Ink, "xcat-tower") + " " + fg(m.th.Muted, version.Short())
+	l := " " + bold(m.th.Mark, m.sign("▤", "#")) + " " + bold(m.th.Ink, "xcat-tower") + " " + fg(m.th.Muted, version.Short())
 	where := m.o.Host
 	switch m.page {
 	case list:
@@ -176,43 +218,84 @@ func (m model) header() string {
 			r = slices.Insert(r, 1, fg(m.th.Muted, words.T([]string{"sort.look", "sort.name", "sort.up", "sort.jobs"}[m.order])))
 		}
 	}
+	if m.page == list && m.w < 80 && (m.finding || m.find != "") { // What is looked for needs the room.
+		r = r[:min(len(r), 1)]
+	}
 	rest := strings.Join(r, m.dot())
 	room := m.w - 2 - ansi.StringWidth(l) - ansi.StringWidth(m.dot()) - ansi.StringWidth(rest) - 4
 	if where != "" && room > 6 {
-		l += m.dot() + fg(m.th.Ink, ansi.Truncate(where, room, "…"))
+		looks := ""
+		if m.page == list && (m.finding || m.find != "") {
+			cursor := ""
+			if m.finding {
+				cursor = m.sign("▏", "_")
+			}
+			// The end of the words is where somebody writes.
+			looks = m.find + cursor
+			if n := ansi.StringWidth(looks); n > room-4 {
+				looks = "…" + ansi.TruncateLeft(looks, n-(room-5), "")
+			}
+			looks = " " + bold(m.th.Mark, "/") + fg(m.th.Ink, looks)
+		}
+		if left := room - ansi.StringWidth(looks); left > 3 {
+			l += m.dot() + bold(m.th.Ink, ansi.Truncate(where, left, "…")) + looks
+		} else {
+			l += m.dot() + looks[1:]
+		}
 	}
 	return fit(l, m.w-1-ansi.StringWidth(rest)) + rest
 }
 
-// between is the line between two panes.
-func (m model) between() string { return fg(m.th.Rule, m.sign("│", "|")) }
-
-// rule is the line under the header, with a joint where the panes meet it.
-func (m model) rule(body []string) string {
+// rule is a line over the whole width, with a joint where the one between two panes meets
+// it.
+func (m model) rule(joint, plain string) string {
 	line := []rune(strings.Repeat(m.sign("─", "-"), m.w-2))
-	if len(body) > 0 {
-		if i := strings.Index(body[0], m.between()); i >= 0 {
-			line[ansi.StringWidth(body[0][:i])-1] = []rune(m.sign("┬", "+"))[0]
-		}
+	if m.split() {
+		line[m.left()-1] = []rune(m.sign(joint, plain))[0]
 	}
 	return " " + fg(m.th.Rule, string(line))
+}
+
+// between is the line at the right of a list, for each of its lines. Where the list has
+// more rows than are on the screen, a part of it is heavy and says which those are.
+func (m model) between(rows []row) []string {
+	out := make([]string, m.body())
+	from, to := 0, 0
+	if m.page == list || m.page == tasks || m.page == builds {
+		shown := m.only(rows)
+		if ids := m.ids(); len(shown) > 0 && len(shown) < len(ids) {
+			first := max(0, slices.Index(ids, shown[0].id))
+			from = first * len(out) / len(ids)
+			to = max(from+1, (first+len(shown))*len(out)/len(ids))
+		}
+	}
+	for i := range out {
+		switch {
+		case i >= from && i < to:
+			out[i] = fg(m.th.Faint, m.sign("┃", "#"))
+		case to > 0 || m.split():
+			out[i] = fg(m.th.Rule, m.sign("│", "|"))
+		}
+	}
+	return out
 }
 
 // panes draws the list on the left and what is selected on the right.
 func (m model) panes() []string {
 	rows, w, id := m.rows(), m.left(), m.selected()
-	two := w < m.w
+	two := m.split()
 	var side []string
 	if two {
 		side = m.side(id, m.w-w-4)
 	}
+	line := m.between(rows)
 	out := make([]string, m.body())
 	for i := range out {
 		l := ""
 		if i < len(rows) {
 			l = "   " + rows[i].text
 			if rows[i].id != "" && rows[i].id == id {
-				l = " " + highlight(fg(m.th.Ink, m.sign("▌", ">"))+" "+rows[i].text, m.th.Selected, w-2)
+				l = " " + highlight(fg(m.th.Mark, m.sign("▌", ">"))+" "+rows[i].text, m.th.Selected, w-2)
 			}
 		}
 		if two {
@@ -220,7 +303,9 @@ func (m model) panes() []string {
 			if i < len(side) {
 				r = side[i]
 			}
-			l = fit(l, w) + m.between() + "  " + r
+			l = fit(l, w) + line[i] + "  " + r
+		} else if line[i] != "" {
+			l = fit(l, w-1) + line[i]
 		}
 		out[i] = l
 	}
@@ -229,8 +314,11 @@ func (m model) panes() []string {
 
 // side is what the selected row is about.
 func (m model) side(id string, w int) []string {
-	if m.page == list {
+	switch m.page {
+	case list:
 		return m.nodeLines(id, w)
+	case progress:
+		return m.stateLines(m.one, rollout.State(strings.TrimPrefix(id, "at:")), w)
 	}
 	rows := m.rows()
 	if m.page == home {
@@ -340,7 +428,7 @@ func (m model) nodeLines(name string, w int) []string {
 		return []string{fg(m.th.Muted, words.T("node.gone", name))}
 	}
 	n := m.view.Nodes[i]
-	head := bold(m.th.Ink, n.Name) + "  " + fg(m.th.Of(n.State), strings.TrimSpace(m.mark(n.State)+" "+words.State(n.State)))
+	head := bold(m.th.Ink, n.Name) + "  " + strings.TrimSpace(fg(m.th.Of(n.State), m.mark(n.State))+" "+fg(m.th.Says(n.State), words.State(n.State)))
 	out := append([]string{head, ""}, m.pairs(report.NodeRows(m.view, n), w)...)
 	if m.page == single {
 		for i := range out {
@@ -358,7 +446,7 @@ func (m model) imageLines(p pick, w int) []string {
 	case p.name == "":
 		title = words.T("images.nobody")
 	case !ok:
-		return append([]string{bold(m.th.Ink, title), "", fg(m.th.Bad, words.T("why.undefined", p.name))}, m.nodeMap(p, w)...)
+		return append([]string{bold(m.th.Ink, title), "", fg(m.th.Bad, words.T("why.undefined", p.name)), ""}, m.nodeMap(p, w)...)
 	}
 	out := []string{bold(m.th.Ink, title), ""}
 	if ok {
@@ -383,64 +471,16 @@ func (m model) groupLines(p pick, w int) []string {
 	return append(out, m.nodeMap(p, w)...)
 }
 
-// nodeMap draws every node as one sign, ten to a group. Where there are too many
-// for the pane, a sign is several nodes and shows the worst of them.
-func (m model) nodeMap(p pick, w int) []string {
-	var all []look.Node
-	for _, n := range m.view.Nodes {
-		if p.has(n) {
-			all = append(all, n)
-		}
-	}
-	slices.SortStableFunc(all, func(a, b look.Node) int { return nodes.Compare(a.Name, b.Name) })
-	tens := max(1, (w+1)/11)
-	room := max(1, m.body()-14) * tens * 10
-	each := (len(all) + room - 1) / room
-	if each < 1 {
-		return nil
-	}
-	title := bold(m.th.Ink, words.T("map.title")) + "  " + fg(m.th.Muted, words.Count(len(all)))
-	if each > 1 {
-		title += "  " + fg(m.th.Faint, words.T("map.each", each))
-	}
-	out := []string{title}
-	var b strings.Builder
-	cells := 0
-	for part := range slices.Chunk(all, each) {
-		s := slices.MinFunc(part, func(a, b look.Node) int { return worst(a) - worst(b) }).State
-		b.WriteString(fg(m.th.Of(s), m.cell(s)))
-		cells++
-		switch {
-		case cells%(tens*10) == 0:
-			out = append(out, b.String())
-			b.Reset()
-		case cells%10 == 0:
-			b.WriteString(" ")
-		}
-	}
-	if b.Len() > 0 {
-		out = append(out, b.String())
-	}
-	return out
-}
-
-// about is the line above the totals: what the selected row is about, where there is
-// no second pane, and the words that are looked for.
+// about is the line above the keys: what the selected row is about, where there is no
+// second pane, and the command that a sheet stands for.
 func (m model) about() string {
-	if m.page == list && (m.finding || m.find != "") {
-		cursor := ""
-		if m.finding {
-			cursor = m.sign("▏", "_")
-		}
-		return " " + fg(m.th.Muted, words.T("key.find")) + "  " + fg(m.th.Ink, m.find+cursor)
-	}
 	if m.page == paper && !m.shown {
 		if m.sheet.why {
 			return ""
 		}
-		return " " + fg(m.th.Muted, ansi.Truncate(quoted(m.sheet.typed()), m.w-2, "…"))
+		return " " + bold(m.th.Mark, "$") + " " + fg(m.th.Ink, ansi.Truncate(quoted(m.sheet.typed()), m.w-4, "…"))
 	}
-	if m.view == nil || m.shown || m.left() < m.w || m.page != home && m.page != list && m.page != tasks && m.page != builds {
+	if m.view == nil || m.shown || !m.explains() {
 		return ""
 	}
 	id := m.selected()
@@ -449,16 +489,16 @@ func (m model) about() string {
 			continue
 		}
 		if r.task != "" && m.page == home {
-			return " " + fg(m.th.Ink, r.task) + m.dot() + fg(m.th.Muted, ansi.Truncate(strings.Join(m.byID(r.task).Images, " "), max(8, m.w-14), "…"))
+			return "   " + fg(m.th.Ink, r.task) + m.dot() + fg(m.th.Muted, ansi.Truncate(strings.Join(m.byID(r.task).Images, " "), max(8, m.w-16), "…"))
 		}
 		if m.page == home && (r.pick.kind == "image" || r.pick.kind == "group") {
-			return " " + fg(m.th.Ink, ansi.Truncate(m.summary(r.pick), m.w-3, "…"))
+			return "   " + fg(m.th.Ink, ansi.Truncate(m.summary(r.pick), m.w-4, "…"))
 		}
 		who, why, _ := strings.Cut(r.why, " \x00 ")
 		if why == "" {
 			return ""
 		}
-		return " " + fg(m.th.Ink, who) + m.dot() + fg(m.th.Muted, ansi.Truncate(why, max(8, m.w-ansi.StringWidth(who)-8), "…"))
+		return "   " + fg(m.th.Ink, who) + m.dot() + fg(m.th.Muted, ansi.Truncate(why, max(8, m.w-ansi.StringWidth(who)-10), "…"))
 	}
 	return ""
 }
@@ -480,23 +520,22 @@ func (m model) summary(p pick) string {
 	return strings.Join(parts, ", ")
 }
 
-// totals counts the nodes by state, and shows what the signs mean by it.
+// totals counts the nodes of the page by state, and shows what the signs mean by it.
 func (m model) totals() string {
-	if m.view == nil || m.page == help || m.page == checks || m.page == tasks || m.page == progress || m.page == paper {
-		return ""
-	}
-	counts := map[state.State]int{}
-	for _, n := range m.view.Nodes {
-		counts[n.State]++
-	}
+	counts := m.counts()
 	var parts []string
 	add := func(s state.State, label string, n int) {
 		if n > 0 {
-			parts = append(parts, fg(m.th.Of(s), strings.TrimSpace(m.mark(s)+" "+label))+" "+fg(m.th.Ink, words.Count(n)))
+			sign := m.mark(s)
+			if sign == " " { // In the bars and in the map it has one.
+				sign = m.cell(s)
+			}
+			parts = append(parts, fg(m.th.Of(s), sign)+" "+fg(m.th.Says(s), label)+" "+bold(m.th.Ink, words.Count(n)))
 		}
 	}
-	// With little room, what went wrong is one number, and then what waits.
-	for _, join := range []int{0, 1, 2} {
+	// With little room, what went wrong is one number, and then what waits. In the end those
+	// that nobody expects anything of are left out.
+	for _, join := range []int{0, 1, 2, 3} {
 		parts = nil
 		bad := []state.State{state.Different, state.Misplaced, state.NoAnswer}
 		wait := []state.State{state.Reboot, state.Settings}
@@ -504,8 +543,9 @@ func (m model) totals() string {
 			switch {
 			case join > 0 && slices.Contains(bad, s):
 				if s == bad[0] {
-					add(s, words.T("look.title"), counts[bad[0]]+counts[bad[1]]+counts[bad[2]])
+					add(s, words.T("total.look"), counts[bad[0]]+counts[bad[1]]+counts[bad[2]])
 				}
+			case join > 2 && (s == state.Disk || s == state.Off):
 			case join > 1 && slices.Contains(wait, s):
 				if s == wait[0] {
 					add(s, words.T("total.wait"), counts[wait[0]]+counts[wait[1]])
@@ -529,14 +569,19 @@ func (m model) totals() string {
 	return line
 }
 
-// keys are the keys that do something here.
-func (m model) keys() string {
-	type k struct{ key, label string }
-	var all []k
-	add := func(key, label string) { all = append(all, k{key, words.T(label)}) }
+// cap is a key on the last line, and where it is.
+type cap struct {
+	key, label string
+	from, to   int
+}
+
+// caps are the keys that do something here, as many as there is room for.
+func (m model) caps() []cap {
+	var all []cap
+	add := func(key, label string) { all = append(all, cap{key: key, label: words.T(label)}) }
 	acts := func() {
 		for _, d := range m.does() {
-			all = append(all, k{d[0], d[1]})
+			all = append(all, cap{key: d[0], label: d[1]})
 		}
 	}
 	switch {
@@ -610,13 +655,24 @@ func (m model) keys() string {
 		add("q", "key.quit")
 	}
 	for { // The help and the way out are the last to go.
-		parts := make([]string, len(all))
+		at := 1
 		for i, k := range all {
-			parts[i] = m.th.key(k.key, k.label)
+			all[i].from, all[i].to = at, at+ansi.StringWidth(k.key)+3+ansi.StringWidth(k.label)
+			at = all[i].to + 2
 		}
-		if line := " " + strings.Join(parts, "  "); ansi.StringWidth(line) <= m.w || len(all) < 3 {
-			return line
+		if at-2 < m.w || len(all) < 3 { // As far as the lines above go.
+			return all
 		}
 		all = slices.Delete(all, len(all)-3, len(all)-2)
 	}
+}
+
+// keys draws them.
+func (m model) keys() string {
+	var parts []string
+	for _, k := range m.caps() {
+		// On a sheet enter begins what is on it, which no other key does.
+		parts = append(parts, m.th.key(k.key, k.label, k.key == "enter" && m.page == paper && !m.shown))
+	}
+	return " " + strings.Join(parts, "  ")
 }

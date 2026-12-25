@@ -48,7 +48,11 @@ func (m model) checkLines() []string {
 	var out []string
 	for _, c := range m.all {
 		s := report.CheckState(c)
-		line := fg(m.th.Of(s), m.mark(s)) + " " + fg(m.th.Muted, fit(words.T("doctor."+c.Name), 14)) + fg(m.th.Ink, report.Checked(c))
+		said := m.th.Ink
+		if s.NeedsLook() {
+			said = m.th.Bad
+		}
+		line := fg(m.th.Of(s), m.mark(s)) + " " + fg(m.th.Muted, fit(words.T("doctor."+c.Name), 14)) + fg(said, report.Checked(c))
 		out = append(out, "   "+line)
 	}
 	return out
@@ -61,11 +65,11 @@ func (m model) helpLines() []string {
 		if len(out) > 0 {
 			out = append(out, "")
 		}
-		out = append(out, "   "+bold(m.th.Ink, words.T(key)))
+		out = append(out, "   "+m.heading(words.T(key), "", min(m.w-4, 90)))
 	}
 	keys := func(all ...[3]string) {
 		for _, k := range all {
-			out = append(out, "   "+fit(m.th.key(k[0], ""), 9)+fg(m.th.Ink, fit(words.T(k[1]), 40))+fg(m.th.Muted, k[2]))
+			out = append(out, "   "+fit(m.th.key(k[0], "", false), 9)+fg(m.th.Ink, fit(words.T(k[1]), 41))+fg(m.th.Muted, k[2]))
 		}
 	}
 	title("help.keys")
@@ -109,7 +113,7 @@ func (m model) helpLines() []string {
 		{state.Different, "help.different"}, {state.Misplaced, "help.misplaced"}, {state.NoAnswer, "help.no-answer"},
 		{state.Unknown, "help.unknown"}, {state.Off, "help.off"},
 	} {
-		out = append(out, "   "+fg(m.th.Of(g.state), m.mark(g.state)+" "+fit(words.State(g.state), 20))+fg(m.th.Muted, words.T(g.text)))
+		out = append(out, "   "+fg(m.th.Of(g.state), m.mark(g.state))+" "+fg(m.th.Says(g.state), fit(words.State(g.state), 20))+fg(m.th.Muted, words.T(g.text)))
 	}
 	return out
 }

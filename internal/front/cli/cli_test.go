@@ -190,7 +190,7 @@ func TestOneNodeAndOneImage(t *testing.T) {
 		}
 	}
 	_, out, _ = call(t, demo.New(time.Now(), 200), "show", toys.GPU)
-	for _, want := range []string{toys.GPU + "\n", "Assigned          4  gpu05-gpu08\n", "Running           no node\n", "1.5G"} {
+	for _, want := range []string{toys.GPU + "\n", "Assigned   4  gpu05-gpu08\n", "Running    no node\n", "1.5G"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("%q is not in\n%s", want, out)
 		}

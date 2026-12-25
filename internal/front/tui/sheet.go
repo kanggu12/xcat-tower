@@ -17,6 +17,7 @@ import (
 
 	"github.com/kanggu12/xcat-tower/internal/core/nodes"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
+	"github.com/kanggu12/xcat-tower/internal/front/mark"
 	"github.com/kanggu12/xcat-tower/internal/front/words"
 )
 
@@ -325,7 +326,7 @@ func (m model) write(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 func (m model) sheetRoom() int {
 	n := len(m.sheet.there())
 	if n > 0 {
-		n++
+		n += 2 // An empty line, and the title of what is below it.
 	}
 	return max(1, m.body()-n)
 }
@@ -335,9 +336,9 @@ func (m model) sheetText() []string {
 	s := m.sheet
 	switch {
 	case s.asking:
-		return []string{fg(m.th.Move, words.T("sheet.asking"))}
+		return []string{m.signOf(mark.Going) + " " + fg(m.th.Move, words.T("sheet.asking"))}
 	case s.doing:
-		return []string{fg(m.th.Move, words.T("sheet.doing"))}
+		return []string{m.signOf(mark.Going) + " " + fg(m.th.Move, words.T("sheet.doing"))}
 	case s.dry == nil && s.begin != nil && s.exit == 0:
 		var out []string
 		for _, l := range folded(s.note, min(76, m.w-6)) {
@@ -352,8 +353,11 @@ func (m model) sheetText() []string {
 	return out
 }
 
+// named is a line of a command that has a name, and what there is to say about it after a gap.
+var named = regexp.MustCompile(`^( +)(\S+(?: \S+)*)(  +)(\S.*)$`)
+
 // painted gives a line of what a command says the colour of its sign, and folds it where
-// it is too long.
+// it is too long. The names of what it says step back.
 func (m model) painted(line string, bad bool) []string {
 	c := m.th.Ink
 	indent := len(line) - len(strings.TrimLeft(line, " "))
@@ -370,6 +374,9 @@ func (m model) painted(line string, bad bool) []string {
 		c = m.th.Bad
 	}
 	if ansi.StringWidth(line) <= m.w-6 {
+		if p := named.FindStringSubmatch(line); p != nil && !bad && c == m.th.Ink {
+			return []string{p[1] + fg(m.th.Muted, p[2]) + p[3] + fg(c, p[4])}
+		}
 		return []string{fg(c, line)}
 	}
 	var out []string
@@ -420,15 +427,15 @@ func (m model) sheetLines() []string {
 		}
 		text := fg(m.th.Muted, fit(f.label, wide)) + "  " + fg(c, value)
 		if here {
-			out = append(out, " "+highlight(fg(m.th.Ink, m.sign("▌", ">"))+" "+text, m.th.Selected, m.w-2))
+			out = append(out, " "+highlight(fg(m.th.Mark, m.sign("▌", ">"))+" "+text, m.th.Selected, m.w-2))
 		} else {
 			out = append(out, "   "+text)
 		}
 	}
-	if len(out) > 0 {
-		out = append(out, "")
-	}
 	text := m.sheetText()
+	if len(out) > 0 {
+		out = append(out, "", "   "+m.heading(words.T("sheet.would"), "", m.w-4))
+	}
 	for _, l := range text[min(s.scroll, len(text)):] {
 		out = append(out, "   "+l)
 	}

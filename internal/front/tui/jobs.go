@@ -32,8 +32,31 @@ func (t Theme) ofTask(w mark.Went) color.Color {
 		return t.Wait
 	case mark.Failed, mark.Cut:
 		return t.Bad
+	case mark.Done:
+		return t.Fine
 	}
-	return t.Muted
+	return t.Faint
+}
+
+// saysTask is the color of the word for that. That it went well needs none.
+func (t Theme) saysTask(w mark.Went) color.Color {
+	if w == mark.Done {
+		return t.Muted
+	}
+	return t.ofTask(w)
+}
+
+// turning are the signs of a task that goes on, one each second: it can be seen that it does,
+// and that the screen does.
+var turning = []string{"◐", "◓", "◑", "◒"}
+
+// signOf is the sign of a task in its color.
+func (m model) signOf(went mark.Went) string {
+	sign := mark.OfTask(went, m.o.ASCII)
+	if went == mark.Going && !m.o.ASCII {
+		sign = turning[m.ticks%len(turning)]
+	}
+	return fg(m.th.ofTask(went), sign)
 }
 
 // about says what a task is for: its image, or how many of them.
@@ -81,10 +104,10 @@ func (m model) liveRows(room int) []row {
 		if a, b, some := strings.Cut(stands, ", "); some && j.count(rollout.Failed) > 0 {
 			stands, failed = a, ", "+b
 		}
-		text := fg(m.th.ofTask(went), mark.OfTask(went, m.o.ASCII)) + " " + fg(m.th.Ink, fit(j.ID, 5)+" "+j.Kind) + "  "
+		text := m.signOf(went) + " " + fg(m.th.Ink, fit(j.ID, 5)+" "+j.Kind) + "  "
 		room := w - ansi.StringWidth(stands+failed) - 1
 		text += fg(m.th.Muted, j.about(room-ansi.StringWidth(text)-1))
-		rows = append(rows, row{id: "task:" + j.ID, task: j.ID, text: fit(text, room) + " " + fg(m.th.ofTask(went), stands) + fg(m.th.Bad, failed)})
+		rows = append(rows, row{id: "task:" + j.ID, task: j.ID, text: fit(text, room) + " " + fg(m.th.saysTask(went), stands) + fg(m.th.Bad, failed)})
 	}
 	return rows
 }
@@ -184,12 +207,13 @@ func (m model) taskRows() []row {
 	rows := make([]row, len(all))
 	for i, j := range all {
 		went := j.went()
-		tint := func(s string) string { return fg(m.th.ofTask(went), s) }
-		rows[i] = row{id: "task:" + j.ID, task: j.ID, text: line(table[i], tint(mark.OfTask(went, m.o.ASCII))+" ", j.about(what), tint, muted, ink), why: j.ID + " \x00 " + m.whyJob(j)}
+		tint := func(s string) string { return fg(m.th.saysTask(went), s) }
+		rows[i] = row{id: "task:" + j.ID, task: j.ID, text: line(table[i], m.signOf(went)+" ", j.about(what), tint, muted, ink), why: j.ID + " \x00 " + m.whyJob(j)}
 	}
 	room := m.body() - 1
 	from := window(rows, m.selected(), room)
-	return append([]row{{text: line(head, "", head.what, muted, muted, muted)}}, rows[from:min(len(rows), from+room)]...)
+	faint := func(s string) string { return fg(m.th.Faint, s) }
+	return append([]row{{text: line(head, "", head.what, faint, faint, faint)}}, rows[from:min(len(rows), from+room)]...)
 }
 
 // whyJob is what there is to say about a task besides how it stands.
@@ -254,6 +278,52 @@ func (j job) in(s rollout.State) []string {
 	return all
 }
 
+// inState is the color of the nodes in a state. That it is not their turn yet is nothing to
+// look at.
+func (t Theme) inState(s rollout.State) color.Color {
+	if s == rollout.Waiting {
+		return t.Faint
+	}
+	return t.ofTask(atState(s))
+}
+
+// wayLines are the band of a task and how far it is: those that are ready on the left, and
+// those whose turn it is not yet on the right.
+func (m model) wayLines() []string {
+	j := m.one
+	var parts []part
+	for i := len(along) - 1; i >= 0; i-- {
+		c, sign := m.th.inState(along[i]), mark.OfTask(atState(along[i]), m.o.ASCII)
+		if along[i] == rollout.Waiting {
+			c = m.th.Rule // What is not begun is the empty part of the band.
+		}
+		parts = append(parts, part{j.count(along[i]), c, sign})
+	}
+	went := j.went()
+	word := words.T("tasks.ready", words.Count(j.count(rollout.Ready)), words.Count(len(j.plan.Nodes)))
+	left := " " + m.signOf(went) + " " + bold(m.th.Ink, word)
+	if n := j.count(rollout.Failed); n > 0 {
+		left += m.dot() + fg(m.th.Bad, words.T("tasks.failed", words.Count(n)))
+	}
+	right := fg(m.th.saysTask(went), report.Stands(j.Task))
+	if took := m.took(j); took != "" {
+		right += m.dot() + fg(m.th.Muted, took)
+	}
+	return []string{" " + m.band(parts, m.w-2), fit(left, m.w-1-ansi.StringWidth(right)) + right}
+}
+
+// took is how long a task went on, or has so far.
+func (m model) took(j *job) string {
+	if j.Began.IsZero() {
+		return ""
+	}
+	end := j.Ended
+	if end.IsZero() {
+		end = m.now()
+	}
+	return report.Took(end.Sub(j.Began))
+}
+
 // stateRows are the states that nodes of the open task are in, each with a cell for every
 // node, or for several where there are too many.
 func (m model) stateRows() []row {
@@ -267,7 +337,7 @@ func (m model) stateRows() []row {
 			label, count, most = max(label, ansi.StringWidth(j.atWord(s))), max(count, ansi.StringWidth(words.Count(n))), max(most, n)
 		}
 	}
-	room := max(10, m.w-label-count-14)
+	room := max(10, m.left()-label-count-10)
 	each := (most + room - 1) / room
 	var rows []row
 	for _, s := range along {
@@ -276,9 +346,13 @@ func (m model) stateRows() []row {
 			continue
 		}
 		went := atState(s)
-		sign, c := mark.OfTask(went, m.o.ASCII), m.th.ofTask(went)
+		sign, c := mark.OfTask(went, m.o.ASCII), m.th.inState(s)
+		cell := sign
+		if went == mark.Done && !m.o.ASCII {
+			cell = "▮"
+		}
 		rows = append(rows, row{id: "at:" + string(s), pick: pick{"some", j.ID + " " + j.atWord(s), some},
-			text: fg(c, sign) + " " + fg(m.th.Ink, fit(j.atWord(s), label)) + "  " + fg(m.th.Ink, right(words.Count(len(some)), count)) + "  " + fg(c, strings.Repeat(sign, (len(some)+each-1)/each))})
+			text: fg(c, sign) + " " + fg(m.th.Ink, fit(j.atWord(s), label)) + "  " + fg(m.th.Ink, right(words.Count(len(some)), count)) + "  " + fg(c, strings.Repeat(cell, (len(some)+each-1)/each))})
 	}
 	if each > 1 {
 		rows = append(rows, row{text: "  " + fg(m.th.Faint, words.T("map.each", each))})
@@ -286,11 +360,11 @@ func (m model) stateRows() []row {
 	return rows
 }
 
-// progressLines is the page of a task.
-func (m model) progressLines() []string {
+// progressRows is the page of a task: what it is, and how far its nodes or its steps are.
+func (m model) progressRows() []row {
 	j := m.one
 	if j == nil {
-		return []string{"   " + fg(m.th.Muted, words.T("task.reading", m.task))}
+		return []row{{text: fg(m.th.Muted, words.T("task.reading", m.task))}}
 	}
 	rows := []report.Row{}
 	add := func(name, value, note string) {
@@ -298,16 +372,9 @@ func (m model) progressLines() []string {
 			rows = append(rows, report.Row{Name: name, Value: value, Note: note})
 		}
 	}
-	went := j.went()
-	took := ""
-	if !j.Began.IsZero() {
-		end := j.Ended
-		if end.IsZero() {
-			end = m.now()
-		}
-		took = report.Took(end.Sub(j.Began))
+	if !m.banded() { // The band has it otherwise.
+		add(words.T("task.stands"), report.Stands(j.Task), m.took(j))
 	}
-	add(words.T("task.stands"), report.Stands(j.Task), took)
 	if j.Err != nil {
 		add(words.T("node.why"), words.Why(j.Err), "")
 	} else if j.run != nil && j.run.Why.Code != "" {
@@ -324,31 +391,49 @@ func (m model) progressLines() []string {
 	if j.run != nil && len(j.run.Copying) > 0 {
 		add(words.T("roll.cargo"), strings.Join(j.run.Copying, ", "), "")
 	}
-	var out []string
-	for i, l := range m.pairs(rows, m.w-6) {
-		sign := "  "
-		if i == 0 {
-			sign = fg(m.th.ofTask(went), mark.OfTask(went, m.o.ASCII)) + " "
-		}
-		out = append(out, "   "+sign+l)
+	var out []row
+	w := m.left() - 4
+	sign := ""
+	if !m.banded() {
+		sign = "  "
 	}
-	out = append(out, "")
+	for i, l := range m.pairs(rows, w-len(sign)) {
+		if i == 0 && sign != "" {
+			l = m.signOf(j.went()) + " " + l
+		} else {
+			l = sign + l
+		}
+		out = append(out, row{text: l})
+	}
+	out = append(out, row{})
 	if j.run == nil {
-		return append(out, m.stepLines(j, m.body()-len(out))...)
-	}
-	id := m.selected()
-	for _, r := range m.stateRows() {
-		if r.id != "" && r.id == id {
-			out = append(out, " "+highlight(fg(m.th.Ink, m.sign("▌", ">"))+" "+r.text, m.th.Selected, m.w-2))
-			continue
+		for _, l := range m.stepLines(j, m.body()-len(out)) {
+			out = append(out, row{text: l})
 		}
-		out = append(out, "   "+r.text)
+		return out
 	}
-	return append(append(out, ""), m.stateLines(j, rollout.State(strings.TrimPrefix(id, "at:")))...)
+	out = append(out, row{text: m.heading(words.T("map.title"), words.Count(len(j.plan.Nodes)), w)})
+	return append(out, m.stateRows()...)
+}
+
+// progressLines draws it. Where there is no second pane, the nodes in the selected state are
+// below.
+func (m model) progressLines() []string {
+	out := m.panes()
+	if m.one == nil || m.one.run == nil || m.split() {
+		return out
+	}
+	n := len(m.progressRows()) + 1
+	for i, l := range m.stateLines(m.one, rollout.State(strings.TrimPrefix(m.selected(), "at:")), m.w-4) {
+		if n+i < len(out) {
+			out[n+i] = "   " + l
+		}
+	}
+	return out
 }
 
 // stateLines are the nodes in a state, those with the same reason together.
-func (m model) stateLines(j *job, s rollout.State) []string {
+func (m model) stateLines(j *job, s rollout.State, w int) []string {
 	by := map[string][]string{}
 	for _, n := range j.in(s) {
 		why := ""
@@ -357,14 +442,17 @@ func (m model) stateLines(j *job, s rollout.State) []string {
 		}
 		by[why] = append(by[why], n)
 	}
-	var out []string
+	if len(by) == 0 {
+		return nil
+	}
+	out := []string{m.heading(j.atWord(s), words.Count(len(j.in(s))), w)}
 	for _, why := range slices.SortedFunc(maps.Keys(by), func(a, b string) int { return cmp.Or(len(by[b])-len(by[a]), cmp.Compare(a, b)) }) {
-		for _, l := range folded(strings.Join(nodes.Fold(by[why]), ", "), m.w-6) {
-			out = append(out, "   "+fg(m.th.Ink, l))
+		for _, l := range folded(strings.Join(nodes.Fold(by[why]), ", "), w) {
+			out = append(out, fg(m.th.Ink, l))
 		}
 		if why != "" {
-			for _, l := range folded(why, m.w-8) {
-				out = append(out, "     "+fg(m.th.Muted, l))
+			for _, l := range folded(why, w-2) {
+				out = append(out, "  "+fg(m.th.Muted, l))
 			}
 		}
 	}
@@ -382,17 +470,15 @@ func (m model) stepLines(j *job, room int) []string {
 	}
 	var out []string
 	for _, s := range j.Steps {
-		for _, l := range m.painted(t.Step(s, j.Running, m.now()), false) {
-			out = append(out, " "+l)
-		}
+		out = append(out, m.painted(strings.TrimPrefix(t.Step(s, j.Running, m.now()), "  "), false)...)
 	}
 	left := room - len(out) - 2
 	if left < 2 || len(j.says) == 0 || j.says[len(j.says)-1] == "" {
 		return out
 	}
-	out = append(out, "", "   "+fg(m.th.Muted, words.T("task.says")))
+	out = append(out, "", m.heading(words.T("task.says"), "", m.w-4))
 	for _, l := range j.says[max(0, len(j.says)-left+1):] {
-		out = append(out, "     "+fg(m.th.Muted, ansi.Truncate(clean(l), m.w-8, "…")))
+		out = append(out, fg(m.th.Muted, ansi.Truncate(clean(l), m.w-4, "…")))
 	}
 	return out
 }
@@ -499,7 +585,7 @@ func (m model) buildRows() []row {
 		rows = append(rows, row{id: "image:" + n, pick: pick{kind: "image", name: n}, why: n + " \x00 " + says,
 			text: line(fg(m.th.Ink, first), number, word, when, big, says, tint)})
 	}
-	head := line(fg(m.th.Muted, fit("  "+words.T("col.image"), name)), words.T("col.nodes"), words.T("col.state"), words.T("col.made"), words.T("col.size"), words.T("col.note"), m.th.Muted)
+	head := fg(m.th.Faint, ansi.Strip(line(fit("  "+words.T("col.image"), name), words.T("col.nodes"), words.T("col.state"), words.T("col.made"), words.T("col.size"), words.T("col.note"), m.th.Faint)))
 	room := m.body() - 1
 	from := window(rows, m.selected(), room)
 	return append([]row{{text: head}}, rows[from:min(len(rows), from+room)]...)
@@ -509,7 +595,7 @@ func (m model) buildRows() []row {
 func (m model) taskSide(id string, w int) []string {
 	j := m.byID(id)
 	went := j.went()
-	out := []string{bold(m.th.Ink, j.ID+" "+j.Kind) + "  " + fg(m.th.ofTask(went), mark.OfTask(went, m.o.ASCII)+" "+report.Stands(j.Task)), ""}
+	out := []string{bold(m.th.Ink, j.ID+" "+j.Kind) + "  " + m.signOf(went) + " " + fg(m.th.saysTask(went), report.Stands(j.Task)), ""}
 	rows := []report.Row{{Name: words.T("sheet.image"), Value: strings.Join(j.Images, " ")}, {Name: words.T("task.by"), Value: j.By, Note: report.Ago(m.now().Sub(j.At))}, {Name: words.T("sheet.note"), Value: j.Note}}
 	if j.Err != nil {
 		rows = append(rows, report.Row{Name: words.T("node.why"), Value: words.Why(j.Err)})
@@ -518,9 +604,10 @@ func (m model) taskSide(id string, w int) []string {
 	if j.run == nil {
 		return out
 	}
+	out = append(out, m.heading(words.T("map.title"), words.Count(len(j.plan.Nodes)), w))
 	for _, s := range along {
 		if n := j.count(s); n > 0 {
-			c := m.th.ofTask(atState(s))
+			c := m.th.inState(s)
 			out = append(out, fg(c, mark.OfTask(atState(s), m.o.ASCII))+" "+fg(m.th.Muted, fit(j.atWord(s), 20))+" "+fg(m.th.Ink, right(words.Count(n), 6)))
 		}
 	}

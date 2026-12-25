@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image/color"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +14,8 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
@@ -310,17 +314,125 @@ func TestClicking(t *testing.T) {
 		next, _ := m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
 		m = next.(model)
 	}
-	click(10, 4) // The second row of what needs a look: below the header, its rule and the title.
+	click(10, 7) // The second row of what needs a look: below the band, its lines and the title.
 	if !strings.HasPrefix(m.selected(), "look:different:") || m.page != home {
 		t.Fatalf("page %d on %s", m.page, m.selected())
 	}
-	click(120, 4) // The second pane has nothing to click.
-	click(10, 2)  // Nor has a title.
+	click(120, 7) // The second pane has nothing to click.
+	click(10, 5)  // Nor has a title.
+	click(10, 2)  // Nor the band.
 	if m.page != home {
 		t.Fatal("it opened something")
 	}
-	if click(10, 4); m.page != list {
+	if click(10, 7); m.page != list {
 		t.Error("the second click did not open it")
+	}
+	// A key on the last line is pressed where it stands, by its cap or by its word.
+	at := func(word string) int { return ansi.StringWidth(strings.Split(ansi.Strip(m.keys()), word)[0]) }
+	if click(at("back"), 39); m.page != home {
+		t.Errorf("back opened page %d", m.page)
+	}
+	if click(at(" ? "), 39); m.page != help {
+		t.Errorf("? opened page %d", m.page)
+	}
+	if click(at("back"), 39); m.page != home {
+		t.Errorf("back opened page %d", m.page)
+	}
+	if click(at("nodes")-5, 39); m.page != home { // Between two of them.
+		t.Errorf("a gap opened page %d", m.page)
+	}
+}
+
+// The band has every node of the page, and each of its states at least once.
+func TestTheBand(t *testing.T) {
+	m := open(t, demo.New(time.Now(), 200), 120, 40)
+	lines := strings.Split(ansi.Strip(m.draw()), "\n")
+	if got := strings.Count(lines[2], "▌"); got != 118 || !strings.Contains(lines[3], "■ match 209") || !strings.Contains(lines[3], "▲ no answer 1") {
+		t.Errorf("%d strokes, then %q", got, lines[3])
+	}
+	// A list counts the nodes that are on it, and those that are looked for.
+	if text := ansi.Strip(press(m, "/", "g", "p", "u").draw()); !strings.Contains(text, "■ match 16   ○ reboot pending 4\n") && !strings.Contains(text, "■ match 16   ○ reboot pending 4 ") {
+		t.Errorf("got\n%s", text)
+	}
+	// Without colors its cells are the signs.
+	m.profile = colorprofile.Ascii
+	if line := strings.Split(ansi.Strip(m.draw()), "\n")[2]; strings.Contains(line, "▌") || !strings.HasSuffix(strings.TrimSpace(line), "▲") || !strings.Contains(line, "○") {
+		t.Errorf("got %q", line)
+	}
+	for _, c := range []struct {
+		counts []int
+		w      int
+		want   []int
+	}{{[]int{1, 1}, 10, []int{5, 5}}, {[]int{1000, 0, 1}, 10, []int{9, 0, 1}}, {[]int{0, 0}, 10, []int{0, 0}}, {[]int{2, 1}, 10, []int{7, 3}}} {
+		if got := share(c.counts, c.w); !slices.Equal(got, c.want) {
+			t.Errorf("%v in %d: got %v", c.counts, c.w, got)
+		}
+	}
+}
+
+// The line beside a list says which part of it is on the screen.
+func TestWhereAListIs(t *testing.T) {
+	heavy := func(m model) (from, n int) {
+		from = -1
+		for i, l := range m.between(m.rows()) {
+			if strings.Contains(l, "┃") {
+				if n++; from < 0 {
+					from = i
+				}
+			}
+		}
+		return from, n
+	}
+	for _, w := range []int{80, 150} {
+		m := open(t, demo.New(time.Now(), 2000), w, 40, "n")
+		if from, n := heavy(m); from != 0 || n != 1 {
+			t.Errorf("%d wide, at the top: %d from %d", w, n, from)
+		}
+		if from, n := heavy(press(m, "end")); from != m.body()-1 || n != 1 {
+			t.Errorf("%d wide, at the end: %d from %d of %d", w, n, from, m.body())
+		}
+		if from, _ := heavy(press(m, "/", "c", "0", "1", "7")); from != -1 {
+			t.Errorf("%d wide: a list that is all there has one at %d", w, from)
+		}
+	}
+}
+
+// Text can be read on whatever background a terminal has, and on the selected row and the
+// keys that are laid over it.
+func TestContrast(t *testing.T) {
+	light := func(c color.Color) float64 {
+		r, g, b, _ := c.RGBA()
+		of := func(v uint32) float64 {
+			x := float64(v) / 65535
+			if x <= 0.04045 {
+				return x / 12.92
+			}
+			return math.Pow((x+0.055)/1.055, 2.4)
+		}
+		return 0.2126*of(r) + 0.7152*of(g) + 0.0722*of(b)
+	}
+	ratio := func(a, b color.Color) float64 {
+		x, y := light(a), light(b)
+		return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+	}
+	for ground, dark := range map[string]bool{"#000000": true, "#101216": true, "#1E1E1E": true, "#002B36": true, "#FFFFFF": false, "#FDF6E3": false} {
+		th := NewTheme(dark).Over(lipgloss.Color(ground))
+		for name, c := range map[string]color.Color{"ink": th.Ink, "muted": th.Muted, "mark": th.Mark, "move": th.Move, "wait": th.Wait, "bad": th.Bad} {
+			for on, bg := range map[string]color.Color{"the ground": th.Ground, "the selected row": th.Selected} {
+				if r := ratio(c, bg); r < 4.5 {
+					t.Errorf("%s: %s on %s has %.1f", ground, name, on, r)
+				}
+			}
+		}
+		if r := ratio(th.Faint, th.Ground); r < 4 {
+			t.Errorf("%s: faint has %.1f", ground, r)
+		}
+		if r := min(ratio(th.Ink, th.Key), ratio(th.Ground, th.Mark)); r < 4.5 {
+			t.Errorf("%s: a key has %.1f", ground, r)
+		}
+		if r := ratio(th.Fine, th.Ground); r < 3 { // It is no text.
+			t.Errorf("%s: a node has %.1f", ground, r)
+		}
 	}
 }
 
@@ -330,18 +442,20 @@ func TestBars(t *testing.T) {
 		counts map[state.State]int
 		want   string
 	}{
-		{map[state.State]int{state.Same: 5}, "■■■■■■■■■■■■"},
+		// A few have a cell each.
+		{map[state.State]int{state.Same: 5}, "▮▮▮▮▮       "},
 		// One among many has a cell all the same.
-		{map[state.State]int{state.Same: 1899, state.NoAnswer: 1}, "■■■■■■■■■■■▲"},
-		{map[state.State]int{state.Same: 1, state.Reboot: 1}, "■■■■■■○○○○○○"},
+		{map[state.State]int{state.Same: 1899, state.NoAnswer: 1}, "▮▮▮▮▮▮▮▮▮▮▮▲"},
+		{map[state.State]int{state.Same: 1, state.Reboot: 1}, "▮○          "},
+		{map[state.State]int{state.Same: 50, state.Reboot: 50}, "▮▮▮▮▮▮○○○○○○"},
 		{map[state.State]int{state.Same: 5000, state.Disk: 1, state.Booting: 1, state.Settings: 1, state.Reboot: 1, state.Off: 1, state.Unknown: 1,
-			state.Different: 1, state.Misplaced: 1, state.NoAnswer: 1, state.Unassigned: 1, state.Unread: 1}, "■·◐○○□?▲▲▲··"},
+			state.Different: 1, state.Misplaced: 1, state.NoAnswer: 1, state.Unassigned: 1, state.Unread: 1}, "▮·◐○○□?▲▲▲··"},
 	} {
 		all := 0
 		for _, n := range c.counts {
 			all += n
 		}
-		if got := ansi.Strip(m.bar(c.counts, all)); got != c.want {
+		if got := ansi.Strip(m.bar(c.counts, all, 12)); got != c.want {
 			t.Errorf("%v: got %s", c.counts, got)
 		}
 	}

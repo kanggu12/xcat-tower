@@ -189,18 +189,21 @@ func TestMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := s.Metrics()
+	got := s.Metrics(s.Found)
 	for _, line := range []string{"xcat_tower_up 1", "xcat_tower_read_timestamp_seconds 1798145734", `xcat_tower_nodes{state="match"} 1`, `xcat_tower_nodes{state="off"} 0`,
 		`xcat_tower_needs_look{what="node",name="c002",state="no-answer",code="ssh"} 1`, `xcat_tower_images_free_bytes{folder="/install"} 5368709120`} {
 		if !strings.Contains(got, line+"\n") {
 			t.Errorf("no line %s in\n%s", line, got)
 		}
 	}
+	if got := s.Metrics(nil); strings.Contains(got, "c002") { // Nobody is to look at it yet.
+		t.Errorf("got\n%s", got)
+	}
 	is.down = errors.New("refused")
 	if s, err = Look(t.Context(), &is, records{}, true, func() time.Time { return now }); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.Metrics(); !strings.Contains(got, "xcat_tower_up 0\n") || strings.Contains(got, "nodes") {
+	if got := s.Metrics(s.Found); !strings.Contains(got, "xcat_tower_up 0\n") || strings.Contains(got, "nodes") {
 		t.Errorf("got\n%s", got)
 	}
 	if got := labels("a", "x\"y\\z\nw", "b", ""); got != `{a="x\"y\\z\nw"}` {

@@ -9,12 +9,13 @@ import (
 	"strings"
 
 	"github.com/kanggu12/xcat-tower/internal/core/state"
+	"github.com/kanggu12/xcat-tower/internal/core/watch"
 )
 
-// Metrics is what was found, for the textfile collector of Prometheus' node_exporter. When
-// xCAT did not answer it says that and nothing about the nodes: numbers from before would
-// look as if they were still so.
-func (s *Seen) Metrics() string {
+// Metrics is what was seen, for the textfile collector of Prometheus' node_exporter. shown is
+// what somebody should look at by now. When xCAT did not answer it says that and nothing about
+// the nodes: numbers from before would look as if they were still so.
+func (s *Seen) Metrics(shown []watch.Finding) string {
 	var b strings.Builder
 	metric := func(name, help string) {
 		fmt.Fprintf(&b, "# HELP xcat_tower_%s %s\n# TYPE xcat_tower_%s gauge\n", name, help, name)
@@ -68,7 +69,7 @@ func (s *Seen) Metrics() string {
 		one("assigned_nodes", labels("osimage", k.image, "state", k.state), images[k])
 	}
 	metric("needs_look", "What somebody should look at, 1 for each.")
-	for _, f := range s.Found {
+	for _, f := range shown {
 		one("needs_look", labels("what", f.What, "name", f.Name, "state", f.State, "code", f.Code), 1)
 	}
 	if known {

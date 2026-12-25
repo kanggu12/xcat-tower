@@ -62,7 +62,7 @@ prometheus = "/var/lib/node_exporter/textfile_collector/xcat_tower.prom"
 | `xcat_tower_read_timestamp_seconds` | when it was looked. An old one means that nobody looks any more |
 | `xcat_tower_nodes{state}` | nodes by state: `match`, `reboot-pending`, `different`, `no-answer` and so on |
 | `xcat_tower_assigned_nodes{osimage,state}` | nodes by what they are assigned |
-| `xcat_tower_needs_look{what,name,state,code}` | 1 for each thing that needs a look |
+| `xcat_tower_needs_look{what,name,state,code}` | 1 for each thing that `watch` shows. A node that has just begun to start is none |
 | `xcat_tower_scheduler_nodes_out` | nodes that Slurm gives no jobs |
 | `xcat_tower_tasks_waiting` | tasks that somebody has to go on with |
 | `xcat_tower_images_free_bytes{folder}` | room where the images are |

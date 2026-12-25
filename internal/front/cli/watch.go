@@ -135,7 +135,7 @@ func (a *app) look(ctx context.Context, s *site.Site, records *store.Store, show
 	show(seen, next, change)
 	var failed []error
 	if file := s.Files.Watch.Prometheus; file != "" {
-		failed = append(failed, publish(file, seen.Metrics()))
+		failed = append(failed, publish(file, seen.Metrics(next.Shown())))
 	}
 	hooks := hook.Set(s.Files.Hook, hook.WatchChanged, "watch")
 	if !change.Empty() && len(hooks) > 0 {

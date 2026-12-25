@@ -4,9 +4,11 @@ package demo
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
@@ -26,12 +28,16 @@ const (
 
 // Cluster is the demo. It answers what look asks.
 type Cluster struct {
+	mu     sync.Mutex // The screen can read again while it still reads.
 	now    time.Time
 	nodes  []cluster.Node
 	images []cluster.Image
 	runs   map[string]fact.Of[state.Running]
 	off    map[string]bool
 	boots  map[string]string
+
+	rolling map[string]*on // The nodes of the deployment that goes on, once there are records.
+	clock   func() time.Time
 }
 
 // New makes a cluster with that many compute nodes, and a tenth as many with GPUs.
@@ -91,7 +97,10 @@ func (c *Cluster) add(name, group, image string, up time.Duration) {
 }
 
 // id is the number of an image: any that differs between images will do.
-func id(image string) string { return "demo-" + image }
+func id(image string) string {
+	s := sha256.Sum256([]byte(image))
+	return fmt.Sprintf("%x-%x-%x-%x-%x", s[:4], s[4:6], s[6:8], s[8:10], s[10:16])
+}
 
 func running(image string, since time.Time) fact.Of[state.Running] {
 	return fact.Some(state.Running{Image: image, ID: id(image), BootID: since.String(), Since: since, Args: "quiet",
@@ -107,7 +116,12 @@ func (c *Cluster) Site(context.Context) (map[string]string, error) {
 }
 
 // Nodes returns the nodes.
-func (c *Cluster) Nodes(context.Context) ([]cluster.Node, error) { return slices.Clone(c.nodes), nil }
+func (c *Cluster) Nodes(context.Context) ([]cluster.Node, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.moves()
+	return slices.Clone(c.nodes), nil
+}
 
 // Images returns the osimages.
 func (c *Cluster) Images(context.Context) ([]cluster.Image, error) {
@@ -134,9 +148,11 @@ func (c *Cluster) Range(_ context.Context, noderange string) ([]string, error) {
 // Running returns what the nodes run.
 func (c *Cluster) Running(_ context.Context, names []string, heard func(map[string]fact.Of[state.Running])) map[string]fact.Of[state.Running] {
 	all := make(map[string]fact.Of[state.Running], len(names))
+	c.mu.Lock()
 	for _, n := range names {
 		all[n] = c.runs[n]
 	}
+	c.mu.Unlock()
 	if heard != nil {
 		heard(all)
 	}
@@ -155,10 +171,15 @@ func (c *Cluster) Power(_ context.Context, nodes []cluster.Node) map[string]fact
 // Queue returns what the demo's scheduler says.
 func (c *Cluster) Queue(context.Context) (look.Queue, error) {
 	nodes := map[string]queue.Node{}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	for i, n := range c.nodes {
+		w := c.rolling[n.Name]
 		switch {
 		case !strings.HasPrefix(n.Name, "c") && !strings.HasPrefix(n.Name, "gpu"):
 			continue
+		case w != nil && !c.clock().Before(w.drains) && (w.fails || c.clock().Before(w.ends)):
+			nodes[n.Name] = queue.Node{State: "DRAINED", Jobs: fact.Some(0), Reason: "xcat-tower t47: deploy [root@" + w.drains.Format("2006-01-02T15:04:05") + "]"}
 		case !c.runs[n.Name].Known():
 			nodes[n.Name] = queue.Node{State: "DOWN+NOT_RESPONDING", Jobs: fact.Some(0), Reason: "Not responding [slurm@" + c.now.Add(-2*time.Hour).Format("2006-01-02T15:04:05") + "]"}
 		case i%5 == 0:
@@ -172,6 +193,8 @@ func (c *Cluster) Queue(context.Context) (look.Queue, error) {
 
 // BootFile returns what a node gets at its next boot.
 func (c *Cluster) BootFile(_ string, n cluster.Node) xcat.Boot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	at := c.now.Add(-20 * time.Hour)
 	if n.Name == "gpu08" { // The first one, two days ago. Nobody has restarted it since.
 		at = c.now.Add(-48 * time.Hour)

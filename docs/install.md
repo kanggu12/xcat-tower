@@ -143,6 +143,9 @@ where they do not keep others out. After a takeover a task that was going on is 
 
 The settings and the binary are on each machine by itself.
 
+`[state] dir` helps `watch` as well where `xcatconfdir` is not `/etc/xcat`: the records can then be found while xCAT is
+down, and that is when somebody has to be told.
+
 ## Update
 
 Run the installer of the newer release. A task that goes on keeps the program that it began with. Records of an older

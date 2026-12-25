@@ -195,10 +195,22 @@ func (s *Site) kept(ctx context.Context) (string, error) {
 	}
 	site, err := s.Site(ctx)
 	if err != nil {
+		// What was done can be read while xCAT is down, and somebody has to be told that it is.
+		// The records are where xCAT has its files, but for a site that has moved those.
+		if _, no := os.Stat(filepath.Join(usual, "xcat-tower", "format")); no == nil {
+			return filepath.Join(usual, "xcat-tower"), nil
+		}
 		return "", err
 	}
-	return filepath.Join(cmp.Or(site["xcatconfdir"], "/etc/xcat"), "xcat-tower"), nil
+	return filepath.Join(cmp.Or(site["xcatconfdir"], usual), "xcat-tower"), nil
 }
+
+// usual is the folder of xCAT's own files.
+const usual = "/etc/xcat"
+
+// Clock is the time in the zone of the machine, which its logs are written in. A shell can
+// have another one.
+func (s *Site) Clock() time.Time { return time.Now().In(cmp.Or(s.Zone, time.Local)) }
 
 // Kept is the folder of the records, and an error when they cannot be used. For a user
 // who is not root it is "": the records are root's, and nothing is wrong with that.

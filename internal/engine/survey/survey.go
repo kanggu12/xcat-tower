@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/kanggu12/xcat-tower/internal/core/fact"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/rollout"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
@@ -49,6 +50,10 @@ type Seen struct {
 	held map[string]store.Hold
 }
 
+// starting is how long a node may be on its way. A machine with a lot of memory tests that
+// for half an hour, and one that starts again and again looks the same at each look.
+const starting = time.Hour
+
 // Look surveys the cluster. That xCAT does not answer is something that is found. An error
 // is only about the records, or about being stopped. back is false where the site itself
 // gives nodes back to the scheduler.
@@ -78,8 +83,11 @@ func Look(ctx context.Context, src Source, records Records, back bool, now func(
 	}
 	s.At = now()
 
-	add := func(what, name, state string, why error) {
-		f := watch.Finding{What: what, Name: name, State: state}
+	add := func(what, name, is string, why error) {
+		f := watch.Finding{What: what, Name: name, State: is}
+		if what == watch.Node && is == state.Booting.String() {
+			f.Wait = starting
+		}
 		var r *reason.Reason
 		if errors.As(why, &r) {
 			f.Code, f.About = r.Code, r.About
@@ -131,13 +139,16 @@ func (s *Seen) nodes(records Records, back bool, add func(what, name, state stri
 				}
 				tasks[out] = t
 			}
-			off = tasks[out].Kind == task.PowerOff && !n.Running.Known()
+			off = tasks[out].Kind == task.PowerOff && !n.Running.Known() && !fact.Is(n.Power, true)
 			if back && !off && n.State != state.Off && n.State != state.Unknown {
 				add(watch.Out, n.Name, "", reason.New(reason.LeftOut, out))
 			}
 		}
 		switch {
-		case off, !n.NeedsLook(): // It was switched off, and has no BMC that would say so.
+		case off: // It was switched off, and has no BMC that would say otherwise.
+		case n.State == state.Booting:
+			add(watch.Node, n.Name, n.State.String(), reason.New(reason.LongStart, ""))
+		case !n.NeedsLook():
 		case n.Blind && !n.State.NeedsLook():
 			add(watch.Node, n.Name, watch.Unknown, n.Why)
 		default:
@@ -156,6 +167,8 @@ func (s *Seen) busy(node string) bool {
 // Unsure reports whether this survey says nothing about something that was found before.
 func (s *Seen) Unsure(f watch.Finding) bool {
 	switch f.What {
+	case watch.Read: // What comes after a question that failed was not asked.
+		return s.Err != nil && f.Name != "xcat"
 	case watch.Node:
 		return s.Err != nil || s.busy(f.Name)
 	case watch.Out:
@@ -170,7 +183,7 @@ func (s *Seen) Unsure(f watch.Finding) bool {
 func (s *Seen) lost(node string) bool {
 	for _, n := range s.View.Nodes {
 		if n.Name == node {
-			return n.Queue.Why() != nil || n.Queue.IsNone()
+			return n.Queue.Why() != nil // That it does not have the node is an answer.
 		}
 	}
 	return false

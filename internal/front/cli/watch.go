@@ -48,12 +48,12 @@ func (a *app) watch() *cobra.Command {
 					shown = next.Told(change)
 					switch {
 					case a.json && first:
-						report.NewLines(a.out).Found(next.Found, "", seen.At)
+						report.NewLines(a.out).Found(next.Shown(), "", seen.At)
 					case a.json:
 						report.NewLines(a.out).Found(change.New, "new", seen.At)
 						report.NewLines(a.out).Found(change.Gone, "gone", seen.At)
 					case first:
-						a.text().Survey(seen, next.Found)
+						a.text().Survey(seen, next.Shown())
 					default:
 						a.text().Change(change, seen.At)
 					}
@@ -90,12 +90,7 @@ func (a *app) watch() *cobra.Command {
 func (a *app) survey(c *cobra.Command, s *site.Site, records *store.Store) error {
 	var counts map[string]int
 	seen, err := a.look(c.Context(), s, records, func(seen *survey.Seen, m watch.Memory, change watch.Change) {
-		var all []watch.Finding // What is over is not to be looked at any more.
-		for _, f := range m.Found {
-			if !f.Over {
-				all = append(all, f)
-			}
-		}
+		all := m.Shown()
 		counts = map[string]int{"all": len(all), "new": len(change.New), "gone": len(change.Gone)}
 		if a.json {
 			report.NewLines(a.out).Found(all, "", seen.At)

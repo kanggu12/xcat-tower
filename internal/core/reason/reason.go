@@ -83,8 +83,10 @@ const (
 	LogsUnread      = "logs-unread"      // About: the service node whose logs could not be read, and why.
 	ConsoleSays     = "console-says"     // About: a line, or what a rule of the site makes of it.
 	UnitsFailed     = "units-failed"     // About: their names.
+	UnitsUnknown    = "units-unknown"    // About: why a node does not say which of its services have failed.
 	LeftOut         = "left-out"         // About: the task that has left a node out of the scheduler, and has ended.
 	SlurmOut        = "slurm-out"        // About: why Slurm gives a node no jobs, when nobody has told it to.
+	LongStart       = "long-start"       // A node has been starting for longer than any should take.
 	NotRoot         = "not-root"         // It takes root.
 	Incomplete      = "incomplete"       // About: the file that an image lacks.
 	OtherImage      = "other-image"      // About: the name that the packed files have instead.

@@ -37,6 +37,11 @@ type Finding struct {
 	// told that yet.
 	As   string `json:"told,omitempty"`
 	Over bool   `json:"over,omitempty"`
+
+	// Wait is how long it has to be so before it is anything to look at, where that is long:
+	// a node that starts is fine for a while. Until then it is Early, and nobody is told.
+	Wait  time.Duration `json:"-"`
+	Early bool          `json:"early,omitempty"`
 }
 
 // is how it is, for telling whether something else has to be told about it.
@@ -44,6 +49,11 @@ func (f Finding) is() string { return f.State + " " + f.Code }
 
 // key is what it is about.
 func (f Finding) key() [2]string { return [2]string{f.What, f.Name} }
+
+// Shown are the findings that somebody should look at now.
+func (m Memory) Shown() []Finding {
+	return slices.DeleteFunc(slices.Clone(m.Found), func(f Finding) bool { return f.Over || f.Early })
+}
 
 // Memory is what was found when the cluster was looked at last.
 type Memory struct {
@@ -69,11 +79,12 @@ func (m Memory) Next(now []Finding, unsure func(Finding) bool, at time.Time, aft
 		left[f.key()] = f
 	}
 	keep := func(f Finding) {
+		f.Early = !f.Over && at.Sub(f.Since) < f.Wait
 		next.Found = append(next.Found, f)
 		switch {
 		case f.Over:
 			c.Gone = append(c.Gone, f)
-		case f.is() != f.As && at.Sub(f.Since) >= after:
+		case !f.Early && f.is() != f.As && at.Sub(f.Since) >= after:
 			c.New = append(c.New, f)
 		}
 	}
@@ -90,7 +101,9 @@ func (m Memory) Next(now []Finding, unsure func(Finding) bool, at time.Time, aft
 				b.About = ""
 			}
 			keep(b)
-		case f.is() == b.is() && !b.Over:
+		case f.is() == b.is() && !b.Over, b.As == "" && !b.Early && f.Wait == 0:
+			// One that nobody has heard of is as old as its first trouble, whatever it says
+			// now: a sick node can give another reason at each look.
 			f.Since, f.As = b.Since, b.As
 			keep(f)
 		default: // It is another thing now, or the same again.
@@ -109,11 +122,14 @@ func (m Memory) Next(now []Finding, unsure func(Finding) bool, at time.Time, aft
 
 // Told is the memory after a change was told.
 func (m Memory) Told(c Change) Memory {
-	told := map[[2]string]bool{}
+	told, gone := map[[2]string]bool{}, map[[2]string]bool{}
 	for _, f := range c.New {
 		told[f.key()] = true
 	}
-	m.Found = slices.DeleteFunc(slices.Clone(m.Found), func(f Finding) bool { return f.Over })
+	for _, f := range c.Gone { // One that is over and is not in here has yet to be told.
+		gone[f.key()] = true
+	}
+	m.Found = slices.DeleteFunc(slices.Clone(m.Found), func(f Finding) bool { return f.Over && gone[f.key()] })
 	for i, f := range m.Found {
 		if told[f.key()] {
 			m.Found[i].As = f.is()

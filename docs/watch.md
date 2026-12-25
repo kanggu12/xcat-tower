@@ -16,7 +16,8 @@ tells once.
 | It finds | When |
 |:---|:---|
 | a node that does not answer | it is on, or should be |
-| a node that came up different | it has restarted since it was assigned an image, and runs another one |
+| a node that came up different | it has restarted since it was assigned an image, and runs another image. One that runs from its disk is not found: there are clusters where that is meant to be |
+| a node that is starting for more than an hour | |
 | an assignment that is broken | a restart would not give the node what the tables of xCAT name |
 | a node that has waited for its restart for more than a day | |
 | a node that Slurm gives no jobs | for a reason of its own, or because a task has left it out. Nodes that somebody keeps out are meant to be |
@@ -125,7 +126,8 @@ One JSON object on its standard input:
 - `id` is the same when it is run again for the same thing, as after the management node went down in the middle.
 - `result` and `code` say how a task has ended and why, and `about` what that is about.
 - `watch.changed` has `new` and `gone`, each a list of `{"what","names","state","code","about","since"}`.
-- What a node or a program has said last is not in there: it could have a secret, and a message goes a long way.
+- `about` can have a line that a node or a program has said, such as why ssh did not get through or which check did not
+  pass. What the check of a [step](settings.md#steps) writes comes that way as well, so nothing that is a secret should be in there.
 
 A message to a chat, with `jq` and `curl`:
 

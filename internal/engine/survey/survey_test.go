@@ -30,6 +30,9 @@ type some struct {
 	down     error // xCAT does not answer.
 	queue    error
 	silent   map[string]bool
+	on       map[string]bool // What its BMC says, where it has one.
+	begun    map[string]bool // It has begun to start two minutes ago.
+	unlisted map[string]bool // Slurm does not have it.
 	queued   map[string]queue.Node
 	free     int64
 	freeFail error
@@ -40,6 +43,9 @@ func (s *some) Nodes(ctx context.Context) ([]cluster.Node, error) {
 	var two []cluster.Node
 	for _, n := range all {
 		if n.Name == "c001" || n.Name == "c002" {
+			if s.begun[n.Name] {
+				n.Status, n.StatusAt = "netbooting", time.Now().Add(-2*time.Minute)
+			}
 			two = append(two, n)
 		}
 	}
@@ -54,7 +60,13 @@ func (s *some) Running(ctx context.Context, names []string, heard func(map[strin
 	return all
 }
 
-func (s *some) Power(context.Context, []cluster.Node) map[string]fact.Of[bool] { return nil }
+func (s *some) Power(context.Context, []cluster.Node) map[string]fact.Of[bool] {
+	all := map[string]fact.Of[bool]{}
+	for n, on := range s.on {
+		all[n] = fact.Some(on)
+	}
+	return all
+}
 
 func (s *some) Queue(context.Context) (look.Queue, error) {
 	q := look.Queue{Kind: "slurm", Name: func(n string) string { return n }, Nodes: map[string]queue.Node{}}
@@ -62,6 +74,9 @@ func (s *some) Queue(context.Context) (look.Queue, error) {
 		q.Nodes[n] = queue.Node{State: "IDLE", Jobs: fact.Some(0)}
 		if is, ok := s.queued[n]; ok {
 			q.Nodes[n] = is
+		}
+		if s.unlisted[n] {
+			delete(q.Nodes, n)
 		}
 	}
 	return q, s.queue
@@ -124,11 +139,14 @@ func TestLook(t *testing.T) {
 		"the task has it still":                {is: some{queued: mark("t1")}, r: records{tasks: map[string]*store.Task{"t1": paused}, held: map[string]store.Hold{"c001": {Task: paused}}}, want: "task t1 paused "},
 		"the site gives it back":               {is: some{queued: mark("t1")}, r: records{tasks: map[string]*store.Task{"t1": deploy}}, stays: true},
 		"it was switched off":                  {is: some{queued: mark("t1"), silent: map[string]bool{"c001": true}}, r: records{tasks: map[string]*store.Task{"t1": off}}},
+		"switched off, and it is on":           {is: some{queued: mark("t1"), silent: map[string]bool{"c001": true}, on: map[string]bool{"c001": true}}, r: records{tasks: map[string]*store.Task{"t1": off}}, want: "out c001  left-out, node c001 no-answer ssh"},
+		"it starts":                            {is: some{silent: map[string]bool{"c001": true}, begun: map[string]bool{"c001": true}}, want: "node c001 booting long-start"},
+		"Slurm does not have it":               {is: some{unlisted: map[string]bool{"c001": true}}},
 		"it was switched off, and somebody on": {is: some{queued: mark("t1")}, r: records{tasks: map[string]*store.Task{"t1": off}}, want: "out c001  left-out"},
 		"Slurm has it down":                    {is: some{queued: map[string]queue.Node{"c001": {State: "DOWN", Reason: "Node unexpectedly rebooted", Jobs: fact.Some(0)}}}, want: "out c001  slurm-out"},
 		"somebody keeps it out":                {is: some{queued: map[string]queue.Node{"c001": out("bad fan")}}},
 		"it is silent, and so down":            {is: some{silent: map[string]bool{"c001": true}, queued: map[string]queue.Node{"c001": {State: "DOWN+NOT_RESPONDING"}}}, want: "node c001 no-answer ssh"},
-		"xCAT is down":                         {is: some{down: errors.New("refused")}, want: "read xcat  error", unsure: "node c001, node c002, out c001, out c002, room /install"},
+		"xCAT is down":                         {is: some{down: errors.New("refused")}, want: "read xcat  error", unsure: "node c001, node c002, out c001, out c002, room /install, read slurm"},
 		"Slurm is down":                        {is: some{queue: errors.New("refused")}, want: "read slurm  error", unsure: "out c001, out c002"},
 		"little room":                          {is: some{free: 1 << 30}, want: "room /install  low-room"},
 		"the room is not known":                {is: some{freeFail: errors.New("stale")}, want: "read /install  error", unsure: "room /install"},
@@ -153,7 +171,7 @@ func TestLook(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", name, got, c.want)
 		}
 		for _, f := range []watch.Finding{{What: watch.Node, Name: "c001"}, {What: watch.Node, Name: "c002"}, {What: watch.Out, Name: "c001"}, {What: watch.Out, Name: "c002"},
-			{What: watch.Room, Name: "/install"}, {What: watch.Task, Name: "t1"}, {What: watch.Read, Name: "xcat"}} {
+			{What: watch.Room, Name: "/install"}, {What: watch.Task, Name: "t1"}, {What: watch.Read, Name: "xcat"}, {What: watch.Read, Name: "slurm"}} {
 			if s.Unsure(f) {
 				unsure = append(unsure, f.What+" "+f.Name)
 			}

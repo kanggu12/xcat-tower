@@ -60,6 +60,79 @@ func TestWhatIsTold(t *testing.T) {
 	}
 }
 
+// A sick node can give another reason each time. A node that starts is fine for a while, and
+// is told of when it has been at it for longer than any should be.
+func TestHowLongItHasBeenSo(t *testing.T) {
+	ssh, refused := node("n1", "no-answer"), node("n1", "no-answer")
+	ssh.Code, refused.Code = "ssh", "refused"
+	starts := node("n1", "booting")
+	starts.Wait = time.Hour
+	m, at := Memory{}, time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
+	look := func(want string, shown int, now ...Finding) {
+		t.Helper()
+		var c Change
+		m, c = m.Next(now, func(Finding) bool { return false }, at, 2*time.Minute)
+		if got := say(c); got != want {
+			t.Errorf("told %q, want %q", got, want)
+		}
+		if len(m.Shown()) != shown {
+			t.Errorf("shows %v", m.Shown())
+		}
+		m, at = m.Told(c), at.Add(time.Minute)
+	}
+	look("", 1, ssh)
+	look("", 1, refused)
+	look("+n1 no-answer", 1, ssh)
+	for range 30 { // Somebody has restarted it, and that is not the end of it.
+		look("", 0, starts)
+	}
+	look("-n1 no-answer", 0)
+	for range 60 { // It starts again and again.
+		look("", 0, starts)
+	}
+	look("+n1 booting", 1, starts)
+	look("", 1, starts)
+	look("", 1, ssh)
+	look("", 1, ssh)
+	look("+n1 no-answer", 1, ssh)
+	look("-n1 no-answer", 0)
+	// One that has started for a while and then says nothing is as new as that.
+	look("", 0, starts)
+	look("", 0, starts)
+	look("", 0, starts)
+	look("", 1, ssh)
+	look("", 1, ssh)
+	look("+n1 no-answer", 1, ssh)
+}
+
+// Nobody has heard that it is over, and then nobody can tell for a while. It is told later.
+func TestTheEndIsNotLost(t *testing.T) {
+	m, at := Memory{}, time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
+	var c Change
+	next := func(unsure bool, now ...Finding) string {
+		m, c = m.Next(now, func(Finding) bool { return unsure }, at, 0)
+		at = at.Add(time.Minute)
+		return say(c)
+	}
+	if got := next(false, node("n1", "no-answer")); got != "+n1 no-answer" {
+		t.Fatal(got)
+	}
+	m = m.Told(c)
+	if got := next(false); got != "-n1 no-answer" { // The hook fails.
+		t.Fatal(got)
+	}
+	if got := next(true); got != "" {
+		t.Fatal(got)
+	}
+	m = m.Told(c)
+	if got := next(false); got != "-n1 no-answer" {
+		t.Errorf("told %q", got)
+	}
+	if m = m.Told(c); len(m.Found) != 0 {
+		t.Errorf("remembers %v", m.Found)
+	}
+}
+
 func TestGroups(t *testing.T) {
 	early, late := time.Unix(100, 0), time.Unix(200, 0)
 	got := Groups([]Finding{{What: Task, Name: "t1", State: "paused", Since: late}, {What: Node, Name: "n1", State: "no-answer", Since: late},

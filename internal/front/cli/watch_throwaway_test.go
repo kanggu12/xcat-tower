@@ -103,6 +103,14 @@ prometheus = "`+l.dir+`/tower.prom"
 	l.must(os.Rename(l.dir+"/xcat/bin/lsdef", l.dir+"/lsdef"), os.WriteFile(l.dir+"/xcat/bin/lsdef", []byte("#!/bin/sh\necho 'Connection refused' >&2; exit 1\n"), 0o755))
 	l.has(quiet(exitUnknown, ""), "xcat", "does not answer", "cn1", "out of Slurm")
 	quiet(exitUnknown, "+read xcat  error")
+	// The daemon is behind all of its commands, also the one that says where the records are.
+	kept := l.dir + "/xcat/sbin/tabdump"
+	l.must(os.Rename(kept, l.dir+"/tabdump"), os.WriteFile(kept, []byte("#!/bin/sh\necho 'Connection refused' >&2; exit 1\n"), 0o755))
+	l.want(exitUnknown, "", "watch", "--once") // These are not in the usual folder, so nobody knows where.
+	l.must(os.MkdirAll("/etc/xcat", 0o755), os.Rename(l.dir+"/etc/xcat-tower", "/etc/xcat/xcat-tower"))
+	l.has(quiet(exitUnknown, ""), "xcat", "does not answer")
+	l.want(exitDone, "", "tasks")
+	l.must(os.Rename("/etc/xcat/xcat-tower", l.dir+"/etc/xcat-tower"), os.Rename(l.dir+"/tabdump", kept))
 	text, _ = os.ReadFile(l.dir + "/tower.prom")
 	if !strings.Contains(string(text), "xcat_tower_up 0\n") || strings.Contains(string(text), "cn1") {
 		t.Errorf("got\n%s", text)

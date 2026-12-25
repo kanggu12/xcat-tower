@@ -580,7 +580,7 @@ func TestWhatTakesLong(t *testing.T) {
 // What a node says and what xCAT has heard decide whether it is ready.
 func TestWhetherItIsReady(t *testing.T) {
 	now := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
-	good := state.Running{Image: "new", ID: "id-new", BootID: "b2", Slurmd: true}
+	good := state.Running{Image: "new", ID: "id-new", BootID: "b2", Slurmd: true, Since: now.Add(-time.Minute)}
 	was := func(change func(r *state.Running)) state.Running {
 		r := good
 		change(&r)
@@ -596,10 +596,18 @@ func TestWhetherItIsReady(t *testing.T) {
 		status string
 		after  time.Duration
 		want   string // "" is that its steps come next, and "wait" that nothing does.
+		world  func(w *World)
+		owner  time.Duration // How long before it was seen to be back this process has begun.
 	}{
 		"it is":                         {live: good, status: "booted"},
 		"its scripts run":               {live: good, status: "postbooting", want: "wait"},
 		"they do not end":               {live: good, status: "postbooting", after: 16 * time.Minute, want: "posts-late postbooting"},
+		"nobody was there to hear":      {live: good, status: "postbooting", after: 16 * time.Minute, owner: 30 * time.Second},
+		"xCAT was not":                  {live: good, status: "postbooting", after: 16 * time.Minute, world: func(w *World) { w.Unheard = now.Add(5 * time.Minute) }},
+		"xCAT was not before":           {live: good, status: "postbooting", after: 16 * time.Minute, world: func(w *World) { w.Unheard = now.Add(-time.Hour) }, want: "posts-late postbooting"},
+		"its service node was not":      {change: served, live: good, status: "postbooting", after: 16 * time.Minute, world: func(w *World) { w.Servers = map[string]Server{"sn1": {At: now, Back: now.Add(time.Minute)}} }},
+		"its service node is not":       {change: served, live: good, status: "postbooting", after: 16 * time.Minute, world: func(w *World) { w.Servers = map[string]Server{"sn1": {At: now, Off: now.Add(time.Minute)}} }},
+		"its service node was":          {change: served, live: good, status: "postbooting", after: 16 * time.Minute, world: func(w *World) { w.Servers = map[string]Server{"sn1": {At: now, Back: now.Add(-time.Hour)}} }, want: "posts-late postbooting"},
 		"nothing was heard of them":     {live: good, status: "powering-on", after: 16 * time.Minute},
 		"one has failed":                {live: good, status: "failed", want: "boot-failed"},
 		"one has, and that is ignored":  {change: func(p *Plan) { p.AnyPosts = true }, live: good, status: "failed"},
@@ -621,10 +629,14 @@ func TestWhetherItIsReady(t *testing.T) {
 			c.change(p)
 		}
 		boots := func(b string) map[string]string { return map[string]string{"n001": b} }
-		r := Fold(p, []task.Event{{What: task.Started, Owner: 1, At: now}, {What: task.Goes, To: string(Booting), Nodes: []string{"n001"}, Boots: boots("b1"), At: now},
+		began := now.Add(-cmp.Or(c.owner, 5*time.Minute))
+		r := Fold(p, []task.Event{{What: task.Started, Owner: 1, At: began}, {What: task.Goes, To: string(Booting), Nodes: []string{"n001"}, Boots: boots("b1"), At: began},
 			{What: task.Goes, To: string(Checking), Nodes: []string{"n001"}, Boots: boots("b2"), At: now}})
 		at := now.Add(cmp.Or(c.after, time.Minute))
 		seen := World{Nodes: map[string]Seen{"n001": {Live: fact.Some(c.live), LiveAt: at.Add(-time.Second), Status: c.status, StatusAt: "since"}}}
+		if c.world != nil {
+			c.world(&seen)
+		}
 		s := Next(p, r, nil, seen, at)
 		got := "wait"
 		switch {
@@ -638,6 +650,9 @@ func TestWhetherItIsReady(t *testing.T) {
 		}
 	}
 }
+
+// served has the node start from a service node.
+func served(p *Plan) { p.Nodes[0].Servers = []string{"sn1"} }
 
 // noID has the image be one that is not packed, and is known by its folder.
 func noID(p *Plan) { p.Nodes[0].ToID, p.Roots = "", map[string]string{"new": "/install/new"} }
@@ -1004,6 +1019,9 @@ func rough(t *testing.T, seed uint64) *world {
 		m.reboot = w.rng.IntN(40) == 0
 		m.slips = w.rng.IntN(40) == 0
 		m.blind = w.rng.IntN(40) == 0
+		if w.rng.IntN(10) == 0 { // An earlier task has left it out, and it can have restarted since.
+			m.drain, m.reason, m.down = true, "xcat-tower t40: new image [root@now]", w.rng.IntN(2) == 0
+		}
 		if w.rng.IntN(20) == 0 {
 			m.up, m.power, n.Well, n.Boot, n.Stay = false, false, false, "", false
 		}

@@ -106,6 +106,7 @@ func (e *Engine) look(ctx context.Context, what rollout.What, nodes []*rollout.N
 		return func() {
 			since(&e.world.Down, err != nil)
 			if err != nil { // A node must not look silent because nobody could ask it.
+				e.world.Unheard = came
 				e.rests[what] = at.Add(rests)
 				return
 			}
@@ -122,6 +123,7 @@ func (e *Engine) look(ctx context.Context, what rollout.What, nodes []*rollout.N
 		return func() {
 			since(&e.world.Down, err != nil)
 			if err != nil {
+				e.world.Unheard = came
 				for _, n := range nodes {
 					bad := rollout.Placed{Assigned: fact.Unknown[string](err), Boots: fact.Unknown[string](err), Loads: fact.Unknown[bool](err)}
 					set(n, func(s *rollout.Seen) { s.Placed, s.PlacedAt, s.PlacedCame = bad, at, came; since(&s.PlacedOff, true) })

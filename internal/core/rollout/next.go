@@ -85,6 +85,8 @@ type World struct {
 	Loading map[string]bool
 	// Mute is since when the scheduler has not answered, or zero, and Down the same of xCAT.
 	Mute, Down time.Time
+	// Unheard is when xCAT did last not answer. What nodes had to say then is lost.
+	Unheard time.Time
 
 	Hooks map[string]bool // The times that the site has hooks for.
 }
@@ -1011,7 +1013,9 @@ func (j *judge) checking(n *Node, at *At) {
 		case heard && !under[s.Status]:
 		case waited <= j.p.PostTimeout:
 			return
-		case heard && told[s.Status] && !j.p.AnyPosts: // Of the others nothing was heard, which says nothing about them.
+		// Of the others nothing was heard, which says nothing about them. Nor does a word that
+		// nobody was there to hear.
+		case heard && told[s.Status] && !j.p.AnyPosts && !j.missed(n, live.Since):
 			j.goes(n, Failed, "", task.Why{Code: reason.PostsLate, About: s.Status})
 			return
 		}
@@ -1027,6 +1031,20 @@ func (j *judge) checking(n *Node, at *At) {
 			j.goes(n, Failed, "", did.Why)
 		}
 	}
+}
+
+// missed reports whether something that a node has said since a time can have been lost. It
+// says each thing for about two minutes and then never again.
+func (j *judge) missed(n *Node, since time.Time) bool {
+	if !since.After(j.r.OwnerAt) || j.w.Unheard.After(since) { // This machine, or xCAT on it, was away.
+		return true
+	}
+	for _, name := range j.behind(n) { // What it says goes by way of its service node.
+		if s := j.w.Servers[name]; !s.Off.IsZero() || s.Back.After(since) {
+			return true
+		}
+	}
+	return false
 }
 
 // recheck begins once more to make a node ready.

@@ -97,6 +97,7 @@ type world struct {
 	down    time.Time       // and xCAT until then.
 	noticed time.Time       // Since when the program knows that,
 	unheard time.Time       // and that.
+	missed  time.Time       // When xCAT did last not answer.
 	hooks   map[string]bool
 	wrong   map[string]error
 	loading map[string]bool
@@ -233,7 +234,7 @@ func (w *world) start(ask string, cuts ...string) {
 	w.alive = true
 	clear(w.wrong) // It was made right.
 	// It knows nothing yet of what the one before has seen.
-	w.seen, w.known, w.noticed, w.unheard = map[string]Seen{}, map[string]Server{}, time.Time{}, time.Time{}
+	w.seen, w.known, w.noticed, w.unheard, w.missed = map[string]Seen{}, map[string]Server{}, time.Time{}, time.Time{}, time.Time{}
 	w.add(task.Event{What: task.Started, Owner: w.owner})
 	if ask != "" {
 		w.ask(ask, cuts...)
@@ -304,8 +305,13 @@ func (w *world) before(e task.Event) {
 			if m.runs != n.To && w.plan.Boot || !m.up || !m.mounted && (m.ours || !m.crashed.IsZero() && w.plan.Boot && !n.Stay) {
 				w.fail("%s is ready and runs %s, up %v, mounted %v", name, m.runs, m.up, m.mounted)
 			}
-			if w.plan.scheduled(n) && w.plan.Back && m.drain && strings.HasPrefix(m.reason, "xcat-tower t47") {
-				w.fail("%s is ready and still out", name)
+			if w.plan.scheduled(n) && w.plan.Back && m.drain && !w.plan.works(n) && strings.HasPrefix(m.reason, "xcat-tower") {
+				w.fail("%s is ready and still out: %s", name, m.reason)
+			}
+		case Failed:
+			// The scripts of every boot end here, whether anybody hears it or not.
+			if at.Why.Code == reason.PostsLate || e.Code == reason.PostsLate {
+				w.fail("%s is said to be at its scripts still, and has status %s", name, m.status)
 			}
 		}
 		// Whatever has not been given its image has what it had, or what a person gave it.
@@ -446,7 +452,7 @@ func (w *world) doing() []Work {
 
 func (w *world) world() World {
 	// Nodes outside of the task load nothing here.
-	return World{Loading: w.loading, Nodes: w.seen, Servers: w.known, Wrong: w.wrong, Hooks: w.hooks, Mute: w.noticed, Down: w.unheard}
+	return World{Loading: w.loading, Nodes: w.seen, Servers: w.known, Wrong: w.wrong, Hooks: w.hooks, Mute: w.noticed, Down: w.unheard, Unheard: w.missed}
 }
 
 // happen is what others do, and what goes wrong by itself.
@@ -474,7 +480,13 @@ func (w *world) happen() {
 			m.down = false
 		}
 		if m.up && !m.ended.IsZero() && w.now.After(m.ended) {
-			m.status, m.statusAt, m.ended = "booted", w.now.Format("01-02-2006 15:04:05"), time.Time{}
+			switch heard := w.down.IsZero() && !w.cutOff(w.run.plan[name]); {
+			case heard:
+				m.status, m.statusAt, m.ended = "booted", w.now.Format("01-02-2006 15:04:05"), time.Time{}
+			case w.now.Sub(m.ended) > 2*time.Minute: // It does not try for longer.
+				w.logf("nobody hears that the scripts of %s have ended", name)
+				m.ended = time.Time{}
+			}
 		}
 		if m.jobs > 0 && !m.stuck && (!m.up || w.rng.Float64() < 0.004) {
 			m.jobs = 0
@@ -845,6 +857,9 @@ func (w *world) read(r Read) {
 			w.noticed = off(w.noticed, !silent)
 		case Placing:
 			w.unheard = off(w.unheard, !down)
+		}
+		if down {
+			w.missed = w.now
 		}
 		return nil
 	}})

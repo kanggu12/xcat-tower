@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 
@@ -413,7 +414,55 @@ func (m model) progressRows() []row {
 		return out
 	}
 	out = append(out, row{text: m.heading(words.T("map.title"), words.Count(len(j.plan.Nodes)), w)})
-	return append(out, m.stateRows()...)
+	out = append(out, m.stateRows()...)
+	if m.split() { // Otherwise the nodes of the selected state are there.
+		for _, l := range m.lately(j, m.body()-len(out)-2, w) {
+			out = append(out, row{text: l})
+		}
+	}
+	return out
+}
+
+// lately are the nodes that have come to another state last, the newest first. Those that
+// came there together are on one line.
+func (m model) lately(j *job, room, w int) []string {
+	if room < 3 {
+		return nil
+	}
+	type move struct {
+		at    time.Time
+		state rollout.State
+		some  []string
+	}
+	together := map[string]*move{}
+	for n, at := range j.run.Nodes {
+		if at.Since.IsZero() || at.State == rollout.Waiting {
+			continue
+		}
+		key := at.Since.Format(time.DateTime) + " " + string(at.State)
+		if together[key] == nil {
+			together[key] = &move{at: at.Since, state: at.State}
+		}
+		together[key].some = append(together[key].some, n)
+	}
+	all := slices.SortedFunc(maps.Values(together), func(a, b *move) int { return cmp.Or(b.at.Compare(a.at), cmp.Compare(a.state, b.state)) })
+	all = all[:min(len(all), room-1, 8)]
+	if len(all) == 0 {
+		return nil
+	}
+	names, word := 0, 0
+	for _, a := range all {
+		slices.SortFunc(a.some, nodes.Compare)
+		names, word = max(names, ansi.StringWidth(strings.Join(nodes.Fold(a.some), ","))), max(word, ansi.StringWidth(j.atWord(a.state)))
+	}
+	names = min(names, w/3)
+	out := []string{"", m.heading(words.T("map.lately"), "", w)}
+	for _, a := range all {
+		c, ago := m.th.inState(a.state), report.Ago(m.now().Sub(a.at))
+		l := fg(c, mark.OfTask(atState(a.state), m.o.ASCII)) + " " + fg(m.th.Ink, fit(strings.Join(nodes.Fold(a.some), ","), names)) + "  " + fg(m.th.Muted, fit(j.atWord(a.state), word))
+		out = append(out, fit(l, w-ansi.StringWidth(ago))+fg(m.th.Muted, ago))
+	}
+	return out[:min(len(out), room+1)]
 }
 
 // progressLines draws it. Where there is no second pane, the nodes in the selected state are

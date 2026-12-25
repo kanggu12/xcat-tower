@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -130,6 +131,28 @@ func TestARolloutOnTheScreen(t *testing.T) {
 	}
 	if text := ansi.Strip(m.draw()); !strings.Contains(text, "filesystems: /scratch is not mounted") {
 		t.Errorf("no reason in\n%s", text)
+	}
+	// With a second pane there is what has changed last, the newest first, as far as there is room.
+	wide := ansi.Strip(at(t, &typed{}, 0, 124, 40, "h", "enter").draw())
+	_, lately, _ := strings.Cut(wide, "Lately")
+	var ages []string
+	for _, a := range regexp.MustCompile(`\d+ (?:s|min) ago`).FindAllString(lately, -1) {
+		ages = append(ages, strings.ReplaceAll(a, " min ago", "m"))
+		ages[len(ages)-1] = strings.ReplaceAll(ages[len(ages)-1], " s ago", "s")
+	}
+	last := time.Duration(0)
+	for _, a := range ages {
+		d, err := time.ParseDuration(a)
+		if err != nil || d < last {
+			t.Errorf("%s after %s in\n%s", a, last, wide)
+		}
+		last = d
+	}
+	if len(ages) != 8 || !strings.Contains(lately, "c186") {
+		t.Errorf("%d of them in\n%s", len(ages), wide)
+	}
+	if low := ansi.Strip(at(t, &typed{}, 0, 124, 22, "h", "enter").draw()); strings.Contains(low, "Lately") {
+		t.Errorf("no room for it in\n%s", low)
 	}
 	if m = press(m, "enter"); m.page != list || !slices.Equal(m.ids(), []string{"c185"}) {
 		t.Errorf("page %d with %v", m.page, m.ids())

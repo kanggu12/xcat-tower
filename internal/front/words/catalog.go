@@ -581,6 +581,7 @@ var texts = map[string]string{
 	"col.nodes.short": "NODES",
 	"nodes.nomatch":   "No node is like that.",
 	"map.title":       "Nodes",
+	"map.lately":      "Lately",
 	"map.each":        "one sign is %d nodes",
 	"total.wait":      "waiting",
 	"total.look":      "to look at",

@@ -75,10 +75,49 @@ func TestReadFrom(t *testing.T) {
 		if later != want {
 			t.Errorf("from %s: %d lines of %d", since, later, want)
 		}
-		// A line here has about 60 bytes, so what is before it are some thousand lines.
-		if more := len(lines) - later; more > 2*longest/50 {
+		// What is before it is as much as is read to tell the time at a place, and the size of the last step.
+		if more := len(lines) - later; more > some+2*longest/50 {
 			t.Errorf("from %s: %d lines from before it", since, more)
 		}
+	}
+}
+
+// The clock of a node that starts can be hours behind, and what it says comes in hundreds of
+// lines. Nothing from before them is passed over.
+func TestReadPastAnEarlyClock(t *testing.T) {
+	root := t.TempDir()
+	early := strings.ReplaceAll(every(3, 4), "2026-12-24T03:", "2026-12-24T01:")[:60*1500]
+	put(t, root, "var/log/messages", every(0, 12)+early+"\n"+every(12, 24), day.Add(24*time.Hour))
+	_, lines := read(t, root, day.Add(6*time.Hour))
+	if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "2026-12-24T06:00:00Z") }) {
+		t.Errorf("read from %q", lines[0])
+	}
+}
+
+// All that was put away since then is read, the oldest first.
+func TestReadAllThatWasPutAway(t *testing.T) {
+	root := t.TempDir()
+	put(t, root, "var/log/messages", every(6, 7), day.Add(7*time.Hour))
+	for i, n := range []string{"messages.3", "messages.2", "messages.1"} {
+		put(t, root, "var/log/"+n, every(2*i, 2*i+2), day.Add(time.Duration(2*i+2)*time.Hour))
+	}
+	_, lines := read(t, root, day.Add(3*time.Hour))
+	var last time.Time
+	got := 0
+	for _, l := range lines {
+		at := when(l)
+		if at.IsZero() {
+			continue
+		}
+		if at.Before(last) {
+			t.Fatalf("%s after %s", at, last)
+		}
+		if last = at; !at.Before(day.Add(3 * time.Hour)) {
+			got++
+		}
+	}
+	if got != 4*3600 {
+		t.Errorf("%d lines", got)
 	}
 }
 

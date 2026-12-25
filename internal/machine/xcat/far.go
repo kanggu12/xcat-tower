@@ -15,11 +15,11 @@ import (
 const reading = time.Minute
 
 // search is a line of shell that finds the lines about starts in logs, and in what logrotate
-// has made of each last. $1 is from when on they matter, $2 the names of the nodes, a line
+// has made of them since. $1 is from when on they matter, $2 the names of the nodes, a line
 // for each, and the rest are the logs. What the nodes load for their postscripts is most of
 // what a web server logs, and says nothing here.
 const search = `search() { since=$1 names=$2; shift 2; echo "xt-zone $(date +%z)"
-for f; do for l in "$(ls -t "$f"-[0-9]* "$f".[0-9]* 2>/dev/null | head -n 1)" "$f"; do
+for f; do { ls -tr "$f"-[0-9]* "$f".[0-9]* 2>/dev/null; printf '%s\n' "$f"; } | while IFS= read -r l; do
 if [ -f "$l" ] && [ "$(stat -c %Y "$l")" -ge "$since" ]; then zcat -f "$l"; fi
 done | grep -aF "$names" | grep -aE 'DHCP|BOOTRE|tftpd|xcat[.]| HTTP/' | grep -avE ' /+(install|tftpboot)/+(postscripts|mypostscripts)/' | tail -n 100000
 done; echo xt-end; }

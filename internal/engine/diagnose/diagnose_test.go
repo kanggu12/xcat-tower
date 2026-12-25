@@ -147,6 +147,9 @@ func TestLook(t *testing.T) {
 		"Slurm has put it out":        {is: one{status: "booted", power: on, queue: "Node unexpectedly rebooted"}, log: "good.log", want: "slurm-out Node unexpectedly rebooted"},
 		"a step does not pass": {is: one{status: "booted", power: on, says: map[string]xcat.Answer{"mountpoint": {Exit: 1, Said: []string{"not mounted"}}, "last": {Exit: 1}}}, log: "good.log",
 			want: "not-ready scratch: not mounted"},
+		"its services are not known": {is: one{status: "booted", power: on, says: map[string]xcat.Answer{"systemctl": {Exit: 1, Said: []string{"Failed to connect to bus"}}}}, log: "good.log",
+			want: "units-unknown Failed to connect to bus"},
+		"systemd hangs": {is: one{status: "booted", power: on, says: map[string]xcat.Answer{"systemctl": {Exit: 124}}}, log: "good.log", want: "units-unknown its check does not end"},
 		"services have failed": {is: one{status: "booted", power: on, says: map[string]xcat.Answer{"systemctl": {Said: []string{"a.service", "b.service"}}}}, log: "good.log",
 			want: "units-failed a.service b.service"},
 	} {

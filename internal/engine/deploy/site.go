@@ -185,7 +185,7 @@ func (s *Site) Life(ctx context.Context, nodes []*rollout.Node) (map[string]Life
 // Lost finds out why nodes have not come back: from their BMCs, the logs and the consoles.
 func (s *Site) Lost(ctx context.Context, nodes []*rollout.Node, since time.Time) map[string]error {
 	rules, _ := s.On.Files.Rules() // A mistake in them is told where they are asked for.
-	d := diagnose.Doctor{On: s.On, Set: s.On.Files.Settings, Rules: rules, Now: time.Now}
+	d := diagnose.Doctor{On: s.On, Set: s.On.Files.Settings, Rules: rules, Now: s.On.Clock}
 	var found map[string]error
 	var wg sync.WaitGroup
 	servers := map[string][]string{}

@@ -4,6 +4,7 @@ package logs
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -50,7 +51,7 @@ func Read(ctx context.Context, root string, since time.Time, when func(line stri
 		}
 		starts, err := from(f, since, when)
 		if err == nil && starts == 0 { // What is asked for can begin in the one before it.
-			err = before(ctx, path, since, when, line)
+			failed = append(failed, before(ctx, path, since, when, line))
 		}
 		if err == nil {
 			_, err = f.Seek(starts, io.SeekStart)
@@ -121,22 +122,28 @@ func from(f *os.File, since time.Time, when func(string) time.Time) (int64, erro
 	return low, nil
 }
 
-// after is the time of the first line after a place that has one, or zero.
+// some is how many lines are read to tell what time it is at a place in a log. Nodes write
+// into it as well, and the clock of one that starts can be hours behind: it is the latest
+// time that counts, and a start has hundreds of lines.
+const some = 4000
+
+// after is the latest time in the lines after a place, or zero.
 func after(f *os.File, place, end int64, when func(string) time.Time) (time.Time, error) {
 	in := bufio.NewReaderSize(io.NewSectionReader(f, place, end-place), longest)
 	if _, err := in.ReadString('\n'); err != nil { // The rest of the line it is in.
 		return time.Time{}, ignoreEnd(err)
 	}
-	for range 100 {
+	var last time.Time
+	for range some {
 		text, err := in.ReadString('\n')
 		if err != nil {
-			return time.Time{}, ignoreEnd(err)
+			return last, ignoreEnd(err)
 		}
-		if at := when(strings.TrimRight(text, "\r\n")); !at.IsZero() {
-			return at, nil
+		if at := when(strings.TrimRight(text, "\r\n")); at.After(last) {
+			last = at
 		}
 	}
-	return time.Time{}, nil
+	return last, nil
 }
 
 func ignoreEnd(err error) error {
@@ -146,25 +153,35 @@ func ignoreEnd(err error) error {
 	return err
 }
 
-// before reads what logrotate has made of a log last: NAME-20261220, NAME.1, with or
-// without .gz.
+// before reads what logrotate has made of a log since then, the oldest first: NAME-20261220,
+// NAME.1, with or without .gz.
 func before(ctx context.Context, path string, since time.Time, when func(string) time.Time, line func(string)) error {
-	var last string
-	var at time.Time
+	type old struct {
+		name string
+		at   time.Time // When it was written to last.
+	}
+	var olds []old
 	for _, pattern := range []string{path + "-[0-9]*", path + ".[0-9]*"} {
 		all, err := filepath.Glob(pattern)
 		if err != nil {
 			return err
 		}
 		for _, name := range all {
-			if st, err := os.Stat(name); err == nil && st.Mode().IsRegular() && st.ModTime().After(at) {
-				last, at = name, st.ModTime()
+			if st, err := os.Stat(name); err == nil && st.Mode().IsRegular() && !st.ModTime().Before(since) {
+				olds = append(olds, old{name, st.ModTime()})
 			}
 		}
 	}
-	if last == "" || at.Before(since) { // Nothing was written to it since then.
-		return nil
+	slices.SortFunc(olds, func(a, b old) int { return cmp.Or(a.at.Compare(b.at), cmp.Compare(b.name, a.name)) }) // NAME.2 is older than NAME.1.
+	var failed []error
+	for _, o := range olds { // One that cannot be read is no reason to pass over the others.
+		failed = append(failed, one(ctx, o.name, since, when, line))
 	}
+	return errors.Join(failed...)
+}
+
+// one reads a log that was put away.
+func one(ctx context.Context, last string, since time.Time, when func(string) time.Time, line func(string)) error {
 	f, err := os.Open(last)
 	if err != nil {
 		return err

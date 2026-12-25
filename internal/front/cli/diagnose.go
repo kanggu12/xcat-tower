@@ -4,7 +4,6 @@ package cli
 
 import (
 	"errors"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -29,7 +28,7 @@ Nothing is changed.`,
 			if err != nil {
 				return err
 			}
-			d := diagnose.Doctor{On: s, Records: records, Set: s.Files.Settings, Rules: rules, Now: time.Now}
+			d := diagnose.Doctor{On: s, Records: records, Set: s.Files.Settings, Rules: rules, Now: s.Clock}
 			v, found, err := d.Look(c.Context(), args[0])
 			if err != nil {
 				return err

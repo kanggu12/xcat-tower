@@ -131,6 +131,9 @@ func (x *XCAT) ask(ctx context.Context, names []string) map[string]fact.Of[state
 // Its status is the number of nodes that failed, so one that is not 0 says nothing
 // yet. Nodes that were never asked must not look as if they had not answered.
 func failure(stderr string, err error, silent bool) error {
+	if err == nil && silent { // It says all is well, and has asked nobody.
+		return reason.New(reason.AskFailed, "xdsh: no answer")
+	}
 	if err == nil {
 		return nil
 	}

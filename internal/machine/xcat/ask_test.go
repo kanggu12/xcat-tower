@@ -57,9 +57,9 @@ func TestANodeThatDidNotAnswerInFullIsUnknown(t *testing.T) {
 	whole := answered("n1")
 	for name, c := range map[string]struct{ out, err, why string }{
 		"cut short":               {whole[:len(whole)-14], "", "cut-short"},
-		"nothing and no reason":   {"", "", "silent"},
+		"nothing and no reason":   {"", "", "ask-failed: xdsh: no answer"},
 		"no such user":            {"", "[mn1]: n1: Permission denied (publickey).\n", "refused: Permission denied (publickey)."},
-		"another node's answer":   {answered("n10"), "", "silent"},
+		"another node's answer":   {answered("n10"), "", "ask-failed: xdsh: no answer"},
 		"its host key is new":     {"", "n1: @ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nn1: Host key verification failed.\n", "host-key"},
 		"only warnings":           {"", "n1: Warning: Permanently added 'n1' to the list of known hosts.\n", "silent"},
 		"an answer of other text": {"n1: Authorized use only\nn1: xt-end\n", "", `unreadable: up "", boot ""`},

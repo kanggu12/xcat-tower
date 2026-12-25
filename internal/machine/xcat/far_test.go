@@ -73,7 +73,7 @@ func TestLogsOfOneThatDoesNotSayAll(t *testing.T) {
 	for answer, want := range map[string]string{
 		"sn1: xt-zone +0900\nsn1: Dec 24 x\n": "cut-short",
 		"sn1: sh: grep: not found\n":          "cut-short",
-		"":                                    "silent",
+		"":                                    "ask-failed: xdsh: no answer",
 	} {
 		x, _ := with(map[string]string{"xdsh": answer})
 		if _, _, err := x.LogsOf(t.Context(), "sn1", who, nil, time.Now()); err == nil || err.Error() != want {

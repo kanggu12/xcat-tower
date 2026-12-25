@@ -308,10 +308,11 @@ func sizes(site map[string]string) func(string, time.Time) int64 {
 type inner struct {
 	step  error // The first step of its profile whose check does not pass.
 	units []string
+	asked error    // Why it is not known which services have failed.
 	lost  []string // Files that have lost their capabilities.
 }
 
-const failed = "systemctl --failed --plain --no-legend --no-pager 2>/dev/null | awk '{print $1}'"
+const failed = "s=$(systemctl --failed --plain --no-legend --no-pager 2>&1) || { printf '%s\n' \"$s\"; exit 1; }; printf '%s\n' \"$s\" | awk '{print $1}'"
 
 // inside asks the nodes that answer.
 func (d *Doctor) inside(ctx context.Context, v *look.View, found []Finding) (map[string]inner, error) {
@@ -338,11 +339,15 @@ func (d *Doctor) inside(ctx context.Context, v *look.View, found []Finding) (map
 		return all, nil
 	}
 	for n, a := range d.On.Shell(ctx, up, failed, inside) {
-		if a, ok := a.Get(); ok && a.Exit == 0 {
-			i := all[n]
-			i.units = words(a.Said)
-			all[n] = i
+		i := all[n]
+		if said, ok := a.Get(); ok && said.Exit == 0 {
+			i.units = words(said.Said)
+		} else if ok { // A systemd that hangs is trouble of its own.
+			i.asked = reason.New(reason.UnitsUnknown, ready.Came(said))
+		} else {
+			i.asked = reason.New(reason.UnitsUnknown, "the node does not answer")
 		}
+		all[n] = i
 	}
 	for _, name := range slices.Sorted(maps.Keys(byImage)) {
 		dir := v.Images[name].RootImgDir
@@ -424,6 +429,7 @@ func (f *Finding) causes(in inner) []error {
 				add(reason.New(reason.SlurmOut, why))
 			}
 		}
+		add(in.asked)
 		if len(in.units) > 0 {
 			add(reason.New(reason.UnitsFailed, strings.Join(in.units, " ")))
 		}

@@ -22,6 +22,8 @@ type Theme struct {
 	// Mark is for the name, the cursor and the key that begins something. Fine is a node
 	// that is as it should be.
 	Mark, Fine color.Color
+	// Shade and Lit are the two halves of the logo.
+	Shade, Lit color.Color
 	// Move is what is under way, Wait what waits, Bad what went wrong.
 	Move, Wait, Bad color.Color
 	// Selected is the background of the selected row, Key that of the keys, and Ground
@@ -45,6 +47,8 @@ func NewTheme(dark bool) Theme {
 		Faint: ld(lipgloss.Color("#6B7280"), lipgloss.Color("#828A98")),
 		Mark:  ld(lipgloss.Color("#2F55B8"), lipgloss.Color("#9DB4F7")),
 		Fine:  ld(lipgloss.Color("#5C80DC"), lipgloss.Color("#5C80DC")),
+		Shade: ld(lipgloss.Color("#3B5FBC"), lipgloss.Color("#5C80DC")),
+		Lit:   ld(lipgloss.Color("#7E99E2"), lipgloss.Color("#B1C3F7")),
 		Move:  ld(lipgloss.Color("#086C89"), lipgloss.Color("#7FD8F7")),
 		Wait:  ld(lipgloss.Color("#8A5A08"), lipgloss.Color("#EBBB4A")),
 		Bad:   ld(lipgloss.Color("#BC2A34"), lipgloss.Color("#FF7B7B")),
@@ -87,6 +91,7 @@ func (t Theme) In(p colorprofile.Profile) Theme {
 	t.Rule = ld(lipgloss.Color("7"), gray)
 	t.Mark = ld(lipgloss.Color("4"), lipgloss.Color("12"))
 	t.Fine = lipgloss.Color("4")
+	t.Shade, t.Lit = lipgloss.Color("4"), lipgloss.Color("12")
 	t.Move = ld(lipgloss.Color("6"), lipgloss.Color("14"))
 	t.Wait = ld(lipgloss.Color("3"), lipgloss.Color("11"))
 	t.Bad = ld(lipgloss.Color("1"), lipgloss.Color("9"))

@@ -45,15 +45,15 @@ func (m model) draw() string {
 	case m.page == progress:
 		body = m.progressLines()
 	case m.view == nil:
-		body = []string{"   " + fg(m.th.Muted, words.T("reading.first"))}
+		body = m.beside([]string{"   " + fg(m.th.Muted, words.T("reading.first"))})
 	case len(m.view.Nodes) == 0:
-		body = m.emptyLines()
+		body = m.beside(m.emptyLines())
 	case m.page == single:
 		body = m.nodeLines(m.node, m.w-4)
 	default:
 		body = m.panes()
 	}
-	lines := []string{m.header()}
+	lines := m.header()
 	if m.banded() {
 		lines = append(append(lines, m.rule("─", "-")), m.bandLines()...)
 	}
@@ -72,13 +72,17 @@ func (m model) draw() string {
 	return m.frame(append(lines, m.keys()))
 }
 
-// top is how many lines there are above the body: the first line and the one below it, and
+// top is how many lines there are above the body: the title and the line below it, and
 // between them the band where the page has one.
 func (m model) top() int {
-	if m.banded() {
-		return 5
+	n := 2
+	if m.roomy() {
+		n++
 	}
-	return 2
+	if m.banded() {
+		n += 3
+	}
+	return n
 }
 
 // body is how many lines there are between those above and those below.
@@ -137,10 +141,11 @@ func (m model) sign(sign, plain string) string {
 	return sign
 }
 
-// header is the first line: the name and the page on the left, how much and how old
-// it is on the right.
-func (m model) header() string {
-	l := " " + bold(m.th.Mark, m.sign("▤", "#")) + " " + bold(m.th.Ink, "xcat-tower") + " " + fg(m.th.Muted, version.Short())
+// header is the title: the name and the page on the left, how much and how old it is on
+// the right. On a high screen the name has a line of its own, above the machine and the page.
+func (m model) header() []string {
+	logo := m.logo()
+	name := m.name() + " " + fg(m.th.Muted, version.Short())
 	where := m.o.Host
 	switch m.page {
 	case list:
@@ -183,12 +188,12 @@ func (m model) header() string {
 		if m.all != nil {
 			r = append(r, fg(m.th.Muted, report.Ago(m.now().Sub(m.checked))))
 		}
-	case m.page == tasks || m.page == progress || m.page == paper: // They are not about how the nodes were.
+	case m.page == tasks || m.page == progress || m.page == paper || m.page == help: // They are not about how the nodes were.
 		if m.deskErr != nil {
 			r = append(r, fg(m.th.Bad, words.T("tasks.unread")))
 		}
 	case m.view == nil:
-		if m.reading {
+		if m.reading && m.shown { // The page itself says it of the first time.
 			r = append(r, fg(m.th.Move, words.T("reading.again")))
 		}
 	default:
@@ -206,23 +211,43 @@ func (m model) header() string {
 			r = append(r, fg(m.th.Muted, age))
 		}
 	}
+	many := "" // How many nodes the page is about.
 	if m.whole {
 		n := len(m.view.Nodes)
 		if m.page == list {
 			n = len(m.ids())
 		}
 		if m.page == home || m.page == list {
-			r = append([]string{fg(m.th.Muted, words.N("count.nodes", n))}, r...)
+			many = fg(m.th.Muted, words.N("count.nodes", n))
 		}
 		if m.page == list {
-			r = slices.Insert(r, 1, fg(m.th.Muted, words.T([]string{"sort.look", "sort.name", "sort.up", "sort.jobs"}[m.order])))
+			r = slices.Insert(r, 0, fg(m.th.Muted, words.T([]string{"sort.look", "sort.name", "sort.up", "sort.jobs"}[m.order])))
 		}
+	}
+	var first []string
+	l := " " + logo[0] + " " + name
+	if m.roomy() {
+		first = []string{m.ends(" "+logo[0]+"  "+name, many)}
+		l = " " + logo[1] + "  "
+		if m.page != home {
+			l += fg(m.th.Muted, m.o.Host)
+		}
+	} else if many != "" {
+		r = append([]string{many}, r...)
 	}
 	if m.page == list && m.w < 80 && (m.finding || m.find != "") { // What is looked for needs the room.
 		r = r[:min(len(r), 1)]
 	}
 	rest := strings.Join(r, m.dot())
-	room := m.w - 2 - ansi.StringWidth(l) - ansi.StringWidth(m.dot()) - ansi.StringWidth(rest) - 4
+	for len(r) > 2 && ansi.StringWidth(l)+ansi.StringWidth(rest)+4 > m.w { // How many and how old is said last.
+		r = slices.Delete(r, 1, 2)
+		rest = strings.Join(r, m.dot())
+	}
+	joint := m.dot()
+	if m.roomy() && m.page == home { // Nothing stands before the machine.
+		joint = ""
+	}
+	room := m.w - 2 - ansi.StringWidth(l) - ansi.StringWidth(joint) - ansi.StringWidth(rest) - 4
 	if where != "" && room > 6 {
 		looks := ""
 		if m.page == list && (m.finding || m.find != "") {
@@ -238,13 +263,21 @@ func (m model) header() string {
 			looks = " " + bold(m.th.Mark, "/") + fg(m.th.Ink, looks)
 		}
 		if left := room - ansi.StringWidth(looks); left > 3 {
-			l += m.dot() + bold(m.th.Ink, ansi.Truncate(where, left, "…")) + looks
+			l += joint + bold(m.th.Ink, ansi.Truncate(where, left, "…")) + looks
 		} else {
-			l += m.dot() + looks[1:]
+			l += joint + looks[1:]
 		}
 	}
-	return fit(l, m.w-1-ansi.StringWidth(rest)) + rest
+	if m.roomy() && m.page == home && m.view != nil && m.view.Version != "" {
+		if with := l + m.dot() + fg(m.th.Muted, "xCAT "+m.view.Version); ansi.StringWidth(with)+ansi.StringWidth(rest)+6 <= m.w {
+			l = with
+		}
+	}
+	return append(first, m.ends(l, rest))
 }
+
+// ends is a line with something at its left and something at its right.
+func (m model) ends(l, r string) string { return fit(l, m.w-1-ansi.StringWidth(r)) + r }
 
 // rule is a line over the whole width, with a joint where the one between two panes meets
 // it.

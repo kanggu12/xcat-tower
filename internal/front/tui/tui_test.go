@@ -314,17 +314,17 @@ func TestClicking(t *testing.T) {
 		next, _ := m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
 		m = next.(model)
 	}
-	click(10, 7) // The second row of what needs a look: below the band, its lines and the title.
+	click(10, 8) // The second row of what needs a look: below the title, the band, its lines and the heading.
 	if !strings.HasPrefix(m.selected(), "look:different:") || m.page != home {
 		t.Fatalf("page %d on %s", m.page, m.selected())
 	}
-	click(120, 7) // The second pane has nothing to click.
-	click(10, 5)  // Nor has a title.
-	click(10, 2)  // Nor the band.
+	click(120, 8) // The second pane has nothing to click.
+	click(10, 6)  // Nor has a heading.
+	click(10, 3)  // Nor the band.
 	if m.page != home {
 		t.Fatal("it opened something")
 	}
-	if click(10, 7); m.page != list {
+	if click(10, 8); m.page != list {
 		t.Error("the second click did not open it")
 	}
 	// A key on the last line is pressed where it stands, by its cap or by its word.
@@ -343,12 +343,44 @@ func TestClicking(t *testing.T) {
 	}
 }
 
+// The title has the cat, the name, the machine and the page, on one line or on two.
+func TestTheTitle(t *testing.T) {
+	src := demo.New(time.Now(), 200)
+	first := func(m model, n int) string { return strings.Join(strings.Split(ansi.Strip(m.draw()), "\n")[:n], "\n") }
+	has := func(got string, want ...string) {
+		t.Helper()
+		for _, w := range want {
+			if !strings.Contains(got, w) {
+				t.Errorf("%q is not in\n%s", w, got)
+			}
+		}
+	}
+	m := open(t, src, 120, 40)
+	has(first(m, 3), " ▀▄▄▄▄▀  xcat-tower", " █▄██▄█  mn01  ·  xCAT ", "222 nodes \n", "just now \n ───")
+	has(first(press(m, "n"), 3), "mn01  ·  Nodes  ", "to look at first  ·  just now")
+	has(first(press(m, "?"), 3), "mn01  ·  help  ")
+	has(first(open(t, src, 60, tall), 2), "mn01  ·  xCAT ") // Two lines are enough on the narrowest screen, too.
+	has(first(open(t, src, 80, 24), 2), " ▙▟ xcat-tower", "  ·  mn01  ", "222 nodes  ·  just now \n ───")
+	// Without colors the two halves are one, and no pixel is lost with what was behind it.
+	m.profile = colorprofile.Ascii
+	has(first(m, 3), " █▄▄▄▄█  xcat-tower")
+	m.o.ASCII = true
+	has(first(m, 3), ` /\__/\  xcat-tower`, " | oo |  mn01")
+	// The whole tower stands on the pages with few words, and beside the keys of the help.
+	m.o.ASCII, m.view, m.whole, m.reading = false, nil, false, true
+	has(ansi.Strip(m.draw()), " ██████████ ", "Reading xCAT")
+	has(ansi.Strip(press(open(t, src, 130, 44), "?").draw()), "▄▄▄▄▄▄▄▄▄▄▄▄▄▄")
+	if text := ansi.Strip(press(open(t, src, 110, 44), "?").draw()); strings.Contains(text, "▄▄▄▄▄▄▄") {
+		t.Errorf("the tower is where it has no room:\n%s", text)
+	}
+}
+
 // The band has every node of the page, and each of its states at least once.
 func TestTheBand(t *testing.T) {
 	m := open(t, demo.New(time.Now(), 200), 120, 40)
 	lines := strings.Split(ansi.Strip(m.draw()), "\n")
-	if got := strings.Count(lines[2], "▌"); got != 118 || !strings.Contains(lines[3], "■ match 209") || !strings.Contains(lines[3], "▲ no answer 1") {
-		t.Errorf("%d strokes, then %q", got, lines[3])
+	if got := strings.Count(lines[3], "▌"); got != 118 || !strings.Contains(lines[4], "■ match 209") || !strings.Contains(lines[4], "▲ no answer 1") {
+		t.Errorf("%d strokes, then %q", got, lines[4])
 	}
 	// A list counts the nodes that are on it, and those that are looked for.
 	if text := ansi.Strip(press(m, "/", "g", "p", "u").draw()); !strings.Contains(text, "■ match 16   ○ reboot pending 4\n") && !strings.Contains(text, "■ match 16   ○ reboot pending 4 ") {
@@ -356,7 +388,7 @@ func TestTheBand(t *testing.T) {
 	}
 	// Without colors its cells are the signs.
 	m.profile = colorprofile.Ascii
-	if line := strings.Split(ansi.Strip(m.draw()), "\n")[2]; strings.Contains(line, "▌") || !strings.HasSuffix(strings.TrimSpace(line), "▲") || !strings.Contains(line, "○") {
+	if line := strings.Split(ansi.Strip(m.draw()), "\n")[3]; strings.Contains(line, "▌") || !strings.HasSuffix(strings.TrimSpace(line), "▲") || !strings.Contains(line, "○") {
 		t.Errorf("got %q", line)
 	}
 	for _, c := range []struct {

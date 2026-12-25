@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kanggu12/xcat-tower/internal/core/nodes"
@@ -68,7 +67,7 @@ func (m model) band(parts []part, w int) string {
 	for i, p := range parts {
 		counts[i] = p.n
 	}
-	plain := m.o.ASCII || m.profile != colorprofile.Unknown && m.profile < colorprofile.ANSI
+	plain := m.o.ASCII || !m.colored()
 	var b strings.Builder
 	for i, n := range share(counts, w) {
 		cell := "▌"

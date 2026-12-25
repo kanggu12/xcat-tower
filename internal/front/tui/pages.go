@@ -115,5 +115,12 @@ func (m model) helpLines() []string {
 	} {
 		out = append(out, "   "+fg(m.th.Of(g.state), m.mark(g.state))+" "+fg(m.th.Says(g.state), fit(words.State(g.state), 20))+fg(m.th.Muted, words.T(g.text)))
 	}
+	const text, wide = 3 + 90 + 6, 14
+	if m.o.ASCII || m.w < text+wide+3 {
+		return out
+	}
+	for i, l := range m.drawn(tower) { // At the right of the keys.
+		out[i+1] = fit(out[i+1], text) + l
+	}
 	return out
 }

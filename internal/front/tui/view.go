@@ -421,6 +421,7 @@ func (m model) pairs(rows []report.Row, w int) []string {
 // folded cuts a text into lines. A name that is too long for one is cut where it
 // has its parts, before the version of an image rather than in the middle of it.
 func folded(text string, w int) []string {
+	w = max(w, 2) // One letter can take two columns.
 	var out []string
 	line := ""
 	for _, word := range strings.Split(text, " ") {
@@ -432,7 +433,7 @@ func folded(text string, w int) []string {
 			out = append(out, line)
 		}
 		for ansi.StringWidth(word) > w {
-			head := ansi.Truncate(word, max(w, 2), "")
+			head := ansi.Truncate(word, w, "")
 			for _, parts := range []string{"./,", "-_:@"} {
 				at := strings.LastIndexAny(head, parts)
 				for at > 0 && inNumber(word, at) {

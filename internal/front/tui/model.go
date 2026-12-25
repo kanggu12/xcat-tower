@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"os/signal"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -188,6 +189,16 @@ func (m *model) check() tea.Cmd {
 
 // Update takes a message.
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.w > 0 && (m.w < smallestW || m.h < smallestH) { // Nobody sees what a key would do.
+		switch msg := msg.(type) {
+		case tea.KeyPressMsg:
+			if msg.String() != "ctrl+c" {
+				return m, nil
+			}
+		case tea.PasteMsg, tea.MouseMsg:
+			return m, nil
+		}
+	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
@@ -256,21 +267,56 @@ func (m model) heard(msg viewMsg) (tea.Model, tea.Cmd) {
 // paste takes what somebody pastes for what they type, where something can be typed. A list
 // from a file has each node in a line of its own, and a field has only one.
 func (m model) paste(text string) (tea.Model, tea.Cmd) {
-	between := " "
-	if m.page == paper && !m.shown {
-		if s := m.sheet; len(s.fields) == 0 || s.doing || len(s.fields[s.at].choices) > 0 {
-			return m, nil
-		} else if s.fields[s.at].name == "nodes" { // As a noderange has them.
-			between = ","
-		}
-	} else if !m.finding {
-		return m, nil // Letters would be keys here, and do something.
+	lines := strings.FieldsFunc(text, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f })
+	for i := range lines {
+		lines[i] = strings.ReplaceAll(lines[i], "\t", " ")
 	}
-	text = strings.Join(strings.FieldsFunc(text, func(r rune) bool { return r < ' ' || r == 0x7f }), between)
-	if text == "" {
+	if m.page != paper || m.shown {
+		if m.finding { // Letters would be keys elsewhere, and do something.
+			m.find += strings.Join(lines, " ")
+		}
 		return m, nil
 	}
-	return m.press(tea.KeyPressMsg{Text: text})
+	s := m.sheet
+	if len(s.fields) == 0 || s.doing || len(s.fields[s.at].choices) > 0 {
+		return m, nil
+	}
+	f := &s.fields[s.at]
+	switch f.name {
+	case "nodes": // As a noderange has them.
+		text = strings.Join(lines, ",")
+	case "run":
+		text = script(lines)
+	default:
+		text = strings.Join(lines, " ")
+	}
+	if f.value += text; text == "" || f.quiet {
+		return m, nil
+	}
+	return m, m.changed()
+}
+
+// goesOn is how a line of a script ends that the next one belongs to.
+var goesOn = regexp.MustCompile(`(\\|&&|\|\|?|;|[({]|\b(do|then|else))$`)
+
+// script makes one line of the lines of a script. As lines they end where the first one fails,
+// and so do its parts. A comment would hide whatever comes after it.
+func script(lines []string) string {
+	all := ""
+	for _, l := range lines {
+		if l = strings.TrimSpace(l); l == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		switch {
+		case all == "":
+		case goesOn.MatchString(all):
+			all = strings.TrimRight(strings.TrimSuffix(all, `\`), " ") + " "
+		default:
+			all += "; "
+		}
+		all += l
+	}
+	return all
 }
 
 // press takes a key.
@@ -373,6 +419,7 @@ func (m *model) up() {
 		m.find = ""
 	case len(m.back) > 0:
 		m.page, m.back = m.back[len(m.back)-1], m.back[:len(m.back)-1]
+		m.scroll = 0 // That was of the page that is left.
 	}
 }
 

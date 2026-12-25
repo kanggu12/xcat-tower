@@ -86,8 +86,8 @@ func (m model) helpLines() []string {
 	keys := func(all ...[3]string) {
 		for _, k := range all {
 			head, command := "   "+fit(m.th.key(k[0], "", false), cap), k[2]
-			if ansi.StringWidth(command) > room { // What it takes is in its own help.
-				command = strings.Join(strings.Fields(command)[:2], " ")
+			if words := strings.Fields(command); ansi.StringWidth(command) > room && len(words) > 2 { // What it takes is in its own help.
+				command = strings.Join(words[:2], " ")
 			}
 			if ansi.StringWidth(command) <= max(room, 0) {
 				out = append(out, head+fg(m.th.Ink, fit(words.T(k[1]), says))+fg(m.th.Muted, command))

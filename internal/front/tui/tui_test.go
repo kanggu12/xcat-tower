@@ -556,6 +556,71 @@ func TestPasting(t *testing.T) {
 	}
 }
 
+// A pasted word is no key, whatever it says, and the lines of a script do one after the other.
+func TestPastingWords(t *testing.T) {
+	for _, word := range []string{"enter", "esc", "down", "tab", "q", "ctrl+c", "backspace"} {
+		m := open(t, demo.New(time.Now(), 40), 80, 24, "/")
+		next, _ := m.Update(tea.PasteMsg{Content: word})
+		if m = next.(model); !m.finding || m.find != word {
+			t.Errorf("%s: it looks for %q", word, m.find)
+		}
+		m = at(t, &typed{}, 0, 80, 24, "i", "b")
+		next, _ = m.Update(tea.PasteMsg{Content: word})
+		if m = next.(model); m.page != paper || m.sheet.value("note") != word {
+			t.Errorf("%s: the note is %q", word, m.sheet.value("note"))
+		}
+	}
+	for text, want := range map[string]string{
+		"# the new driver\ndnf -y install kmod-x\r\n\nsystemctl enable x\n": "dnf -y install kmod-x; systemctl enable x",
+		"make && \\\n  make install":                                        "make && make install",
+		"make &&\nmake install":                                             "make && make install",
+		"cat /a |\nsort > /b":                                               "cat /a | sort > /b",
+		"for i in a b; do\n\ttouch /$i\ndone":                               "for i in a b; do touch /$i; done",
+		"echo sudo\nid":                                                     "echo sudo; id",
+		"# nothing\n":                                                       "",
+	} {
+		m := at(t, &typed{}, 0, 80, 24, "i", "e", "down")
+		next, _ := m.Update(tea.PasteMsg{Content: text})
+		if got := next.(model).sheet.value("run"); got != want {
+			t.Errorf("%q: it runs %q", text, got)
+		}
+	}
+}
+
+// A window can become too small for anything while a page is open. Then nothing is drawn, and
+// what somebody types does nothing that they cannot see.
+func TestSmallWindows(t *testing.T) {
+	for _, page := range []string{"?", "c"} {
+		for _, w := range []int{59, 53, 40, 20, 5, 1} {
+			m := open(t, demo.New(time.Now(), 40), 80, 24, page)
+			next, _ := m.Update(tea.WindowSizeMsg{Width: w, Height: 24})
+			m = press(next.(model), "down", "end")
+			for _, msg := range []tea.Msg{tea.MouseWheelMsg{Button: tea.MouseWheelDown}, tea.MouseClickMsg{X: 1, Y: 23, Button: tea.MouseLeft}} {
+				next, _ = m.Update(msg)
+				m = next.(model)
+			}
+			m.draw()
+			_ = append(m.helpLines(), m.checkLines()...) // Also of no use, and to its end.
+			if m.scroll != 0 {
+				t.Errorf("%s in %d: it has gone to %d", page, w, m.scroll)
+			}
+		}
+	}
+	m := at(t, &typed{}, 0, 80, 24, "i", "b")
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 40, Height: 24})
+	if m = press(next.(model), "enter", "esc", "q"); m.page != paper || m.sheet.doing {
+		t.Error("something was done that nobody has seen")
+	}
+}
+
+// Each page begins at its beginning.
+func TestTheHelpScrollsNothingElse(t *testing.T) {
+	m := press(open(t, demo.New(time.Now(), 40), 80, 16, "c"), "?", "end", "esc")
+	if m.page != checks || m.scroll != 0 {
+		t.Errorf("page %v begins at %d", m.page, m.scroll)
+	}
+}
+
 // The checks end with the names of nodes, and nobody can do anything without those.
 func TestTheChecksAreWhole(t *testing.T) {
 	m := open(t, demo.New(time.Now(), 200), 80, 24, "c")

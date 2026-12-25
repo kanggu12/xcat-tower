@@ -164,6 +164,12 @@ func TestBothListsOfNodesHaveToAgree(t *testing.T) {
 
 func TestACommandThatFailedIsAnError(t *testing.T) {
 	broken := errors.New("lsdef did not finish in 30s")
+	x, f := with(map[string]string{"nodels": "n1\nn2\n"})
+	for _, none := range []string{"", " ", ",", "-a"} { // nodels would list every node, or take it for an option.
+		if got, err := x.Range(t.Context(), none); err == nil || len(f.calls) > 0 {
+			t.Errorf("%q: got %v", none, got)
+		}
+	}
 	for _, failing := range []string{"lsdef", "nodels"} {
 		// What it wrote before it failed is a good answer, and is still not used.
 		x, f := with(map[string]string{"lsdef": one("n1", nil), "nodels": "n1\n"})

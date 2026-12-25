@@ -207,8 +207,9 @@ func (x *XCAT) Site(ctx context.Context) (map[string]string, error) {
 
 // Range returns the nodes a noderange stands for.
 func (x *XCAT) Range(ctx context.Context, noderange string) ([]string, error) {
-	// A word that starts with a dash would be an option of nodels.
-	if strings.HasPrefix(noderange, "-") {
+	// A word that starts with a dash would be an option of nodels, and without one it lists every
+	// node there is.
+	if strings.HasPrefix(noderange, "-") || strings.Trim(noderange, ", \t\r\n") == "" {
 		return nil, fmt.Errorf("%q is no noderange", noderange)
 	}
 	out, err := x.call(ctx, answer, "nodels", noderange)

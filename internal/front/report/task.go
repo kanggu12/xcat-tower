@@ -40,6 +40,19 @@ func Went(t *store.Task) mark.Went {
 	return mark.Cut // Nobody works at it, and it has not ended.
 }
 
+// Stands is how it stands, for people. One that was asked to stop still runs, and somebody
+// who has just asked wants to see that it has heard.
+func Stands(t *store.Task) string {
+	switch went := Went(t); {
+	case went == mark.Going && t.Phase == string(rollout.Stopping):
+		return words.T("task.stopping")
+	case went == mark.Going && t.Phase == string(rollout.Aborting):
+		return words.T("task.aborting")
+	default:
+		return words.T("task." + went.String())
+	}
+}
+
 // Took writes how long something took: "3 min 15 s".
 func Took(d time.Duration) string {
 	d = max(0, d)
@@ -138,7 +151,7 @@ func (t Text) Tasks(all []*store.Task, now time.Time) {
 			count = words.Count(k.Nodes)
 		}
 		rows = append(rows, []string{mark.OfTask(Went(k), t.ASCII) + " " + k.ID, k.Kind, images, count,
-			words.T("task." + Went(k).String()), Ago(now.Sub(k.At)), k.By, what})
+			Stands(k), Ago(now.Sub(k.At)), k.By, what})
 	}
 	table(t.W, "", []column{{"  " + words.T("col.task"), false}, {words.T("col.does"), false}, {words.T("col.image"), false}, {words.T("col.nodes"), true},
 		{words.T("col.state"), false}, {words.T("col.began"), true}, {words.T("col.by"), false}, {words.T("col.at"), false}}, rows)

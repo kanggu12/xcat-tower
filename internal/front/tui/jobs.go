@@ -54,7 +54,7 @@ func (j job) about(room int) string {
 // stands says how it stands, in a few words.
 func (j job) stands() string {
 	went := j.went()
-	word := words.T("task." + went.String())
+	word := report.Stands(j.Task)
 	if j.run == nil || !j.Alive() {
 		return word
 	}
@@ -307,7 +307,7 @@ func (m model) progressLines() []string {
 		}
 		took = report.Took(end.Sub(j.Began))
 	}
-	add(words.T("task.stands"), words.T("task."+went.String()), took)
+	add(words.T("task.stands"), report.Stands(j.Task), took)
 	if j.Err != nil {
 		add(words.T("node.why"), words.Why(j.Err), "")
 	} else if j.run != nil && j.run.Why.Code != "" {
@@ -509,7 +509,7 @@ func (m model) buildRows() []row {
 func (m model) taskSide(id string, w int) []string {
 	j := m.byID(id)
 	went := j.went()
-	out := []string{bold(m.th.Ink, j.ID+" "+j.Kind) + "  " + fg(m.th.ofTask(went), mark.OfTask(went, m.o.ASCII)+" "+words.T("task."+went.String())), ""}
+	out := []string{bold(m.th.Ink, j.ID+" "+j.Kind) + "  " + fg(m.th.ofTask(went), mark.OfTask(went, m.o.ASCII)+" "+report.Stands(j.Task)), ""}
 	rows := []report.Row{{Name: words.T("sheet.image"), Value: strings.Join(j.Images, " ")}, {Name: words.T("task.by"), Value: j.By, Note: report.Ago(m.now().Sub(j.At))}, {Name: words.T("sheet.note"), Value: j.Note}}
 	if j.Err != nil {
 		rows = append(rows, report.Row{Name: words.T("node.why"), Value: words.Why(j.Err)})

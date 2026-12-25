@@ -339,6 +339,8 @@ var texts = map[string]string{
 	"took.minutes":       "%d min %d s",
 	"took.hours":         "%d h %d min",
 	"task.running":       "running",
+	"task.stopping":      "pausing",
+	"task.aborting":      "going back",
 	"task.done":          "done",
 	"task.failed":        "failed",
 	"task.stopped":       "stopped",

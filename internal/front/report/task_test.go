@@ -170,3 +170,15 @@ Nothing that is on record differs.
 		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
 	}
 }
+
+// Somebody who has just asked a task to stop sees that it has heard, while nodes are on their way.
+func TestATaskThatWasAskedToStop(t *testing.T) {
+	for want, k := range map[string]*store.Task{
+		"running": stopped(rollout.Window, true), "pausing": stopped(rollout.Stopping, true), "going back": stopped(rollout.Aborting, true),
+		"paused": stopped(rollout.Paused, false), "cut off": stopped(rollout.Stopping, false),
+	} {
+		if got := Stands(k); got != want {
+			t.Errorf("%s is said to be %q", want, got)
+		}
+	}
+}

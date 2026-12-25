@@ -63,10 +63,10 @@ prometheus = "`+l.dir+`/tower.prom"
 		}
 		return out
 	}
-	l.has(quiet(exitDone, ""), "Nothing to look at")
+	l.has(quiet(exitDone, ""), "Nothing needs attention.")
 	l.write("xcat/slurm/cn1", "DOWN\nNode unexpectedly rebooted\n")
 	l.write("xcat/hung/cn2", "")
-	l.has(quiet(exitSome, ""), "cn1", "out of Slurm", "cn2", "no answer")
+	l.has(quiet(exitSome, ""), "cn1", "unavailable in Slurm", "cn2", "no answer")
 	l.write("deaf", "")
 	l.has(quiet(exitSome, ""), "hook watch.changed")
 	l.must(os.Remove(l.dir + "/deaf"))
@@ -94,14 +94,14 @@ prometheus = "`+l.dir+`/tower.prom"
 	if told != "-node cn2 no-answer ssh; -out cn1  slurm-out" {
 		t.Errorf("the hook was told %q", told)
 	}
-	l.has(out.String(), "To look at", "# cn2  no answer: over", "# cn1  out of Slurm: over")
+	l.has(out.String(), "Needs attention", "# cn2  no answer: resolved", "# cn1  unavailable in Slurm: resolved")
 
 	// Nothing is said about nodes while xCAT does not answer.
 	l.write("xcat/slurm/cn1", "DOWN\nNode unexpectedly rebooted\n")
 	quiet(exitSome, "")
 	quiet(exitSome, "+out cn1  slurm-out")
 	l.must(os.Rename(l.dir+"/xcat/bin/lsdef", l.dir+"/lsdef"), os.WriteFile(l.dir+"/xcat/bin/lsdef", []byte("#!/bin/sh\necho 'Connection refused' >&2; exit 1\n"), 0o755))
-	l.has(quiet(exitUnknown, ""), "xcat", "does not answer", "cn1", "out of Slurm")
+	l.has(quiet(exitUnknown, ""), "xcat", "does not answer", "cn1", "unavailable in Slurm")
 	quiet(exitUnknown, "+read xcat  error")
 	// The daemon is behind all of its commands, also the one that says where the records are.
 	kept := l.dir + "/xcat/sbin/tabdump"

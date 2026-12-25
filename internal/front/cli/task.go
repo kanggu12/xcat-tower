@@ -30,6 +30,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/settings"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
 	"github.com/kanggu12/xcat-tower/internal/engine/build"
+	"github.com/kanggu12/xcat-tower/internal/engine/demo"
 	"github.com/kanggu12/xcat-tower/internal/engine/site"
 	"github.com/kanggu12/xcat-tower/internal/engine/work"
 	"github.com/kanggu12/xcat-tower/internal/front/report"
@@ -74,16 +75,37 @@ func (a *app) here(ctx context.Context, read bool) (*site.Site, *store.Store, er
 // records are what was written down, for a command that only shows it. The demo has some, too.
 func (a *app) records(ctx context.Context) (tui.Records, error) {
 	if a.demo {
-		if _, err := a.source(); err != nil {
-			return nil, err
-		}
-		return a.toy.Records(time.Now), nil
+		return a.toys()
 	}
 	_, records, err := a.here(ctx, true)
 	if err != nil {
 		return nil, err // Not records: a nil pointer in an interface is not nil.
 	}
 	return records, nil
+}
+
+// toys are the records of the demo.
+func (a *app) toys() (*demo.Records, error) {
+	if _, err := a.source(); err != nil {
+		return nil, err
+	}
+	return a.toy.Records(time.Now), nil
+}
+
+// sketch shows what would be done to make an image of the demo.
+func (a *app) sketch(c *cobra.Command, make func(*demo.Records) (*build.Plan, error), order *build.Order, runs string) error {
+	r, err := a.toys()
+	if err != nil {
+		return err
+	}
+	p, err := make(r)
+	if err != nil {
+		return err
+	}
+	set := settings.Default()
+	set.Fill()
+	a.outline(c, p, set, order, runs)
+	return nil
 }
 
 // maker makes images with the settings and the programs of a site.
@@ -169,11 +191,14 @@ func (a *app) build() *cobra.Command {
 	var detach, dry bool
 	c := &cobra.Command{
 		Use: "build OSIMAGE", Args: cobra.MaximumNArgs(1),
-		Short: "Make a new image from an osimage, beside those that are there",
+		Short: "Build a new image from an osimage, and keep the existing ones",
 		RunE: func(c *cobra.Command, args []string) error {
 			if (len(args) == 0) == (check == "") {
 				a.began = false
 				return errors.New(words.T("build.what"))
+			}
+			if a.demo && dry && check == "" {
+				return a.sketch(c, func(r *demo.Records) (*build.Plan, error) { return r.Build(args[0]) }, &build.Order{}, "")
 			}
 			q, err := a.request(c, task.Build, note, dry)
 			if err != nil {
@@ -201,9 +226,9 @@ func (a *app) build() *cobra.Command {
 			return a.start(q, r)
 		},
 	}
-	c.Flags().StringVarP(&note, "note", "m", "", "a line about it that is kept with the image")
-	c.Flags().StringVar(&check, "check", "", "ask the build.done hooks about an image again")
-	c.Flags().BoolVar(&detach, "detach", false, "return as soon as it has begun")
+	c.Flags().StringVarP(&note, "note", "m", "", "a note that is kept with the image")
+	c.Flags().StringVar(&check, "check", "", "run the build.done hooks on an `image` again")
+	c.Flags().BoolVar(&detach, "detach", false, "return once the task has started")
 	c.Flags().BoolVar(&dry, "dry-run", false, "show what would be done, and do nothing")
 	return c
 }
@@ -214,13 +239,13 @@ func (a *app) commit() *cobra.Command {
 	var initrd, detach, dry bool
 	c := &cobra.Command{
 		Use: "commit OSIMAGE", Args: cobra.MaximumNArgs(1),
-		Short: "Make a new image from another one, with changes",
-		Long: `The image is copied, and the changes are made in the copy. The image itself stays as it is.
+		Short: "Make a modified copy of an image",
+		Long: `The image is copied, and the changes are made in the copy. The image itself does not change.
 
-Without --install, --copy, --script and -e a shell is opened in the copy. What runs there
-sees the files of the copy and none of this machine. The packages of the osimage can be
-installed there with its own package manager. The kernel is that of this machine, so no
-driver can be loaded there, and no kernel parameter set.`,
+Without --install, --copy, --script or -e, a shell opens in the copy. It sees the files of the
+copy and none of this machine. The image's own package manager can install packages from the
+repositories of the osimage. The running kernel is that of this machine, so no driver can be
+loaded and no kernel parameter set.`,
 		RunE: func(c *cobra.Command, args []string) error {
 			hands := script == "" && line == "" && len(install)+len(copies) == 0
 			usage := func(text string) error {
@@ -244,6 +269,10 @@ driver can be loaded there, and no kernel parameter set.`,
 				if text, err = os.ReadFile(script); err != nil {
 					return usage(err.Error())
 				}
+			}
+			if a.demo && dry && resume == "" {
+				return a.sketch(c, func(r *demo.Records) (*build.Plan, error) { return r.Copy(args[0], !hands) },
+					&build.Order{Install: install, Copy: files}, cmp.Or(line, script))
 			}
 			q, err := a.request(c, task.Commit, note, dry)
 			if err != nil {
@@ -293,14 +322,14 @@ driver can be loaded there, and no kernel parameter set.`,
 			return a.hands(q, r)
 		},
 	}
-	c.Flags().StringVar(&script, "script", "", "a file to run in the copy")
-	c.Flags().StringVarP(&line, "exec", "e", "", "a line to run in the copy, as in a script")
-	c.Flags().StringSliceVar(&install, "install", nil, "packages to install in the copy")
-	c.Flags().StringArrayVar(&copies, "copy", nil, "FROM:TO, a file or folder to put into the copy. Folders above TO are made")
-	c.Flags().StringVar(&resume, "continue", "", "go on with an image that is not finished")
-	c.Flags().BoolVar(&initrd, "initrd", false, "make the initrd anew, also when the kernel stays as it is")
-	c.Flags().StringVarP(&note, "note", "m", "", "a line about it that is kept with the image")
-	c.Flags().BoolVar(&detach, "detach", false, "return as soon as it has begun")
+	c.Flags().StringVar(&script, "script", "", "run a script `file` in the copy")
+	c.Flags().StringVarP(&line, "exec", "e", "", "run a shell `command` in the copy")
+	c.Flags().StringSliceVar(&install, "install", nil, "install `packages` in the copy")
+	c.Flags().StringArrayVar(&copies, "copy", nil, "put a file or folder into the copy, as `FROM:TO`. Missing folders above TO are created")
+	c.Flags().StringVar(&resume, "continue", "", "continue an unfinished `image`")
+	c.Flags().BoolVar(&initrd, "initrd", false, "rebuild the initrd even if the kernel does not change")
+	c.Flags().StringVarP(&note, "note", "m", "", "a note that is kept with the image")
+	c.Flags().BoolVar(&detach, "detach", false, "return once the task has started")
 	c.Flags().BoolVar(&dry, "dry-run", false, "show what would be done, and do nothing")
 	return c
 }
@@ -419,8 +448,14 @@ func (a *app) plan(q *request, make func() (*build.Plan, error)) error {
 	if err != nil {
 		return err
 	}
+	a.outline(q.c, p, q.s.Files.Settings, &q.order, q.runs)
+	return nil
+}
+
+// outline shows a plan with the commands that it comes to. runs is what is run in the image.
+func (a *app) outline(c *cobra.Command, p *build.Plan, s *settings.Settings, order *build.Order, runs string) {
 	var commands []string
-	s, i := q.s.Files.Settings, p.Image
+	i := p.Image
 	line := func(args ...string) {
 		if len(args) > 0 {
 			commands = append(commands, strings.ReplaceAll(strings.Join(args, " "), "{image}", i.Name))
@@ -438,14 +473,14 @@ func (a *app) plan(q *request, make func() (*build.Plan, error)) error {
 		case build.After:
 			line(s.Build.After...)
 		case build.Edit:
-			for _, c := range q.order.Copy {
+			for _, c := range order.Copy {
 				line(words.T("plan.inside"), "cp", c.From, c.To)
 			}
-			if len(q.order.Install) > 0 {
-				line(append([]string{words.T("plan.inside"), "install"}, q.order.Install...)...)
+			if len(order.Install) > 0 {
+				line(append([]string{words.T("plan.inside"), "install"}, order.Install...)...)
 			}
-			if q.runs != "" {
-				line(words.T("plan.inside"), q.runs)
+			if runs != "" {
+				line(words.T("plan.inside"), runs)
 			}
 		case build.Generate, build.Pack:
 			line(step, i.Name)
@@ -462,11 +497,10 @@ func (a *app) plan(q *request, make func() (*build.Plan, error)) error {
 	if a.json {
 		l := report.NewLines(a.out)
 		l.Plan(p, commands)
-		l.Done(name(q.c), a.exit, "", false, nil)
-		return nil
+		l.Done(name(c), a.exit, "", false, nil)
+		return
 	}
 	a.text().Plan(p, commands)
-	return nil
 }
 
 // start writes a task down, has a process of its own work at it, and follows it.
@@ -701,7 +735,7 @@ func (a *app) tasks() *cobra.Command {
 	var all bool
 	c := &cobra.Command{
 		Use: "tasks", Args: cobra.NoArgs,
-		Short: "What is being done, and what was done last",
+		Short: "List running and past tasks",
 		RunE: func(c *cobra.Command, _ []string) error {
 			records, err := a.records(c.Context())
 			if err != nil {
@@ -726,7 +760,7 @@ func (a *app) tasks() *cobra.Command {
 			return nil
 		},
 	}
-	c.Flags().BoolVar(&all, "all", false, "every one, not only the last 20")
+	c.Flags().BoolVar(&all, "all", false, "all of them, not only the last 20")
 	return c
 }
 
@@ -734,7 +768,7 @@ func (a *app) attach() *cobra.Command {
 	var output bool
 	c := &cobra.Command{
 		Use: "attach TASK", Args: cobra.ExactArgs(1),
-		Short: "Follow a task, or see how one went",
+		Short: "Follow a task, or show how one went",
 		RunE: func(c *cobra.Command, args []string) error {
 			_, records, err := a.here(c.Context(), true)
 			if err != nil {
@@ -743,7 +777,7 @@ func (a *app) attach() *cobra.Command {
 			return a.follow(c, records, args[0], output)
 		},
 	}
-	c.Flags().BoolVar(&output, "output", false, "with everything that its programs wrote")
+	c.Flags().BoolVar(&output, "output", false, "include everything that its programs wrote")
 	return c
 }
 
@@ -751,7 +785,7 @@ func (a *app) abort() *cobra.Command {
 	var detach bool
 	c := &cobra.Command{
 		Use: "abort TASK", Args: cobra.ExactArgs(1),
-		Short: "Stop a task",
+		Short: "Abort a task",
 		RunE: func(c *cobra.Command, args []string) error {
 			_, records, err := a.here(c.Context(), false)
 			if err != nil {
@@ -794,14 +828,14 @@ func (a *app) abort() *cobra.Command {
 			return a.follow(c, records, id, false)
 		},
 	}
-	c.Flags().BoolVar(&detach, "detach", false, "return as soon as it was told")
+	c.Flags().BoolVar(&detach, "detach", false, "return without waiting for the task to end")
 	return c
 }
 
 func (a *app) history() *cobra.Command {
 	return &cobra.Command{
 		Use: "history [OSIMAGE]", Args: cobra.MaximumNArgs(1),
-		Short: "The images that were made, by the osimage that they came from",
+		Short: "List the images that were built, by the osimage they came from",
 		RunE: func(c *cobra.Command, args []string) error {
 			records, err := a.records(c.Context())
 			if err != nil {
@@ -816,12 +850,23 @@ func (a *app) history() *cobra.Command {
 				return err
 			}
 			some := report.Builds(all, first(args))
+			if len(args) > 0 && len(some) == 0 {
+				if one := all[args[0]]; one != nil { // The name of a build itself.
+					some = []*image.Record{one}
+				} else {
+					a.exit = exitSome // It can be a typing error, and a script has to see that.
+				}
+			}
 			if a.json {
 				l := report.NewLines(a.out)
 				for _, r := range some {
 					l.Build(r, gone[r.Name])
 				}
 				l.Result(name(c), a.exit, nil, nil)
+				return nil
+			}
+			if a.exit == exitSome {
+				fmt.Fprintln(a.out, words.T("history.nobody", args[0]))
 				return nil
 			}
 			a.text().History(some, gone, time.Now())
@@ -833,13 +878,12 @@ func (a *app) history() *cobra.Command {
 func (a *app) diff() *cobra.Command {
 	return &cobra.Command{
 		Use: "diff [OSIMAGE] OSIMAGE", Args: cobra.RangeArgs(1, 2),
-		Short: "What is not the same in two images, or in one and the one before it",
+		Short: "Compare two images, or an image with the previous one",
 		RunE: func(c *cobra.Command, args []string) error {
-			s, records, err := a.here(c.Context(), true)
+			m, err := a.teller(c.Context())
 			if err != nil {
 				return err
 			}
-			m := a.maker(s, records, nil)
 			if len(args) == 1 {
 				before, err := m.Before(c.Context(), args[0])
 				if err != nil {
@@ -869,17 +913,34 @@ func (a *app) diff() *cobra.Command {
 	}
 }
 
+// teller is what knows how images were made.
+type teller interface {
+	Before(ctx context.Context, name string) (string, error)
+	Describe(ctx context.Context, name string) (*image.Record, error)
+}
+
+func (a *app) teller(ctx context.Context) (teller, error) {
+	if a.demo {
+		return a.toys()
+	}
+	s, records, err := a.here(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	return a.maker(s, records, nil), nil
+}
+
 func (a *app) imports() *cobra.Command {
 	var dry bool
 	c := &cobra.Command{
 		Use: "import FILE", Args: cobra.ExactArgs(1),
-		Short: "Keep what is known about images that were made by other means",
+		Short: "Import what is known about images that were built by other means",
 		Long: `Each line of FILE is a JSON object about one osimage:
 
   {"image":"NAME","recipe":"NAME","parent":"NAME","date":"2026-12-24","by":"me","note":"why","script":"what was run"}
 
-Only "image" has to be there. The images themselves are not touched.
-FILE can be - for the standard input.`,
+Only "image" is required. The images themselves are not touched.
+FILE can be - for standard input.`,
 		RunE: func(c *cobra.Command, args []string) error {
 			s, records, err := a.here(c.Context(), dry)
 			if err != nil {
@@ -926,7 +987,7 @@ FILE can be - for the standard input.`,
 func (a *app) audit() *cobra.Command {
 	return &cobra.Command{
 		Use: "audit", Args: cobra.NoArgs,
-		Short: "Who did what, and when",
+		Short: "Show who did what, and when",
 		RunE: func(c *cobra.Command, _ []string) error {
 			_, records, err := a.here(c.Context(), true)
 			if err != nil {

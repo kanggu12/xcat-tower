@@ -223,7 +223,7 @@ func TestPrune(t *testing.T) {
 	l := newLab(t)
 	l.want(exitUsage, "r.1 r.2 r.3 r.4", "prune")
 	l.want(exitUsage, "r.1 r.2 r.3 r.4", "prune", "--json")
-	if out := l.want(exitDone, "r.1 r.2 r.3 r.4", "prune", "--dry-run"); !strings.Contains(out, "r.1") || !strings.Contains(out, "2 stay") && !strings.Contains(out, "3 stay") {
+	if out := l.want(exitDone, "r.1 r.2 r.3 r.4", "prune", "--dry-run"); !strings.Contains(out, "r.1") || !strings.Contains(out, "2 kept") && !strings.Contains(out, "3 kept") {
 		t.Errorf("got\n%s", out)
 	}
 	if l.exists("xcat/log")() {

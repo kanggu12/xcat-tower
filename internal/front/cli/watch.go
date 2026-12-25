@@ -28,7 +28,7 @@ func (a *app) watch() *cobra.Command {
 	var every time.Duration
 	c := &cobra.Command{
 		Use: "watch", Args: cobra.NoArgs,
-		Short: "Tell what needs a look when it begins, and when it is over",
+		Short: "Report problems when they begin and when they are over",
 		RunE: func(c *cobra.Command, _ []string) error {
 			if every < time.Second {
 				a.began = false
@@ -81,8 +81,8 @@ func (a *app) watch() *cobra.Command {
 			return nil
 		},
 	}
-	c.Flags().BoolVar(&once, "once", false, "look once, for a timer")
-	c.Flags().DurationVar(&every, "every", time.Minute, "how long to wait between two looks")
+	c.Flags().BoolVar(&once, "once", false, "look once and exit, for a timer")
+	c.Flags().DurationVar(&every, "every", time.Minute, "how often to look")
 	return c
 }
 

@@ -8,12 +8,14 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/engine/demo"
@@ -199,6 +201,13 @@ func (a *app) command(ctx context.Context, args []string) int {
 			exit = exitHeld
 		}
 	}
+	if !a.began && !a.json { // The parser stops at a mistake, and what comes after that counts as well.
+		until := slices.Index(args, "--")
+		if until < 0 {
+			until = len(args)
+		}
+		a.json = slices.Contains(args[:until], "--json")
+	}
 	if a.json {
 		report.NewLines(a.out).Result(name(c), exit, nil, err)
 		return exit
@@ -217,15 +226,38 @@ func name(c *cobra.Command) string {
 	return strings.TrimPrefix(strings.TrimPrefix(c.CommandPath(), "xcat-tower"), " ")
 }
 
+// introduced has the help of every command begin with what it does. cobra shows only the long
+// text where there is one, and that goes on from the short one.
+func introduced(c *cobra.Command) {
+	if c.Long != "" {
+		c.Long = c.Short + ".\n\n" + c.Long
+	}
+	for _, sub := range c.Commands() {
+		introduced(sub)
+	}
+}
+
+// nothing reports whether an argument names nothing.
+func nothing(arg string) bool { return strings.Trim(arg, ", \t\r\n") == "" }
+
 func (a *app) root() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "xcat-tower",
-		Short:         "Keep every build of an xCAT diskless image, roll one out a few nodes at a time, and take it back",
+		Short:         "Keep every build of an xCAT diskless image, roll builds out a few nodes at a time, and roll them back",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Version:       version.String(),
 		Args:          cobra.NoArgs,
-		PersistentPreRunE: func(*cobra.Command, []string) error {
+		PersistentPreRunE: func(c *cobra.Command, args []string) error {
+			// A script whose variable is empty has not asked for all nodes. The shell completes an
+			// empty word all the same.
+			var first []string
+			if f := c.Flags().Lookup("canary-nodes"); f != nil {
+				first = f.Value.(pflag.SliceValue).GetSlice()
+			}
+			if !strings.HasPrefix(c.Name(), cobra.ShellCompRequestCmd) && slices.ContainsFunc(slices.Concat(args, first), nothing) {
+				return errors.New(words.T("args.empty"))
+			}
 			a.began = true
 			return nil
 		},
@@ -245,9 +277,9 @@ func (a *app) root() *cobra.Command {
 		},
 	}
 	root.SetVersionTemplate("xcat-tower {{.Version}}\n")
-	root.PersistentFlags().BoolVar(&a.json, "json", false, "one JSON object to a line, the last one with the result")
-	root.PersistentFlags().BoolVar(&a.ascii, "ascii", a.ascii, "signs that every terminal can draw")
-	root.PersistentFlags().BoolVar(&a.demo, "demo", false, "a cluster that does not exist, to look around in")
+	root.PersistentFlags().BoolVar(&a.json, "json", false, "one JSON object per line, the result last")
+	root.PersistentFlags().BoolVar(&a.ascii, "ascii", a.ascii, "use ASCII characters only")
+	root.PersistentFlags().BoolVar(&a.demo, "demo", false, "try it on a made-up cluster")
 	// These do not ask. Whoever writes a script says --yes to every command that changes
 	// something, and need not know which ones would have asked.
 	plain := []*cobra.Command{a.build(), a.commit(), a.imports(), a.pause(), a.resume(), a.abort()}
@@ -261,6 +293,7 @@ func (a *app) root() *cobra.Command {
 	root.AddCommand(a.status(), a.nodes(), a.node(), a.images(), a.image(), a.watch(), a.diagnose(), a.doctor(), a.config(),
 		a.prune(), a.history(), a.diff(), a.assign(), a.deploy(), a.retry(), a.rollback(), a.power(), a.ready(), a.recover(),
 		a.locks(), a.profile(), a.tasks(), a.attach(), a.audit(), a.work())
+	introduced(root)
 	return root
 }
 

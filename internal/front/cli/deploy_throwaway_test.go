@@ -169,8 +169,8 @@ func TestTheProcessOfARolloutIsKilled(t *testing.T) {
 	})
 	l.must(syscall.Kill(l.worker("t1"), syscall.SIGKILL))
 	l.must(os.Remove(l.dir + "/xcat/say/rsetboot"))
-	l.until("it is seen that nobody is at it", func() bool { _, out := l.tower("locks"); return strings.Contains(out, "cut off") })
-	l.has(l.does(exitDone, "", "locks"), "t1", "cn1", "cut off")
+	l.until("it is seen that nobody is at it", func() bool { _, out := l.tower("locks"); return strings.Contains(out, "interrupted") })
+	l.has(l.does(exitDone, "", "locks"), "t1", "cn1", "interrupted")
 	l.does(exitHeld, "", "deploy", "r.4", "cn1,cn2", "--yes")
 	l.does(exitHeld, "", "deploy", "r.4", "cn1,cn2", "--yes", "--json")
 	l.does(exitDone, "", "power", "reboot", "cn2", "--yes") // Nobody has this one.
@@ -289,6 +289,6 @@ func TestAssign(t *testing.T) {
 	x.Env = l.env
 	l.must(x.Run())
 	// The other one is not as it was before, so there is something to look at.
-	l.has(l.does(exitSome, "cn1 r.2 IDLE, cn2 r.2/r.4 IDLE", "rollback", "t1", "--yes"), "somebody has assigned it r.4")
+	l.has(l.does(exitSome, "cn1 r.2 IDLE, cn2 r.2/r.4 IDLE", "rollback", "t1", "--yes"), "someone assigned it r.4 in the meantime")
 	l.does(exitUnknown, "", "assign", "r.9", "cn1", "--yes")
 }

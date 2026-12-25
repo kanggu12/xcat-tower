@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,7 +17,9 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
+	"github.com/kanggu12/xcat-tower/internal/core/cluster"
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/nodes"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
@@ -31,6 +34,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/front/report"
 	"github.com/kanggu12/xcat-tower/internal/front/words"
 	"github.com/kanggu12/xcat-tower/internal/machine/store"
+	"github.com/kanggu12/xcat-tower/internal/machine/xcat"
 )
 
 // The commands in this file do something to nodes.
@@ -60,36 +64,41 @@ func (o *rolling) flags(c *cobra.Command) *cobra.Command {
 	o.typed = f.Changed
 	f.BoolVarP(&o.yes, "yes", "y", false, "do not ask")
 	f.BoolVar(&o.dry, "dry-run", false, "show what would be done, and do nothing")
-	f.BoolVar(&o.detach, "detach", false, "return as soon as it has begun")
-	f.StringVarP(&o.note, "note", "m", "", "a line about it that is kept with the task, and that Slurm shows as the reason")
-	f.DurationVar(&o.wait, "lock-wait", 0, "how long to wait for other tasks that have some of the nodes")
+	f.BoolVar(&o.detach, "detach", false, "return once the task has started")
+	f.StringVarP(&o.note, "note", "m", "", "a note that is kept with the task and shown as the reason in Slurm")
+	f.DurationVar(&o.wait, "lock-wait", 0, "how long to wait for other tasks that have locked some of the nodes")
 	return c
 }
+
+// unset leaves the -1 out of the help that stands for a flag that nobody has given.
+func unset(f *pflag.FlagSet, name string) { f.Lookup(name).DefValue = "0" }
 
 // waves are the flags for how many nodes go at a time. up has those for nodes that work now.
 func (o *rolling) waves(c *cobra.Command, up bool) {
 	f := c.Flags()
-	f.IntVar(&o.want.Fanout, "fanout", 0, "how many nodes are on their way at the same time")
+	f.IntVar(&o.want.Fanout, "fanout", 0, "work on up to `N` nodes at once")
 	if up {
-		f.IntVar(&o.want.Now, "now", -1, "end the jobs on this many nodes in place of waiting for them. It has to be how many have some")
+		f.IntVar(&o.want.Now, "now", -1, "cancel running jobs instead of waiting for them. `N` has to be the number of nodes that have jobs")
+		unset(f, "now")
 	}
 }
 
 // first are the flags for those that go first.
 func (o *rolling) first(c *cobra.Command) {
 	f := c.Flags()
-	f.IntVar(&o.want.Canary, "canary", -1, "how many nodes go first")
-	f.StringSliceVar(&o.want.First, "canary-nodes", nil, "the nodes that go first, as a noderange")
-	f.StringVar(&o.after, "after-canary", "", "go or stop, when the first ones are ready")
+	f.IntVar(&o.want.Canary, "canary", -1, "let `N` canary nodes go first")
+	unset(f, "canary")
+	f.StringArrayVar(&o.want.First, "canary-nodes", nil, "the canary nodes, as a `noderange`")
+	f.StringVar(&o.after, "after-canary", "", "continue by itself once the canary nodes are ready, or stop there: `go|stop`")
 }
 
 // unscheduled and unseen are the flags that take nodes which are left out otherwise.
 func (o *rolling) unscheduled(c *cobra.Command) {
-	c.Flags().BoolVar(&o.want.Unscheduled, "include-unscheduled", false, "also take nodes that Slurm does not have")
+	c.Flags().BoolVar(&o.want.Unscheduled, "include-unscheduled", false, "include nodes that Slurm does not have")
 }
 
 func (o *rolling) unseen(c *cobra.Command) {
-	c.Flags().BoolVar(&o.want.Unseen, "include-unseen", false, "also take nodes that do not answer and have never been seen to run an image")
+	c.Flags().BoolVar(&o.want.Unseen, "include-unseen", false, "include nodes that do not answer and have never been seen running an image")
 }
 
 // check looks at what was typed.
@@ -104,6 +113,8 @@ func (a *app) check(o *rolling) error {
 		bad = words.T("roll.canary")
 	case o.typed("now") && o.want.Now < 0:
 		bad = words.T("roll.now")
+	case o.wait < 0:
+		bad = words.T("roll.wait")
 	case o.dry:
 	case o.want.Kind == task.PowerOff && o.expect < 0 && (a.json || !a.asks || o.yes):
 		bad = words.T("roll.expect")
@@ -126,8 +137,8 @@ func (a *app) assign() *cobra.Command {
 	c := o.flags(&cobra.Command{
 		Use: "assign OSIMAGE NODERANGE", Args: cobra.ExactArgs(2),
 		Short: "Give nodes an osimage for their next boot",
-		Long: `The nodes keep working with what they run. Whoever restarts one of them, by whatever means,
-starts the osimage on it.`,
+		Long: `The nodes keep running what they run. Each boots the osimage the next time it is restarted,
+by whatever means.`,
 		RunE: func(c *cobra.Command, args []string) error {
 			o.want.Kind, o.want.Image = task.Assign, args[0]
 			return a.roll(c, o, look.Options{Range: args[1]}, nil)
@@ -141,12 +152,12 @@ func (a *app) deploy() *cobra.Command {
 	o := &rolling{}
 	c := o.flags(&cobra.Command{
 		Use: "deploy OSIMAGE NODERANGE", Args: cobra.ExactArgs(2),
-		Short: "Give nodes an osimage and restart them into it, a few at a time",
-		Long: `Each node is taken out of Slurm, and is given the osimage and restarted once its jobs have
-ended. It goes back to Slurm when it runs the osimage and its steps have passed.
+		Short: "Give nodes an osimage and reboot them into it, a few at a time",
+		Long: `Each node is drained in Slurm. Once its jobs have finished it is assigned the osimage and
+rebooted, and it returns to Slurm when it runs the osimage and its steps have passed.
 
-Some nodes go first, and the others follow when those are ready. It stops by itself when too
-many nodes fail. Nodes that run the osimage already are left alone.`,
+A few canary nodes go first, and the rest follow once those are ready. The rollout stops by
+itself when too many nodes fail. Nodes that already run the osimage are skipped.`,
 		RunE: func(c *cobra.Command, args []string) error {
 			o.want.Kind, o.want.Image = task.Deploy, args[0]
 			return a.roll(c, o, look.Options{Range: args[1]}, nil)
@@ -156,18 +167,18 @@ many nodes fail. Nodes that run the osimage already are left alone.`,
 	o.first(c)
 	o.unscheduled(c)
 	o.unseen(c)
-	c.Flags().BoolVar(&o.want.Again, "again", false, "also restart nodes that run the osimage already")
+	c.Flags().BoolVar(&o.want.Again, "again", false, "also reboot nodes that already run the osimage")
 	return c
 }
 
 func (a *app) power() *cobra.Command {
-	group := &cobra.Command{Use: "power", Short: "Switch nodes on or off, or restart them"}
+	group := &cobra.Command{Use: "power", Short: "Power nodes on or off, or reboot them"}
 	for _, x := range []struct{ kind, use, short, long string }{
-		{task.PowerOn, "on NODERANGE", "Switch nodes on and make them ready to work", ""},
-		{task.PowerOff, "off NODERANGE", "Switch nodes off once their jobs have ended",
-			`They stay out of Slurm until power on, or recover, has made them ready again.`},
-		{task.Reboot, "reboot NODERANGE", "Restart nodes once their jobs have ended",
-			`They start what they are assigned, and go back to Slurm when their steps have passed.`},
+		{task.PowerOn, "on NODERANGE", "Power nodes on and get them ready for jobs", ""},
+		{task.PowerOff, "off NODERANGE", "Power nodes off once their jobs have finished",
+			`They stay drained in Slurm until power on or recover has made them ready again.`},
+		{task.Reboot, "reboot NODERANGE", "Reboot nodes once their jobs have finished",
+			`They boot what they are assigned, and return to Slurm when their steps have passed.`},
 	} {
 		o := &rolling{}
 		c := o.flags(&cobra.Command{
@@ -180,7 +191,8 @@ func (a *app) power() *cobra.Command {
 		o.waves(c, x.kind != task.PowerOn)
 		o.unscheduled(c)
 		if x.kind == task.PowerOff {
-			c.Flags().IntVar(&o.expect, "expect", -1, "switch them off without asking, if there are this many")
+			c.Flags().IntVar(&o.expect, "expect", -1, "power off without asking, if there are exactly `N` nodes")
+			unset(c.Flags(), "expect")
 		}
 		group.AddCommand(c)
 	}
@@ -191,8 +203,8 @@ func (a *app) ready() *cobra.Command {
 	o := &rolling{}
 	return o.flags(&cobra.Command{
 		Use: "ready NODERANGE", Args: cobra.ExactArgs(1),
-		Short: "Take nodes through the steps of their profiles",
-		Long:  `What passes its check already is left alone. Slurm is not told anything.`,
+		Short: "Run the profile steps on nodes",
+		Long:  `Steps whose check already passes are skipped. Nothing changes in Slurm.`,
 		RunE: func(c *cobra.Command, args []string) error {
 			o.want.Kind = task.Ready
 			return a.roll(c, o, look.Options{Range: args[0]}, nil)
@@ -204,9 +216,9 @@ func (a *app) recover() *cobra.Command {
 	o := &rolling{}
 	return o.flags(&cobra.Command{
 		Use: "recover [NODERANGE]", Args: cobra.MaximumNArgs(1),
-		Short: "Make nodes ready that have restarted by themselves, and give them back to Slurm",
-		Long: `It is about nodes that are up while Slurm has them down for a reason of its own, and those
-that a task has left out. Those that somebody keeps out stay so.`,
+		Short: "Return nodes to Slurm after an unexpected reboot, once they are ready",
+		Long: `This covers nodes that are up while Slurm itself has set them down, and nodes that a task
+has left out. Nodes that an administrator has drained stay drained.`,
 		RunE: func(c *cobra.Command, args []string) error {
 			o.want.Kind = task.Recover
 			return a.roll(c, o, look.Options{Range: first(args)}, nil)
@@ -221,7 +233,7 @@ func (a *app) roll(c *cobra.Command, o *rolling, view look.Options, more func(q 
 		return err
 	}
 	if a.demo && o.dry {
-		return a.imagine(c, o, view)
+		return a.imagine(c, o, view, nil)
 	}
 	q, err := a.request(c, o.want.Kind, o.note, o.dry)
 	if err != nil {
@@ -233,16 +245,8 @@ func (a *app) roll(c *cobra.Command, o *rolling, view look.Options, more func(q 
 // rollOn is roll for a request that is there already.
 func (a *app) rollOn(q *request, o *rolling, view look.Options, more func(q *request, v *look.View) error) error {
 	ctx, c := q.c.Context(), q.c
-	if len(o.want.First) > 0 {
-		var all []string
-		for _, r := range o.want.First {
-			some, err := q.s.Range(ctx, r)
-			if err != nil {
-				return err
-			}
-			all = append(all, some...)
-		}
-		o.want.First = all
+	if err := o.named(ctx, q.s); err != nil {
+		return err
 	}
 	v, err := look.Look(ctx, q.s, view)
 	if err != nil {
@@ -268,7 +272,7 @@ func (a *app) rollOn(q *request, o *rolling, view look.Options, more func(q *req
 		return err
 	}
 	if a.foretold(c, o, p, p.Commands(q.s.Files.Settings, q.s.QueueName, o.note)) {
-		return nil
+		return a.counted(o, p)
 	}
 	switch {
 	case o.expect >= 0:
@@ -386,6 +390,9 @@ func (a *app) foretold(c *cobra.Command, o *rolling, p *deploy.Plan, commands []
 	}
 	switch {
 	case a.json:
+		if err := o.counted(p); err != nil { // The only result that there is has it.
+			a.exit, why = exitRefused, err
+		}
 		report.NewLines(a.out).Done(name(c), a.exit, "", false, why)
 	case len(p.Nodes) == 0:
 		fmt.Fprintln(a.out, words.T("roll.none"))
@@ -396,13 +403,20 @@ func (a *app) foretold(c *cobra.Command, o *rolling, p *deploy.Plan, commands []
 	return true
 }
 
-// imagine shows what would be done to the nodes of the demo.
-func (a *app) imagine(c *cobra.Command, o *rolling, view look.Options) error {
+// imagine shows what would be done to the nodes of the demo. goals is what each of them gets,
+// or nil where that is the same for all.
+func (a *app) imagine(c *cobra.Command, o *rolling, view look.Options, goals func(*look.View) map[string]deploy.Goal) error {
 	if _, err := a.source(); err != nil {
 		return err
 	}
 	v, err := look.Look(c.Context(), a.toy, view)
 	if err != nil {
+		return err
+	}
+	if goals != nil {
+		o.want.Goals = goals(v)
+	}
+	if err := o.named(c.Context(), a.toy); err != nil {
 		return err
 	}
 	known, set := a.toy.Records(time.Now), settings.Default()
@@ -413,7 +427,39 @@ func (a *app) imagine(c *cobra.Command, o *rolling, view look.Options) error {
 		return err
 	}
 	a.foretold(c, o, p, p.Commands(set, func(node string) string { return node }, o.note))
+	return a.counted(o, p)
+}
+
+// named finds the nodes that somebody has named to go first. Each time that is a noderange of
+// its own, with whatever a noderange can have.
+func (o *rolling) named(ctx context.Context, from ranger) error {
+	var all []string
+	for _, r := range o.want.First {
+		some, err := from.Range(ctx, r)
+		if err != nil {
+			return err
+		}
+		all = append(all, some...)
+	}
+	o.want.First = all
 	return nil
+}
+
+// counted is what there is to say about a plan that was only shown: it would be refused when
+// it has another number of nodes than was given. Nodes that are off already need nothing.
+func (o *rolling) counted(p *deploy.Plan) error {
+	if o.expect >= 0 && len(p.Nodes) > 0 && o.expect != len(p.Nodes) {
+		return reason.New(reason.Count, strconv.Itoa(len(p.Nodes)))
+	}
+	return nil
+}
+
+// counted is the same for whoever reads the text. With --json the result has it already.
+func (a *app) counted(o *rolling, p *deploy.Plan) error {
+	if a.json {
+		return nil
+	}
+	return o.counted(p)
 }
 
 // planner makes plans with the records and the settings of a site.
@@ -456,8 +502,15 @@ func (a *app) planner(q *request) *deploy.Planner {
 	}
 }
 
+// journal is what is written down about tasks.
+type journal interface {
+	Task(id string) (*store.Task, error)
+	Nodes(id string) (*rollout.Plan, error)
+	Events(id string) ([]task.Event, error)
+}
+
 // rolled returns a task that does something to nodes, and how far it is.
-func rolled(records *store.Store, id string) (*store.Task, *rollout.Plan, *rollout.Run, error) {
+func rolled(records journal, id string) (*store.Task, *rollout.Plan, *rollout.Run, error) {
 	k, err := records.Task(id)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, nil, reason.New(reason.NoTask, id)
@@ -483,7 +536,7 @@ func (a *app) pause() *cobra.Command {
 	var detach bool
 	c := &cobra.Command{
 		Use: "pause TASK", Args: cobra.ExactArgs(1),
-		Short: "Have a task take no more nodes, and stop when those on their way are done",
+		Short: "Pause a task once the nodes in progress are done",
 		RunE: func(c *cobra.Command, args []string) error {
 			_, records, err := a.here(c.Context(), false)
 			if err != nil {
@@ -503,7 +556,7 @@ func (a *app) pause() *cobra.Command {
 			return a.tell(c, records, k, rollout.Pause, nil, detach)
 		},
 	}
-	c.Flags().BoolVar(&detach, "detach", false, "return as soon as it was asked")
+	c.Flags().BoolVar(&detach, "detach", false, "return without waiting for the task to pause")
 	return c
 }
 
@@ -512,10 +565,13 @@ func (a *app) resume() *cobra.Command {
 	now := -1
 	c := &cobra.Command{
 		Use: "resume TASK", Args: cobra.ExactArgs(1),
-		Short: "Have a task go on that was paused, has stopped or was cut off",
-		Long: `Every node is looked at anew, and goes on from where it is. Failures are counted from
-the beginning.`,
+		Short: "Resume a task that was paused, has stopped or was interrupted",
+		Long:  `Every node is checked again and continues from where it is. The failure count starts over.`,
 		RunE: func(c *cobra.Command, args []string) error {
+			if c.Flags().Changed("now") && now < 0 {
+				a.began = false
+				return errors.New(words.T("roll.now"))
+			}
 			s, records, err := a.here(c.Context(), false)
 			if err != nil {
 				return err
@@ -547,9 +603,10 @@ the beginning.`,
 			return a.tell(c, records, k, what, cut, detach)
 		},
 	}
-	c.Flags().BoolVar(&detach, "detach", false, "return as soon as it goes on")
-	c.Flags().BoolVar(&skip, "skip-canary", false, "have all the others follow, though the first ones are not ready")
-	c.Flags().IntVar(&now, "now", -1, "end the jobs on this many nodes in place of waiting for them. It has to be how many have some")
+	c.Flags().BoolVar(&detach, "detach", false, "return once the task continues")
+	c.Flags().BoolVar(&skip, "skip-canary", false, "continue with the rest although the canary nodes are not ready")
+	c.Flags().IntVar(&now, "now", -1, "cancel running jobs instead of waiting for them. `N` has to be the number of nodes that have jobs")
+	unset(c.Flags(), "now")
 	return c
 }
 
@@ -609,9 +666,9 @@ func (a *app) retry() *cobra.Command {
 	o := &rolling{}
 	c := o.flags(&cobra.Command{
 		Use: "retry TASK [NODERANGE]", Args: cobra.RangeArgs(1, 2),
-		Short: "Do a task again for the nodes that have not come through it",
+		Short: "Retry a task on the nodes that did not get through it",
 		RunE: func(c *cobra.Command, args []string) error {
-			return a.anew(c, o, args, func(q *request, k *store.Task, p *rollout.Plan, r *rollout.Run) (map[string]bool, func(*look.View) map[string]deploy.Goal, error) {
+			return a.anew(c, o, args, func(k *store.Task, p *rollout.Plan, r *rollout.Run, packed packs) (map[string]bool, func(*look.View) map[string]deploy.Goal, error) {
 				if k.Alive() {
 					return nil, nil, reason.New(reason.NotEnded, k.ID)
 				}
@@ -630,7 +687,8 @@ func (a *app) retry() *cobra.Command {
 	})
 	o.waves(c, true)
 	o.first(c)
-	c.Flags().IntVar(&o.expect, "expect", -1, "switch them off without asking, if there are this many")
+	c.Flags().IntVar(&o.expect, "expect", -1, "power off without asking, if there are exactly `N` nodes")
+	unset(c.Flags(), "expect")
 	c.Flags().Lookup("expect").Hidden = true // Only for a power off.
 	return c
 }
@@ -639,12 +697,11 @@ func (a *app) rollback() *cobra.Command {
 	o := &rolling{}
 	c := o.flags(&cobra.Command{
 		Use: "rollback TASK [NODERANGE]", Args: cobra.RangeArgs(1, 2),
-		Short: "Give nodes back what they ran before a task",
-		Long: `It is about the nodes that still are assigned what the task has given them. Those that
-somebody has given something else since are left alone. A task that has not ended is
-aborted first.`,
+		Short: "Return nodes to the image they ran before a task",
+		Long: `This covers the nodes that are still assigned what the task gave them. Nodes that were
+assigned something else since then are skipped. A task that has not ended is aborted first.`,
 		RunE: func(c *cobra.Command, args []string) error {
-			return a.anew(c, o, args, func(q *request, k *store.Task, p *rollout.Plan, r *rollout.Run) (map[string]bool, func(*look.View) map[string]deploy.Goal, error) {
+			return a.anew(c, o, args, func(k *store.Task, p *rollout.Plan, r *rollout.Run, packed packs) (map[string]bool, func(*look.View) map[string]deploy.Goal, error) {
 				if !p.Assign {
 					return nil, nil, reason.New(reason.GaveNone, k.ID)
 				}
@@ -653,7 +710,7 @@ aborted first.`,
 				for n, at := range r.Nodes {
 					some[n] = at.State != rollout.Waiting && at.State != rollout.Skipped
 				}
-				return some, func(v *look.View) map[string]deploy.Goal { return deploy.Back(p, r, v, q.s.Packed) }, nil
+				return some, func(v *look.View) map[string]deploy.Goal { return deploy.Back(p, r, v, packed) }, nil
 			})
 		},
 	})
@@ -662,12 +719,37 @@ aborted first.`,
 	return c
 }
 
+// packs is how the files of an osimage are looked at.
+type packs func(cluster.Image) xcat.Packed
+
 // anew begins a task that follows another one. which says which nodes of that one it is
 // about, and what they get.
 func (a *app) anew(c *cobra.Command, o *rolling, args []string,
-	which func(*request, *store.Task, *rollout.Plan, *rollout.Run) (map[string]bool, func(*look.View) map[string]deploy.Goal, error)) error {
+	which func(*store.Task, *rollout.Plan, *rollout.Run, packs) (map[string]bool, func(*look.View) map[string]deploy.Goal, error)) error {
 	if err := a.check(o); err != nil {
 		return err
+	}
+	if a.demo && o.dry {
+		records, err := a.toys()
+		if err != nil {
+			return err
+		}
+		k, p, r, err := rolled(records, args[0])
+		if err != nil {
+			return err
+		}
+		some, goals, err := which(k, p, r, a.toy.Packed)
+		if err != nil {
+			return err
+		}
+		if err := only(c.Context(), some, args[1:], a.toy); err != nil {
+			return err
+		}
+		if len(some) == 0 {
+			return a.nobody(c)
+		}
+		o.want.Unscheduled, o.want.Unseen = true, true
+		return a.imagine(c, o, among(some), goals)
 	}
 	q, err := a.request(c, "", o.note, o.dry)
 	if err != nil {
@@ -686,38 +768,62 @@ func (a *app) anew(c *cobra.Command, o *rolling, args []string,
 			return err
 		}
 	}
-	some, goals, err := which(q, k, p, r)
+	some, goals, err := which(k, p, r, q.s.Packed)
 	if err != nil {
 		return err
 	}
 	if err := a.check(o); err != nil { // Now it is known what kind it is.
 		return err
 	}
-	if len(args) > 1 {
-		only, err := q.s.Range(c.Context(), args[1])
-		if err != nil {
-			return err
-		}
-		maps.DeleteFunc(some, func(n string, _ bool) bool { return !slices.Contains(only, n) })
+	if err := only(c.Context(), some, args[1:], q.s); err != nil {
+		return err
 	}
-	maps.DeleteFunc(some, func(_ string, is bool) bool { return !is })
 	if len(some) == 0 {
-		if a.json {
-			report.NewLines(a.out).Done(name(c), a.exit, "", false, nil)
-			return nil
-		}
-		fmt.Fprintln(a.out, words.T("roll.none"))
-		return nil
+		return a.nobody(c)
 	}
 	// They were taken once, and whoever did that has said so.
 	o.want.Unscheduled, o.want.Unseen = true, true
 	q.plan.Kind, q.plan.Of = o.want.Kind, k.ID
-	return a.rollOn(q, o, look.Options{Names: slices.SortedFunc(maps.Keys(some), nodes.Compare)}, func(_ *request, v *look.View) error {
+	return a.rollOn(q, o, among(some), func(_ *request, v *look.View) error {
 		if goals != nil {
 			o.want.Goals = goals(v)
 		}
 		return nil
 	})
+}
+
+// ranger finds the nodes of a noderange.
+type ranger interface {
+	Range(ctx context.Context, noderange string) ([]string, error)
+}
+
+// only leaves the nodes that are true, and of those the ones of a noderange if there is one.
+func only(ctx context.Context, some map[string]bool, noderange []string, from ranger) error {
+	maps.DeleteFunc(some, func(_ string, is bool) bool { return !is })
+	if len(noderange) == 0 {
+		return nil
+	}
+	named, err := from.Range(ctx, noderange[0])
+	if err != nil {
+		return err
+	}
+	maps.DeleteFunc(some, func(n string, _ bool) bool { return !slices.Contains(named, n) })
+	return nil
+}
+
+// among has only some nodes looked at.
+func among(some map[string]bool) look.Options {
+	return look.Options{Names: slices.SortedFunc(maps.Keys(some), nodes.Compare)}
+}
+
+// nobody says that a task would have no nodes.
+func (a *app) nobody(c *cobra.Command) error {
+	if a.json {
+		report.NewLines(a.out).Done(name(c), a.exit, "", false, nil)
+		return nil
+	}
+	fmt.Fprintln(a.out, words.T("roll.none"))
+	return nil
 }
 
 // abandon has a task end that is about to be taken back. It reports whether it has.
@@ -821,7 +927,7 @@ func ended(command string, k *store.Task, r *report.Rolling) int {
 func (a *app) locks() *cobra.Command {
 	return &cobra.Command{
 		Use: "locks", Args: cobra.NoArgs,
-		Short: "The nodes that tasks have for themselves",
+		Short: "List the nodes that tasks have locked",
 		RunE: func(c *cobra.Command, _ []string) error {
 			_, records, err := a.here(c.Context(), true)
 			if err != nil {
@@ -857,14 +963,10 @@ func (a *app) roller(ctx context.Context, s *site.Site, records *store.Store, r 
 	if len(k.Images) == 1 {
 		image = k.Images[0]
 	}
-	why := k.Note
-	if why == "" {
-		why = k.Kind
-	}
 	on := &deploy.Site{On: s, Stays: a.maker(s, records, a.out).Stays, Files: was, Output: a.out, Kind: k.Kind, By: k.By, Host: k.Host, Image: image, Task: k.ID,
 		Script: func(step string) ([]byte, error) { return records.File(k.ID, stepFile+step) }}
 	on.For(p)
-	e := &deploy.Engine{Plan: p, Record: r, Cluster: on, Others: r.Others, Hooks: deploy.Hooks(s.Files.Hook, k.Kind), Why: why, Now: time.Now,
+	e := &deploy.Engine{Plan: p, Record: r, Cluster: on, Others: r.Others, Hooks: deploy.Hooks(s.Files.Hook, k.Kind), Why: cmp.Or(k.Note, k.Kind), Now: time.Now,
 		Say: func(text string) { fmt.Fprintln(a.out, text) }}
 	return e.Run(ctx)
 }

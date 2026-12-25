@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/settings"
 	"github.com/kanggu12/xcat-tower/internal/engine/demo"
 	"github.com/kanggu12/xcat-tower/internal/engine/doctor"
 	"github.com/kanggu12/xcat-tower/internal/engine/site"
@@ -23,8 +24,10 @@ func (a *app) desk(ctx context.Context, src doctor.Source) *tui.Desk {
 	d := &tui.Desk{Do: a.runs}
 	switch s := src.(type) {
 	case *demo.Cluster:
-		d.Records = s.Records(time.Now)
+		d.Records, d.Demo = s.Records(time.Now), true
+		usual(d, settings.Default().Rollout)
 	case *site.Site:
+		usual(d, s.Files.Rollout)
 		if os.Geteuid() != 0 { // The records are root's, and so are the folders of images.
 			d.Why = reason.New(reason.NotRoot, "")
 			return d
@@ -39,6 +42,11 @@ func (a *app) desk(ctx context.Context, src doctor.Source) *tui.Desk {
 		return nil
 	}
 	return d
+}
+
+// usual tells the screen what holds when nobody says how a rollout goes.
+func usual(d *tui.Desk, r settings.Rollout) {
+	d.Canary, d.Fanout, d.After = r.Canary, r.Fanout, r.AfterCanary
 }
 
 // runs runs a command line for the screen, in this process and with nobody who could be

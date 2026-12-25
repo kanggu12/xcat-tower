@@ -24,9 +24,9 @@ func TestDiagnose(t *testing.T) {
 		"10.0.0.7 - - [%s] \"GET /install/r.2/rootimg.gz HTTP/1.1\" 403 9 \"-\" \"Wget\"\n", at, at)
 	l.must(err, f.Close())
 
-	l.has(l.want(exitSome, "", "diagnose", "cn7"), "it was not given a file: 403 /install/r.2/rootimg.gz", "Last start")
-	l.has(l.want(exitSome, "", "diagnose", "cn7,cn8"), "cn7", "403", "cn8", "nothing wrong was found")
-	l.has(l.want(exitDone, "", "diagnose", "cn8"), "nothing wrong was found")
+	l.has(l.want(exitSome, "", "diagnose", "cn7"), "a file was refused to it: 403 /install/r.2/rootimg.gz", "Last boot")
+	l.has(l.want(exitSome, "", "diagnose", "cn7,cn8"), "cn7", "403", "cn8", "no problems found")
+	l.has(l.want(exitDone, "", "diagnose", "cn8"), "no problems found")
 	out := l.want(exitSome, "", "diagnose", "cn7,cn8", "--json")
 	l.has(out, `"code":"file-refused","about":"403 /install/r.2/rootimg.gz"`, `"command":"diagnose","exit":1`)
 	if n := strings.Count(out, `"type":"diagnosis"`); n != 2 {

@@ -45,9 +45,9 @@ func TestStatus(t *testing.T) {
 	exit, out, _ := call(t, demo.New(time.Now(), 200), "status")
 	for _, want := range []string{
 		"mn1  xCAT 2.20.1  222 nodes",
-		"▲ c017       no answer",
-		"▲ c030-c033  came up different  it runs " + toys.Before,
-		"▲ c041       assignment broken  its boot file starts " + toys.Before,
+		"▲ c017       no answer       ssh: Connection timed out\n",
+		"▲ c030-c033  wrong image     it runs " + toys.Before,
+		"▲ c041       boot mismatch   its boot file points to " + toys.Before,
 		toys.GPU + "          4      0  4 reboot pending",
 	} {
 		if !strings.Contains(out, want) {
@@ -146,10 +146,10 @@ func (queueless) Queue(context.Context) (look.Queue, error) {
 // A node must not look free because nobody could say what runs on it.
 func TestWithoutTheSchedulerTheJobsAreNotKnown(t *testing.T) {
 	exit, out, _ := call(t, queueless{demo.New(time.Now(), 200)}, "nodes", "gpu01")
-	if exit != exitUnknown || !strings.Contains(out, "the same     ?  20 days") {
+	if exit != exitUnknown || !strings.Contains(out, "same        ?  20 days") {
 		t.Errorf("exit %d\n%s", exit, out)
 	}
-	if _, out, _ = call(t, queueless{demo.New(time.Now(), 200)}, "status"); !strings.Contains(out, "The scheduler is not known: scontrol ended with 1") {
+	if _, out, _ = call(t, queueless{demo.New(time.Now(), 200)}, "status"); !strings.Contains(out, "The scheduler could not be read: scontrol ended with 1") {
 		t.Errorf("got\n%s", out)
 	}
 }
@@ -199,7 +199,7 @@ func TestOneNodeAndOneImage(t *testing.T) {
 
 func TestDoctor(t *testing.T) {
 	_, out, _ := call(t, demo.New(time.Now(), 200), "doctor")
-	for _, want := range []string{"■ xCAT        2.20.1\n", "▲ Boot files  the next boot of these does not give them what they are assigned: c041\n", "■ Scheduler   Slurm\n", "/install has 412G free"} {
+	for _, want := range []string{"■ xCAT        2.20.1\n", "▲ Boot files  will not boot their assigned image: c041\n", "■ Scheduler   Slurm\n", "/install has 412G free"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("%q is not in\n%s", want, out)
 		}
@@ -222,11 +222,11 @@ func TestConfig(t *testing.T) {
 		t.Errorf("exit %d\n%s", exit, out)
 	}
 	write("[rollout]\nfanout = 0\n")
-	if exit, out, _ = call(t, nil, "config", "check", dir); exit != exitSome || out != dir+"/config.toml:2: rollout.fanout: has to be 1 or more\n" {
+	if exit, out, _ = call(t, nil, "config", "check", dir); exit != exitSome || out != dir+"/config.toml:2: rollout.fanout: must be 1 or more\n" {
 		t.Errorf("exit %d\n%s", exit, out)
 	}
 	write("[rollout]\nfanout = 9\n")
-	if exit, out, _ = call(t, nil, "config", "check", dir); exit != exitDone || !strings.HasPrefix(out, "Nothing is wrong with "+dir) {
+	if exit, out, _ = call(t, nil, "config", "check", dir); exit != exitDone || out != dir+"/config.toml is valid\n" {
 		t.Errorf("exit %d\n%s", exit, out)
 	}
 }
@@ -259,8 +259,8 @@ here = ["true"]
 		out  string
 	}{
 		{"compute", exitDone, "#!/bin/sh\n"}, {"compute --json", exitDone, `{"type":"script","profile":"compute","text":"#!/bin/sh`},
-		{"compute --spread=0s", exitDone, "#!/bin/sh\n"}, {"compute --spread=-1s", exitUsage, "--spread takes"},
-		{"far", exitRefused, "cannot do that by themselves: fs"}, {"bare", exitUsage, "[profile.bare] has no steps"}, {"none", exitUsage, "there is no [profile.none]"},
+		{"compute --spread=0s", exitDone, "#!/bin/sh\n"}, {"compute --spread=-1s", exitUsage, "--spread must be"},
+		{"far", exitRefused, "cannot do them themselves: fs"}, {"bare", exitUsage, "[profile.bare] has no steps"}, {"none", exitUsage, "there is no [profile.none]"},
 	} {
 		var o strings.Builder
 		a := &app{out: &o, err: &o, lookup: func(string) (string, bool) { return "", false }, settings: dir}
@@ -411,7 +411,7 @@ func TestWhatIsNotKnownIsSaid(t *testing.T) {
 		json     string // In the line of the node.
 		inStatus string
 	}{
-		{"nothing is wrong", changed{}, exitDone, "the same", `"late":false`, ""},
+		{"nothing is wrong", changed{}, exitDone, "same", `"late":false`, ""},
 		{"its boot file cannot be read", changed{boot: func(b *xcat.Boot) { b.Image = fact.Unknown[string](refused) }},
 			exitUnknown, "permission denied", `"boot":{"image":null,"why":{"code":"error","about":"permission denied"}}`, "permission denied"},
 		{"its boot file is on a server", changed{boot: func(b *xcat.Boot) { b.Image = fact.Unknown[string](reason.New(reason.OnServiceN, "sn1")) }},
@@ -419,7 +419,7 @@ func TestWhatIsNotKnownIsSaid(t *testing.T) {
 			"Boot files not read: those of gpu01 are on the service node sn1"},
 		{"its jobs are hidden", changed{queue: func(n *queue.Node) { n.State, n.Jobs = "MIXED", fact.Unknown[int](reason.New(reason.JobsHidden, "")) }},
 			exitUnknown, " ? ", `"jobs":null,"out":false},"scheduler_why":{"code":"jobs-hidden"}`, ""},
-		{"its image is being packed", changed{id: reason.New(reason.Packing, "")}, exitUnknown, "older than its number", `"why":{"code":"packing"}`, "older than its number"},
+		{"its image is being packed", changed{id: reason.New(reason.Packing, "")}, exitUnknown, "older than its IMAGEUUID", `"why":{"code":"packing"}`, "older than its IMAGEUUID"},
 	} {
 		c.src.Cluster = demo.New(time.Now(), 200)
 		exit, out, _ := call(t, c.src, "nodes", "gpu01")
@@ -446,7 +446,7 @@ func TestWhatIsNotKnownIsSaid(t *testing.T) {
 // gpu08 was given its image two days ago, and nobody has restarted it.
 func TestWaitingForLongIsSaid(t *testing.T) {
 	exit, out, _ := call(t, demo.New(time.Now(), 200), "status", "gpu05,gpu06,gpu07,gpu08")
-	if exit != exitSome || !strings.Contains(out, "waiting for 2 days") || !strings.Contains(out, "gpu08") {
+	if exit != exitSome || !strings.Contains(out, "pending for 2 days") || !strings.Contains(out, "gpu08") {
 		t.Errorf("exit %d\n%s", exit, out)
 	}
 	if exit, out, _ = call(t, demo.New(time.Now(), 200), "status", "gpu05,gpu06,gpu07"); exit != exitDone {
@@ -458,7 +458,7 @@ func TestWaitingForLongIsSaid(t *testing.T) {
 }
 
 func TestARangeWithoutNodes(t *testing.T) {
-	if _, out, _ := call(t, empty{demo.New(time.Now(), 200)}, "nodes", "gpu01"); out != "No node is in gpu01.\n" {
+	if _, out, _ := call(t, empty{demo.New(time.Now(), 200)}, "nodes", "gpu01"); out != "No node matches gpu01.\n" {
 		t.Errorf("got %q", out)
 	}
 }
@@ -479,7 +479,7 @@ func TestAnOutputThatCannotBeWrittenIsAnError(t *testing.T) {
 		var e bytes.Buffer
 		a := &app{out: &full{100}, err: &e, settings: t.TempDir(), lookup: func(string) (string, bool) { return "", false },
 			open: func(*config.Files) (doctor.Source, error) { return demo.New(time.Now(), 200), nil }}
-		if exit := a.run(t.Context(), strings.Fields(args)); exit != exitUnknown || e.String() != "xcat-tower: the output is not complete: no space left on device\n" {
+		if exit := a.run(t.Context(), strings.Fields(args)); exit != exitUnknown || e.String() != "xcat-tower: the output is incomplete: no space left on device\n" {
 			t.Errorf("%s: exit %d, %q", args, exit, e.String())
 		}
 	}
@@ -487,28 +487,34 @@ func TestAnOutputThatCannotBeWrittenIsAnError(t *testing.T) {
 
 func TestMistakesOnTheCommandLine(t *testing.T) {
 	for args, say := range map[string]string{
-		"--json":                        `"about":"--json goes with a command"`,
+		"--json":                        `"about":"--json needs a command"`,
 		"config check /no/such/folder":  "xcat-tower: /no/such/folder: there is no such folder\n",
 		"config check /etc/hosts":       "xcat-tower: /etc/hosts: there is no such folder\n",
 		"--json config check /no/thing": `"about":"/no/thing: there is no such folder"`,
-		"commit":                        "name the osimage to make a copy of",
-		"commit a --continue b":         "name the osimage to make a copy of",
-		"commit a -e true --script /x":  "two ways to say the same",
-		"commit a":                      "without a terminal it takes",
-		"prune":                         "without a terminal it takes --yes",
-		"--json prune a":                "without a terminal it takes --yes",
+		"commit":                        "name the osimage to copy",
+		"commit a --continue b":         "name the osimage to copy",
+		"commit a -e true --script /x":  "use either --script or -e, not both",
+		"commit a":                      "without a terminal, use --install",
+		"prune":                         "without a terminal, use --yes",
+		"--json prune a":                "without a terminal, use --yes",
 		"commit a --copy /etc/hosts":    "/etc/hosts is not FROM:TO",
 		"commit a --copy /etc/hosts:x":  "/etc/hosts:x is not FROM:TO",
 		"commit a --copy /no/such:/x":   "/no/such: no such file",
 		"commit a --script /no/such":    "/no/such: no such file",
-		"config chek":                   "chek is no command of config. It has check",
-		"power rebot c001":              "rebot is no command of power. It has off, on, reboot",
-		"--json profile exprt x":        "exprt is no command of profile. It has export",
-		"completion klingon":            "klingon is no command of completion. It has bash",
-		"power":                         "power takes one of these: off, on, reboot",
-		"deploy a b --fanout 0":         "--fanout takes a number from 1 on",
-		"deploy a b --canary=-3":        "--canary takes a number from 0 on",
-		"deploy a b --now=-1":           "--now takes how many",
+		"config chek":                   "unknown command chek for config. Use check",
+		"power rebot c001":              "unknown command rebot for power. Use off, on, reboot",
+		"--json profile exprt x":        "unknown command exprt for profile. Use export",
+		"completion klingon":            "unknown command klingon for completion. Use bash",
+		"power":                         "power needs a subcommand: off, on, reboot",
+		"deploy a b --fanout 0":         "--fanout must be 1 or more",
+		"deploy a b --canary=-3":        "--canary must be 0 or more",
+		"deploy a b --now=-1":           "--now needs the number of nodes that have jobs",
+		"deploy a b --lock-wait -5m":    "--lock-wait must be 0 or more",
+		"resume t1 --now=-3":            "--now needs the number of nodes that have jobs",
+		// What the parser says about a mistake is JSON as well, wherever --json is.
+		"nodes --what --json": `"command":"nodes","exit":2,"error":{"code":"error","about":"unknown flag: --what"`,
+		"nodes a b c --json":  `"command":"nodes","exit":2,`,
+		"nodes --what":        "xcat-tower: unknown flag: --what\n",
 	} {
 		if exit, out, errOut := call(t, nil, strings.Fields(args)...); exit != exitUsage || !strings.Contains(out+errOut, say) {
 			t.Errorf("%s: exit %d, %q, %q", args, exit, out, errOut)

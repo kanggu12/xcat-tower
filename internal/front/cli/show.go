@@ -27,7 +27,7 @@ import (
 func (a *app) status() *cobra.Command {
 	return &cobra.Command{
 		Use: "status [NODERANGE]", Args: cobra.MaximumNArgs(1),
-		Short: "What needs a look, and which images the nodes are assigned",
+		Short: "Show problems, and which images the nodes are assigned",
 		RunE: func(c *cobra.Command, args []string) error {
 			return a.view(c, look.Options{Range: first(args)}, report.Text.Status, report.Lines.Assigned)
 		},
@@ -37,7 +37,7 @@ func (a *app) status() *cobra.Command {
 func (a *app) nodes() *cobra.Command {
 	return &cobra.Command{
 		Use: "nodes [NODERANGE]", Args: cobra.MaximumNArgs(1),
-		Short: "What each node runs and what it is assigned",
+		Short: "Show what each node runs and what it is assigned",
 		RunE: func(c *cobra.Command, args []string) error {
 			return a.view(c, look.Options{Range: first(args)}, report.Text.Nodes, report.Lines.Nodes)
 		},
@@ -47,7 +47,7 @@ func (a *app) nodes() *cobra.Command {
 func (a *app) node() *cobra.Command {
 	return &cobra.Command{
 		Use: "node NODERANGE", Args: cobra.ExactArgs(1),
-		Short: "Everything about a node, with its power",
+		Short: "Show everything about a node, including its power",
 		RunE: func(c *cobra.Command, args []string) error {
 			return a.view(c, look.Options{Range: args[0], Power: true}, report.Text.Node, report.Lines.Nodes)
 		},
@@ -57,7 +57,7 @@ func (a *app) node() *cobra.Command {
 func (a *app) images() *cobra.Command {
 	return &cobra.Command{
 		Use: "images", Args: cobra.NoArgs,
-		Short: "Every osimage, and how many nodes have it",
+		Short: "List the osimages, and how many nodes have each",
 		RunE: func(c *cobra.Command, _ []string) error {
 			return a.view(c, look.Options{Packed: true}, report.Text.Images, report.Lines.Images, report.Sorted)
 		},
@@ -67,7 +67,7 @@ func (a *app) images() *cobra.Command {
 func (a *app) image() *cobra.Command {
 	return &cobra.Command{
 		Use: "show OSIMAGE", Args: cobra.ExactArgs(1),
-		Short: "Everything about an osimage, with its nodes",
+		Short: "Show everything about an osimage, including its nodes",
 		RunE: func(c *cobra.Command, args []string) error {
 			src, err := a.source()
 			if err != nil {
@@ -156,10 +156,10 @@ func (a *app) doctor() *cobra.Command {
 }
 
 func (a *app) config() *cobra.Command {
-	group := &cobra.Command{Use: "config", Short: "The settings: whether they are right, and what holds"}
+	group := &cobra.Command{Use: "config", Short: "Check or show the settings"}
 	group.AddCommand(&cobra.Command{
 		Use: "check [FOLDER]", Args: cobra.MaximumNArgs(1),
-		Short: "Read the settings and name every mistake with its line",
+		Short: "Check the settings, and name every mistake with its line",
 		RunE: func(c *cobra.Command, args []string) error {
 			dir := a.settings
 			if len(args) > 0 {
@@ -201,7 +201,7 @@ func (a *app) config() *cobra.Command {
 		},
 	}, &cobra.Command{
 		Use: "show [NODE]", Args: cobra.MaximumNArgs(1),
-		Short: "Every setting that holds, and where it is written",
+		Short: "Show every setting in effect, and where it is set",
 		RunE: func(c *cobra.Command, args []string) error {
 			files, err := config.Read(a.settings)
 			if err != nil {
@@ -230,14 +230,13 @@ func (a *app) config() *cobra.Command {
 
 // profile is about the kinds of nodes that the settings have.
 func (a *app) profile() *cobra.Command {
-	group := &cobra.Command{Use: "profile", Short: "What is set for a kind of nodes"}
+	group := &cobra.Command{Use: "profile", Short: "Work with the settings for a kind of node"}
 	spread := 30 * time.Second
 	c := &cobra.Command{
 		Use: "export NAME", Args: cobra.ExactArgs(1),
-		Short: "Write a script with which nodes take themselves through the steps of a profile",
-		Long: `The script is for xCAT's postbootscripts. A node that is restarted by whatever means is
-ready then, too. It does the same as a rollout does with these steps, and both keep out of
-each other's way.`,
+		Short: "Write a script with which nodes run the steps of a profile themselves",
+		Long: `The script is for xCAT's postbootscripts, so that nodes get ready however they are rebooted.
+It does the same with these steps as a rollout does, and the two keep out of each other's way.`,
 		Example: `  xcat-tower profile export compute > /install/postscripts/ready-compute
   chmod 755 /install/postscripts/ready-compute
   chdef -t osimage -o rocky9-compute -p postbootscripts=ready-compute`,
@@ -272,7 +271,7 @@ each other's way.`,
 			return err
 		},
 	}
-	c.Flags().DurationVar(&spread, "spread", spread, "over how long nodes that boot together begin with what they have to do")
+	c.Flags().DurationVar(&spread, "spread", spread, "the time over which nodes that boot together spread their start")
 	group.AddCommand(c)
 	return group
 }

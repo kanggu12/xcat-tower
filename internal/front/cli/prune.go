@@ -19,6 +19,7 @@ import (
 
 	"github.com/kanggu12/xcat-tower/internal/core/nodes"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/settings"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
 	"github.com/kanggu12/xcat-tower/internal/engine/prune"
 	"github.com/kanggu12/xcat-tower/internal/engine/site"
@@ -44,17 +45,45 @@ func (a *app) prune() *cobra.Command {
 	var stale, back, yes, all, detach, dry bool
 	c := &cobra.Command{
 		Use:   "prune [OSIMAGE...]",
-		Short: "Delete images that nobody needs",
-		Long: `Without a name it is about the images that were made here: those that no node is assigned,
-starts or runs, and that are not among the last ones of their osimage. An image that is
-named is deleted when no node needs it, whoever made it.
+		Short: "Delete images that no node needs",
+		Long: `Without a name, this deletes images that were made with xcat-tower, that no node is assigned,
+boots or runs, and that are not among the newest of their osimage. An image that is named is
+deleted when no node needs it, whoever made it.
 
-It is shown first what would go. Nothing is deleted while it is not known what every node
-runs. --without leaves out nodes that do not answer.`,
+The list is shown first. Nothing is deleted while it is not known what every node runs.
+--without leaves out nodes that do not answer.`,
 		RunE: func(c *cobra.Command, args []string) error {
 			if !dry && !yes && (a.json || !a.asks) {
 				a.began = false
 				return errors.New(words.T("prune.terminal"))
+			}
+			if a.demo && dry {
+				r, err := a.toys()
+				if err != nil {
+					return err
+				}
+				silent := map[string]bool{}
+				if without != "" {
+					some, err := a.toy.Range(c.Context(), without)
+					if err != nil {
+						return err
+					}
+					for _, n := range some {
+						silent[n] = true
+					}
+				}
+				found, err := r.Prune(c.Context(), args, settings.Default().Prune.Keep, silent)
+				if err != nil {
+					return err
+				}
+				if len(args) > 0 && slices.ContainsFunc(found.Images, func(i *prune.Item) bool { return i.Why != nil }) {
+					a.exit = exitRefused
+				}
+				a.spareable(found, all)
+				if a.json {
+					report.NewLines(a.out).Done(name(c), a.exit, "", false, nil)
+				}
+				return nil
 			}
 			q, err := a.request(c, task.Prune, "", dry)
 			if err != nil {
@@ -94,11 +123,7 @@ runs. --without leaves out nodes that do not answer.`,
 					refused = true
 				}
 			}
-			if !a.json {
-				a.text().Spare(found, all, time.Now())
-			} else {
-				report.NewLines(a.out).Spare(found)
-			}
+			a.spareable(found, all)
 			switch {
 			case refused && len(args) > 0 && (dry || len(o.Images) == 0):
 				a.exit = exitRefused
@@ -119,14 +144,23 @@ runs. --without leaves out nodes that do not answer.`,
 			return a.spare(q, o, detach)
 		},
 	}
-	c.Flags().StringVar(&without, "without", "", "nodes that may stay silent, as a noderange")
-	c.Flags().BoolVar(&stale, "ignore-stale-boot-files", false, "boot files of nodes that xCAT does not have any more keep nothing")
-	c.Flags().BoolVar(&back, "no-way-back", false, "nodes need not be able to go back to what they ran before")
+	c.Flags().StringVar(&without, "without", "", "nodes that need not answer, as a `noderange`")
+	c.Flags().BoolVar(&stale, "ignore-stale-boot-files", false, "ignore boot files of nodes that are no longer in xCAT")
+	c.Flags().BoolVar(&back, "no-way-back", false, "also delete images that a rollback would need")
 	c.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask")
-	c.Flags().BoolVar(&all, "all", false, "show each image that stays, and why")
-	c.Flags().BoolVar(&detach, "detach", false, "return as soon as it has begun")
+	c.Flags().BoolVar(&all, "all", false, "also list the images that are kept, and why")
+	c.Flags().BoolVar(&detach, "detach", false, "return once the task has started")
 	c.Flags().BoolVar(&dry, "dry-run", false, "show what would be deleted, and do nothing")
 	return c
+}
+
+// spareable shows what would be deleted, and what stays.
+func (a *app) spareable(p *prune.Plan, all bool) {
+	if a.json {
+		report.NewLines(a.out).Spare(p)
+		return
+	}
+	a.text().Spare(p, all, time.Now())
 }
 
 // ask asks something and returns what was typed, or "" when nobody answers any more.

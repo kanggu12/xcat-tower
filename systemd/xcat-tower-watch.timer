@@ -1,0 +1,11 @@
+# systemctl enable --now xcat-tower-watch.timer
+[Unit]
+Description=xcat-tower: look at the nodes every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

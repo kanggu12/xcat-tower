@@ -1,0 +1,13 @@
+# Looks at the cluster once, and runs the hooks of the site for what has begun or is over. The
+# timer beside it starts this every minute.
+[Unit]
+Description=xcat-tower: look at the nodes, and tell the site what needs a look
+Documentation=https://github.com/kanggu12/xcat-tower/blob/main/docs/watch.md
+After=network-online.target xcatd.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/xcat-tower watch --once
+# 1: there is something to look at. That is what it is for, and no failure of this unit.
+SuccessExitStatus=1

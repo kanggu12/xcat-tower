@@ -31,95 +31,84 @@
   <img alt="The first page of the xcat-tower screen for a cluster of 222 nodes. A band across the full width has a color for each state: 206 nodes match, 2 boot from disk, 2 are booting, 5 have a reboot pending, 1 is off, 4 run the wrong image, 1 has a boot mismatch and 1 does not answer. Below it on the left are the nodes that need attention: one that does not answer, four that run the wrong image, one whose boot file points to another image, and one whose reboot has been pending for two days. Then come a running deployment with 11 of 25 nodes ready and 1 failed, and the assigned images, each with a bar for its nodes. On the right are the details of the selected image: when it was packed, its size, its IMAGEUUID, its folder, and a sign for each of its 191 nodes." src="docs/assets/home.png">
 </p>
 
-xcat-tower runs on the management node of an [xCAT](https://xcat.org) cluster with diskless nodes. `genimage` and
-`packimage` overwrite the image that every node boots from. xcat-tower builds a new one next to it each time, tries it on
-a canary node, and rolls it out to the rest while jobs keep running. If the new image turns out to be a mistake, one
-command returns the nodes to what they ran before.
+In an [xCAT](https://xcat.org) cluster with diskless nodes, `genimage` and `packimage` overwrite the image that every node
+boots from. xcat-tower builds a new one next to it each time, tries it on a canary node, and rolls it out to the rest
+while jobs keep running. If it turns out to be a mistake, one command returns the nodes to what they ran before.
 
 ## Quick start
 
-As root on the management node (Linux on x86_64, ppc64le or aarch64):
+On the management node, as root:
 
 ```sh
-# 1. Install v0.1.1 into /usr/local/bin. It is a single file and needs no setup.
 curl -fsSL https://github.com/kanggu12/xcat-tower/releases/download/v0.1.1/xcat-tower-0.1.1-linux-installer.sh | sh
-
-# 2. Check that everything is there, then open the screen.
-xcat-tower doctor
 xcat-tower
-
-# 3. Build an image from one of your osimages, preview the rollout, and start it.
-xcat-tower build rocky9.6-x86_64-netboot-compute
-xcat-tower deploy rocky9.6-x86_64-netboot-compute.20261225-1 compute --dry-run
-xcat-tower deploy rocky9.6-x86_64-netboot-compute.20261225-1 compute
-
-# 4. Roll it back.
-xcat-tower rollback t2
 ```
 
-No cluster at hand? The demo opens the same screen on a made-up one:
+This opens the screen above on your cluster. It needs no setup, and nothing changes until you start something.
+
+No cluster at hand? Try it on a made-up one:
 
 ```sh
 docker run --rm -it ghcr.io/kanggu12/xcat-tower-demo
 ```
 
+[Your first image and rollout](docs/install.md#the-first-image-and-the-first-rollout) goes on from there, step by step.
+
 ## What it does
 
-- **Shows what each node really runs.** It compares the `IMAGEUUID` that a node booted from with the one it is assigned,
-  and checks what its boot file and kernel would start next. A node that came up with an old image is not just "booted".
-- **Keeps every build.** Each build is an osimage of its own, with its date, its packages and who made it. `diff`
-  compares two of them, and `commit` makes a modified copy of one in a minute or two.
-- **Rolls out while jobs run.** Nodes are drained in Slurm, finish their jobs, reboot, and return once they run the new
-  image and pass your site's checks. A canary node goes first, and the rollout stops by itself when too many nodes fail.
-- **Rolls back.** `rollback` returns each node to what it ran before, and that image is kept for as long as it may be
-  needed.
-- **Survives interruptions.** Every step is on disk before it is carried out. If your connection drops, the task keeps
-  running. If the management node goes down, `resume` checks every node and continues.
-- **Finds the cause.** `diagnose` reads the logs of DHCP, TFTP and the web server and the console, and tells you how far
-  a node got and what went wrong there.
-- **Deletes only what no node needs.** `prune` deletes an image only when it is certain that no node is assigned it,
-  boots it, runs it or would be rolled back to it.
-- **Fits your site.** [Settings](docs/settings.md) cover checks before a node takes jobs, hooks, another power tool, a
-  proxy, a scheduler on another machine, and nodes without a BMC. A standard xCAT needs none of them.
-- **Works in scripts and monitoring.** Every command has JSON output and stable exit statuses, and
-  [`watch`](docs/watch.md) sends messages and writes Prometheus metrics.
+```sh
+xcat-tower build OSIMAGE          # a new image next to the old one
+xcat-tower deploy IMAGE NODES     # shows the plan, asks, and rolls it out
+xcat-tower rollback TASK          # back to what the nodes ran before
+```
+
+<p align="center">
+  <img alt="The page of a running deployment, 6 min 45 s after it started. A band shows the progress: 11 of 25 nodes are ready and 1 has failed. Below it each state has a line with a sign for each of its nodes: ready, failed, getting ready, starting, draining and waiting. The failed line is selected, and on the right is the node and the reason: /scratch is not mounted. At the bottom left are the nodes whose state changed most recently." src="docs/assets/progress.png">
+</p>
+
+- **Shows what each node really runs**, by the `IMAGEUUID` that it booted from. A node that came up with an old image is
+  not just "booted".
+- **Keeps every build** as an osimage of its own. `diff` compares two of them, and `commit` makes a modified copy of one.
+- **Rolls out while jobs run.** Nodes finish their jobs before they reboot, and the rollout stops by itself when too
+  many of them fail.
+- **Survives interruptions.** A task goes on when you log out, and `resume` continues it after a crash.
+- **Finds the cause.** `diagnose` reads the logs of the boot and tells you how far a node got.
+- **Deletes only what no node needs.** `prune` keeps every image that a node is assigned, boots, runs or may be rolled
+  back to.
+- **Fits your site and your scripts.** [Settings](docs/settings.md) add checks, hooks and other power tools. Every
+  command has JSON output, and [`watch`](docs/watch.md) sends alerts and writes Prometheus metrics.
 
 ## How it works
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/pieces-dark.svg">
-    <img alt="How xcat-tower fits together. On the left is how you use it: the screen, a command, or a script or timer. In the middle is the management node, where xcat-tower checks what each node really runs, decides what is next and when to stop, records each step before it is done, and acts on a few nodes at a time. It works with xCAT (genimage, nodeset, rpower), with Slurm (scontrol, squeue) and with its records, which are files in one folder. On the right are the nodes: some run the new build, some are booting it, some are finishing their jobs, and the others are still on the previous one. A canary goes first, the rollout stops if too many nodes fail, and rollback returns each node to what it ran before. It is easy to remove: the images are ordinary xCAT osimages, and the cluster keeps running without it." src="docs/assets/pieces-light.svg">
+    <img alt="How xcat-tower fits together. On the left is how you use it: the screen, a command, a script, or a timer. In the middle is the management node. There xcat-tower goes through four steps over and over: it looks at what each node runs, decides what is next or whether to stop, records that on disk, and then acts on a few nodes. It does so through the commands of xCAT and Slurm. genimage, packimage and nodeset give a node its network boot, rsetboot and rpower restart it through its BMC, xdsh asks it over ssh which image it runs, and scontrol and squeue drain it and tell which jobs its slurmd runs. The records are plain files in one folder. Nothing is installed on the nodes. Service nodes, if there are any, get the image before their nodes." src="docs/assets/pieces-light.svg">
   </picture>
 </p>
 
-`--dry-run` shows the plan and the commands behind it:
+xcat-tower is a single program without a server, a database or an agent. It works through the commands of xCAT and
+Slurm, and `--dry-run` shows them before anything runs.
 
-```text
-$ xcat-tower deploy rocky9.6-x86_64-netboot-gpu.20261222-1 gpu --dry-run
-deploy  rocky9.6-x86_64-netboot-gpu.20261222-1
-  Nodes      20   gpu01-gpu20
-  Running    20   rocky9.6-x86_64-netboot-gpu.20261201-1
-  With jobs  16   will wait up to 24 h for them
-  Download   31G  1.5G each
-  Canary     1    then up to 25 at once. Stops after 2 failures
-
-Commands, run in batches
-  scontrol update NodeName=gpu[01-20] State=DRAIN Reason="xcat-tower tN: deploy"
-  nodeset gpu01-gpu20 osimage=rocky9.6-x86_64-netboot-gpu.20261222-1
-  rsetboot gpu01-gpu20 net
-  rpower gpu01-gpu20 boot
-  scontrol update NodeName=gpu[01-20] State=RESUME
-```
-
-There is no server and no database. xcat-tower works through the commands of xCAT and Slurm, and shows them before it
-runs them. You can keep using `nodeset` and `lsdef` next to it.
+- **xCAT stays in charge.** Which image a node is assigned is read from xCAT's tables every time. You can keep using
+  `nodeset` and `lsdef` next to it.
+- **A task is a process of its own.** The screen and the commands start it and follow it. Every step is on disk before
+  it is carried out, so another process can take over at any point.
+- **It is easy to remove.** The images are ordinary osimages, and the cluster keeps running without xcat-tower.
 
 <p align="center">
-  <img alt="The page of a running deployment, 6 min 45 s after it started. A band shows the progress: 11 of 25 nodes are ready and 1 has failed. Below it each state has a line with a sign for each of its nodes: ready, failed, getting ready, starting, draining and waiting. The failed line is selected, and on the right is the node and the reason: /scratch is not mounted. At the bottom left are the nodes whose state changed most recently." src="docs/assets/progress.png">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/rollout-dark.svg">
+    <img alt="A rollout, node by node. One node goes through five stages, and each is verified: it is drained until no job is left, is assigned the image, which is checked in xCAT's tables, its boot file and its kernel, boots, is checked for the image's IMAGEUUID and the steps of your site, and returns to Slurm. Below that are fourteen nodes over time. A canary goes first while all others stay on the previous image and take jobs. Once it is ready, a few more start, and then the rest, each as soon as another one is done. Nodes with long jobs take longer and hold up nobody. One node fails and stays out of Slurm. Too many of these would stop the rollout." src="docs/assets/rollout-light.svg">
+  </picture>
 </p>
 
-[Internals](docs/internals.md) explains how it decides what to do next, what it records, and how it is tested.
+Each node goes through a rollout on its own, and counts as ready only when it reports the new image and has passed the
+checks of your site. What could not be read counts as unknown and never as fine: no image is deleted on a guess, and a
+rollout waits, and then stops, when xCAT or Slurm does not answer.
+
+[Internals](docs/internals.md) goes deeper: the processes, the layers of the code, how each step is decided, what is
+recorded, and how it is tested.
 
 ## What it runs on
 

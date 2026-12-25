@@ -16,6 +16,9 @@ import (
 func (l *lab) heard() string {
 	l.t.Helper()
 	text, _ := os.ReadFile(l.dir + "/heard")
+	if len(text) == 0 { // The hook may have opened it, and is about to write.
+		return ""
+	}
 	os.Remove(l.dir + "/heard")
 	var all []string
 	for line := range strings.Lines(string(text)) {

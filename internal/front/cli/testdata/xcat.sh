@@ -40,7 +40,10 @@ start() {
   # Slurm has a node that restarts while it is drained as down, too, and for the same reason.
   ! [ -e "$at/slurm/$1" ] || sed -i 's/^IDLE+DRAIN$/DOWN+DRAIN/' "$at/slurm/$1"
   set_to "nodes/$1" status booted
-  set_to "nodes/$1" statustime "$(date '+%m-%d-%Y %H:%M:%S')"
+  # No node starts twice within a second, as it can here. xCAT would say the same time then.
+  now=$(date '+%m-%d-%Y %H:%M:%S')
+  ! grep -qxF "statustime=$now" "$at/nodes/$1" || now=$(date -d '+1 second' '+%m-%d-%Y %H:%M:%S')
+  set_to "nodes/$1" statustime "$now"
 }
 
 case $command in

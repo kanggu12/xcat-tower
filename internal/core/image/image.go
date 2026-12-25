@@ -59,10 +59,14 @@ func (a Ident) Same(b Ident) bool {
 		return false
 	}
 	if a.Born.IsZero() || b.Born.IsZero() {
-		return a.Dev == b.Dev
+		return a.Dev == b.Dev || counted(a.Dev) && counted(b.Dev)
 	}
 	return a.Born.Equal(b.Born)
 }
+
+// counted reports whether a disk has its number only by the order in which it was mounted, as
+// one on the network does. After a restart, and on another machine, it has another one.
+func counted(dev uint64) bool { return dev>>8&0xfff == 0 && dev>>44 == 0 }
 
 // Deletion is what is kept about an image while it is deleted, and after. It is written
 // before anything is done to the image, with what somebody was shown of it. It is no
@@ -139,6 +143,12 @@ func Name(recipe, pattern string, now time.Time, taken func(string) bool) string
 			return name
 		}
 	}
+}
+
+// Simple reports whether a name is one with which every command of xCAT's does what it should.
+// rmimage does not with some that others take.
+func Simple(name string) bool {
+	return Plain(name) && name[0] != '.' && !strings.ContainsAny(name, "/+@%:")
 }
 
 // Plain reports whether xCAT can work with a name or a folder. It hands both to a

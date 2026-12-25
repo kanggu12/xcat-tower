@@ -279,7 +279,10 @@ func (p *Pruner) read(ctx context.Context) (*world, error) {
 	}
 	for _, n := range w.nodes {
 		if b := past[n.Name]; b.Task != "" {
-			w.uses.Ways = append(w.uses.Ways, spare.Way{Node: n.Name, Task: b.Task, Image: cmp.Or(b.Ran, b.Had)})
+			// It gets one of them, by what the task has done to it.
+			for _, image := range slices.Compact([]string{cmp.Or(b.Ran, b.Had), cmp.Or(b.Had, b.Ran)}) {
+				w.uses.Ways = append(w.uses.Ways, spare.Way{Node: n.Name, Task: b.Task, Image: image})
+			}
 		}
 	}
 	if w.made, err = p.Store.Images(); err != nil {
@@ -513,6 +516,9 @@ func (w *world) judge(name string, chosen map[string]bool, not spare.Ignore) (*I
 	}
 	if !it.Named && !it.Rest {
 		// Where a deletion has not come to its end, somebody has done something since.
+		if r := w.made[name]; r != nil && r.Whole.IsZero() && now.Packed && r.Same(now.Ident) {
+			return stays(reason.PackedLate, "") // By the daemon, or by a person who wants it.
+		}
 		if d.Half() || !spare.Ours(w.made[name], now) {
 			return stays(reason.Touched, "")
 		}
@@ -535,7 +541,7 @@ func removable(i cluster.Image) error {
 		return reason.New(reason.OtherArch, i.Arch)
 	case i.RootImgDir == "": // It would make one from other things.
 		return reason.New(reason.NoFolder, i.Name)
-	case !image.Plain(i.Name) || i.Name[0] == '.' || strings.ContainsAny(i.Name, "/+@%:"):
+	case !image.Simple(i.Name):
 		return reason.New(reason.NotPlain, i.Name)
 	case !image.Plain(i.RootImgDir) || !filepath.IsAbs(i.RootImgDir) || slices.Contains(strings.Split(i.RootImgDir, "/"), ".."):
 		return reason.New(reason.NotPlain, i.RootImgDir)

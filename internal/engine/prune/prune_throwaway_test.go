@@ -1246,3 +1246,32 @@ func TestServiceNodes(t *testing.T) {
 		t.Errorf("did %v", f.did)
 	}
 }
+
+// packimage has come to its end after somebody had stopped the build.
+func TestPackedAfterTheBuildWasStopped(t *testing.T) {
+	_, p := site(t)
+	r, err := p.Store.Image("r.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Whole, r.ID, r.Unpacked = time.Time{}, "", 0
+	if err := p.Store.SaveImage(r); err != nil {
+		t.Fatal(err)
+	}
+	if _, stay := p.plan(t, Order{}); stay["r.1"] != reason.PackedLate {
+		t.Errorf("it stays for %q", stay["r.1"])
+	}
+	if o, _ := p.plan(t, Order{}, "r.1"); !slices.Contains(strings.Fields(o.names()), "r.1") {
+		t.Errorf("by its name goes %q", o.names())
+	}
+}
+
+// A node was assigned one image, ran another one, and was only assigned that. It can go back
+// to the first.
+func TestTheWayBackOfOneThatWasNotRestarted(t *testing.T) {
+	f, p := site(t)
+	rolled(f, p, rollout.Node{To: "r.4", Had: "r.1", Ran: "r.4", Stay: true}, rollout.Ready)
+	if o, stay := p.plan(t, Order{}); slices.Contains(strings.Fields(o.names()), "r.1") {
+		t.Errorf("goes %q, stays %v", o.names(), stay)
+	}
+}

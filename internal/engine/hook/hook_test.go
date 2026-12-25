@@ -32,7 +32,6 @@ func TestSet(t *testing.T) {
 		{"task.before", "deploy", "any some"},
 		{"task.before", "build", "any"},
 		{"task.before", "rollback", "some"}, // Only what was made for it.
-		{"task.before", "abort", ""},
 		{"task.done", "deploy", "after"},
 		{"build.done", "build", ""},
 	} {

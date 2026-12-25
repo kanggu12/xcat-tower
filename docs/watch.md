@@ -108,7 +108,7 @@ tasks = ["deploy", "rollback"]
 | `run` | | the command, as a list. `{image}`, `{nodes}` and `{task}` are filled in |
 | `timeout` | `"5m"` | how long it may take. It is ended then, and has not passed |
 | `must_pass` | `true` for the first three | `false` lets it go on. The others cannot hold anything up |
-| `tasks` | every one but `rollback` and `abort` | the commands it is for: `["deploy", "power on"]`. Going back has no hook unless you name it |
+| `tasks` | every one but `rollback` | the commands it is for: `["deploy", "power on"]`. Going back has no hook unless you name it |
 
 Several for the same time run one after the other, in the order in which they are written.
 

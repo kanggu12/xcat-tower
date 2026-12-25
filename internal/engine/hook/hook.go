@@ -53,7 +53,7 @@ func Set(all []settings.Hook, on, kind string) []settings.Hook {
 			return true
 		}
 		if len(h.Tasks) == 0 { // Going back must not depend on what a site has thought of.
-			return kind == "rollback" || kind == "abort"
+			return kind == "rollback"
 		}
 		return !slices.Contains(h.Tasks, kind)
 	})

@@ -322,6 +322,7 @@ func (a *app) rollOn(q *request, o *rolling, view look.Options, more func(q *req
 			names[i] = p.Nodes[i].Name
 		}
 		was := p
+		o.want.Later = true
 		if v, err = look.Look(ctx, q.s, look.Options{Names: names}); err != nil {
 			return err
 		}
@@ -346,15 +347,9 @@ func (a *app) free(ctx context.Context, records *store.Store, p *deploy.Plan, ta
 			return reason.New(reason.Stopped, "")
 		case <-time.After(time.Second):
 		}
-		all, err := records.Holds("")
-		if err != nil {
+		var err error
+		if by, err = records.Others(p.Plan); err != nil {
 			return err
-		}
-		by = map[string]store.Hold{}
-		for i := range p.Nodes {
-			if h, ok := all[p.Nodes[i].Name]; ok {
-				by[p.Nodes[i].Name] = h
-			}
 		}
 	}
 	return nil

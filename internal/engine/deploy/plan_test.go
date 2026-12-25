@@ -17,6 +17,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/queue"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/rollout"
 	"github.com/kanggu12/xcat-tower/internal/core/settings"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
@@ -454,3 +455,17 @@ func TestWhoGoesFirst(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+	// Another task was waited for, and has given one of them the image.
+	s.add("n80", "new", "new", nil)
+	w.First = []string{"n05", "n80"}
+	if _, _, err := s.make(t, w); err == nil || err.Error() != "not-first: n80" {
+		t.Errorf("got %v", err)
+	}
+	w.Later = true
+	if p, _, err := s.make(t, w); err != nil || p.Canary != 1 || !p.Nodes[5].First {
+		t.Errorf("got %+v, %v", p, err)
+	}
+	w.First = []string{"n80"} // Then it is as if nobody was named.
+	if p, _, err := s.make(t, w); err != nil || p.Canary != 1 || slices.ContainsFunc(p.Nodes, func(n rollout.Node) bool { return n.First }) {
+		t.Errorf("got %+v, %v", p, err)
+	}

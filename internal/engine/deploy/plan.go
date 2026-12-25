@@ -38,6 +38,7 @@ type Want struct {
 	Fanout    int      // 0: as it is set.
 	Canary    int      // -1: as it is set.
 	First     []string // The nodes that go first.
+	Later     bool     // It was planned before, and then waited for other tasks.
 	StopThere *bool    // nil: as it is set.
 	Now       int      // How many nodes have jobs that may be ended. -1: none.
 }
@@ -567,6 +568,20 @@ func (m *making) fit(n look.Node, r *rollout.Node, profile settings.Profile) err
 func (m *making) order() error {
 	r, set := m.plan.Plan, m.p.Settings.Rollout
 	all := len(r.Nodes)
+// loads reports whether nodes start from an osimage without a disk.
+func (m *making) loads(name string) bool {
+	i, ok := m.v.Images[name]
+	return ok && (i.Diskless() || i.Statelite())
+}
+
+// done reports whether a node was left out because it has what the others are to get.
+func (m *making) done(name string) bool {
+	return slices.ContainsFunc(m.plan.Left, func(l Left) bool {
+		var why *reason.Reason
+		return l.Name == name && errors.As(l.Why, &why) && (why.Code == reason.Already || why.Code == reason.HasIt)
+	})
+}
+
 	if r.StopAfter = set.StopAfterFailures; r.StopAfter == 0 {
 		r.StopAfter = min(5, max(1, all/10))
 	}
@@ -578,13 +593,19 @@ func (m *making) order() error {
 	}
 	for _, name := range m.w.First {
 		i := slices.IndexFunc(r.Nodes, func(n rollout.Node) bool { return n.Name == name })
-		if i < 0 {
+		switch {
+		case i >= 0:
+			r.Nodes[i].First = true
+			first++
+		case m.w.Later && m.done(name): // The task that it has waited for has seen to it.
+		default:
 			return reason.New(reason.NotFirst, name)
+	first := 0
 		}
 		r.Nodes[i].First = true
 	}
-	if len(m.w.First) > 0 && m.w.Canary < 0 { // All of them, or the others would follow the first one.
-		r.Canary = len(m.w.First)
+	if first > 0 && m.w.Canary < 0 { // All of them, or the others would follow the first one.
+		r.Canary = first
 	}
 	if m.w.StopThere != nil {
 		r.StopThere = *m.w.StopThere

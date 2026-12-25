@@ -105,6 +105,11 @@ func TestATaskHasItsNodesForItself(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 	// What waits to be switched on can be switched on.
+	for assign, want := range map[bool]int{false: 0, true: 1} {
+		if by, err := s.Others(nodes(assign, "n3", "n4")); err != nil || len(by) != want {
+			t.Errorf("assign %v: others have %+v, %v", assign, by, err)
+		}
+	}
 	power, other := ask(t, s, nodes(false, "n3", "n4"))
 	defer other.Release()
 

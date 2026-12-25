@@ -177,9 +177,18 @@ func (t *Taken) Error() string { return fmt.Sprintf("other tasks have %d of the 
 
 // free returns an error when another task has a node.
 func (s *Store) free(p *rollout.Plan) error {
+	by, err := s.Others(p)
+	if err == nil && len(by) > 0 {
+		return &Taken{by}
+	}
+	return err
+}
+
+// Others are those of a plan's nodes that it can not have now, and which task has each.
+func (s *Store) Others(p *rollout.Plan) (map[string]Hold, error) {
 	holds, err := s.Holds("")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	by := map[string]Hold{}
 	for i := range p.Nodes {
@@ -191,10 +200,7 @@ func (s *Store) free(p *rollout.Plan) error {
 		}
 		by[p.Nodes[i].Name] = h
 	}
-	if len(by) > 0 {
-		return &Taken{by}
-	}
-	return nil
+	return by, nil
 }
 
 // Calls returns the file that every command gets that changes nodes: as long as one of them

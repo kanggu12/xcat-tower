@@ -50,9 +50,9 @@ jobs:
           go-version: "1.26.x"
           check-latest: true
       - name: the emulator
-        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends qemu-user-static
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends qemu-user
       - name: go test
-        run: GOARCH=ppc64le CGO_ENABLED=0 go test -count=1 -timeout 30m -exec qemu-ppc64le-static ./internal/core/... ./internal/front/tui ./internal/front/report
+        run: GOARCH=ppc64le CGO_ENABLED=0 go test -count=1 -timeout 30m -exec qemu-ppc64le ./internal/core/... ./internal/front/tui ./internal/front/report
 
   docs:
     name: notices and the release the README names

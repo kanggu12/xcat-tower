@@ -75,7 +75,7 @@ func TestACommandForTheScreen(t *testing.T) {
 			t.Errorf("%s: exit %d\n%s", line, exit, text)
 		}
 	}
-	if exit, text := a.runs(t.Context(), "power", "off", "gpu", "--expect", "20"); exit != exitRefused || !strings.Contains(text, "nothing is done in it") {
+	if exit, text := a.runs(t.Context(), "power", "off", "gpu", "--expect", "20"); exit != exitRefused || !strings.Contains(text, "the demo has no xCAT") {
 		t.Errorf("exit %d\n%s", exit, text)
 	}
 	// It has no steps, and nothing that came up by itself.
@@ -99,7 +99,7 @@ func TestTheRecordsOfTheDemo(t *testing.T) {
 		}
 	}
 	var out, errOut strings.Builder
-	if exit := execute([]string{"pause", "t47", "--demo"}, nil, &out, &errOut, t.TempDir()); exit != exitRefused || !strings.Contains(errOut.String(), "nothing is done in it") {
+	if exit := execute([]string{"pause", "t47", "--demo"}, nil, &out, &errOut, t.TempDir()); exit != exitRefused || !strings.Contains(errOut.String(), "the demo has no xCAT") {
 		t.Errorf("pause: %d, %s", exit, errOut.String())
 	}
 }

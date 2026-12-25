@@ -501,6 +501,14 @@ func TestMistakesOnTheCommandLine(t *testing.T) {
 		"commit a --copy /etc/hosts:x":  "/etc/hosts:x is not FROM:TO",
 		"commit a --copy /no/such:/x":   "/no/such: no such file",
 		"commit a --script /no/such":    "/no/such: no such file",
+		"config chek":                   "chek is no command of config. It has check",
+		"power rebot c001":              "rebot is no command of power. It has off, on, reboot",
+		"--json profile exprt x":        "exprt is no command of profile. It has export",
+		"completion klingon":            "klingon is no command of completion. It has bash",
+		"power":                         "power takes one of these: off, on, reboot",
+		"deploy a b --fanout 0":         "--fanout takes a number from 1 on",
+		"deploy a b --canary=-3":        "--canary takes a number from 0 on",
+		"deploy a b --now=-1":           "--now takes how many",
 	} {
 		if exit, out, errOut := call(t, nil, strings.Fields(args)...); exit != exitUsage || !strings.Contains(out+errOut, say) {
 			t.Errorf("%s: exit %d, %q, %q", args, exit, out, errOut)

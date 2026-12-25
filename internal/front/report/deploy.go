@@ -196,9 +196,9 @@ func rollRows(p *deploy.Plan) []Row {
 	if p.Boot || p.Off {
 		switch {
 		case p.Canary > 0 && p.StopThere:
-			rows = append(rows, Row{words.T("roll.first"), words.Count(p.Canary), words.T("roll.first.stop")})
+			rows = append(rows, Row{words.T("roll.first"), words.Count(min(p.Canary, len(p.Nodes))), words.T("roll.first.stop")})
 		case p.Canary > 0:
-			rows = append(rows, Row{words.T("roll.first"), words.Count(p.Canary), words.T("roll.first.note", words.Count(p.Fanout), words.N("count.failures", p.StopAfter))})
+			rows = append(rows, Row{words.T("roll.first"), words.Count(min(p.Canary, len(p.Nodes))), words.T("roll.first.note", words.Count(p.Fanout), words.N("count.failures", p.StopAfter))})
 		default:
 			rows = append(rows, Row{words.T("roll.wide"), words.Count(p.Fanout), words.T("roll.wide.note", words.N("count.failures", p.StopAfter))})
 		}

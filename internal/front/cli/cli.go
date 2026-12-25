@@ -151,8 +151,33 @@ var refusals = map[string]bool{
 	reason.HereSteps: true, reason.OneGo: true, reason.AtWork: true, reason.GoesBack: true, reason.GaveNone: true,
 }
 
+// strict has every group of commands refuse what is none of them. cobra shows the help and
+// ends with 0, and a script would go on.
+func (a *app) strict(c *cobra.Command) {
+	for _, sub := range c.Commands() {
+		a.strict(sub)
+	}
+	if !c.HasSubCommands() || c.Runnable() {
+		return
+	}
+	var names []string
+	for _, sub := range c.Commands() {
+		names = append(names, sub.Name())
+	}
+	c.Args = cobra.ArbitraryArgs
+	c.RunE = func(c *cobra.Command, args []string) error {
+		a.began = false // It is about the command line.
+		if len(args) > 0 {
+			return errors.New(words.T("group.unknown", args[0], name(c), strings.Join(names, ", ")))
+		}
+		return errors.New(words.T("group.what", name(c), strings.Join(names, ", ")))
+	}
+}
+
 func (a *app) command(ctx context.Context, args []string) int {
 	root := a.root()
+	root.InitDefaultCompletionCmd(args...) // Or cobra would add it after this.
+	a.strict(root)
 	root.SetArgs(args)
 	a.args = args
 	root.SetOut(a.out)

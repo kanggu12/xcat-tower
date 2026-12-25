@@ -572,7 +572,7 @@ func (a *app) follow(c *cobra.Command, records *store.Store, id string, output b
 				if steps := task.Fold(events).Steps; len(steps) > 0 && steps[len(steps)-1].Ended.IsZero() {
 					now := steps[len(steps)-1]
 					now.Says = cmp.Or(live.said, now.Says)
-					live.draw(a.out, ansi.Truncate(t.Step(now, true, time.Now()), a.live-1, "…"))
+					live.draw(a.out, ansi.Truncate(t.Step(now, true, time.Now()), a.live-1, a.cut()))
 				}
 			}
 		}
@@ -649,6 +649,14 @@ func halves(records *store.Store, k *store.Task) []string {
 		}
 	}
 	return all
+}
+
+// cut is what stands for the end of a line that is too long.
+func (a *app) cut() string {
+	if a.ascii {
+		return "~"
+	}
+	return "…"
 }
 
 // screenLine is the last line of a terminal, which is written again and again.

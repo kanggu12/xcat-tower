@@ -50,12 +50,14 @@ type rolling struct {
 	expect           int           // How many nodes are to be switched off, or -1.
 	wait             time.Duration // How long to wait for other tasks that have the nodes.
 	missed           bool          // Some nodes are left out that should not be.
+	typed            func(flag string) bool
 }
 
 // flags are those that every one of these commands has.
 func (o *rolling) flags(c *cobra.Command) *cobra.Command {
 	o.want.Canary, o.want.Now, o.expect = -1, -1, -1
 	f := c.Flags()
+	o.typed = f.Changed
 	f.BoolVarP(&o.yes, "yes", "y", false, "do not ask")
 	f.BoolVar(&o.dry, "dry-run", false, "show what would be done, and do nothing")
 	f.BoolVar(&o.detach, "detach", false, "return as soon as it has begun")
@@ -96,8 +98,12 @@ func (a *app) check(o *rolling) error {
 	switch {
 	case o.after != "" && o.after != "go" && o.after != "stop":
 		bad = words.T("roll.after")
-	case o.want.Fanout < 0:
+	case o.typed("fanout") && o.want.Fanout < 1:
 		bad = words.T("roll.fanout")
+	case o.typed("canary") && o.want.Canary < 0:
+		bad = words.T("roll.canary")
+	case o.typed("now") && o.want.Now < 0:
+		bad = words.T("roll.now")
 	case o.dry:
 	case o.want.Kind == task.PowerOff && o.expect < 0 && (a.json || !a.asks || o.yes):
 		bad = words.T("roll.expect")
@@ -768,7 +774,7 @@ func (a *app) trail(c *cobra.Command, records *store.Store, first *store.Task, p
 		case output:
 			v.Output = a.out
 		case a.live > 0:
-			v.Tick = func() { live.draw(a.out, ansi.Truncate(r.Line(mark.Going), a.live-1, "…")) }
+			v.Tick = func() { live.draw(a.out, ansi.Truncate(r.Line(mark.Going), a.live-1, a.cut())) }
 		}
 	}
 	k, err := work.Follow(c.Context(), records, id, v)

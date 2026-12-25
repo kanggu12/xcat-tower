@@ -55,6 +55,8 @@ type machine struct {
 	deaf    bool      // It is told to go down, and nobody complains, and it stays up.
 	stale   bool      // It comes back with the image that it had.
 	stuckTo bool      // What it is assigned cannot be taken back.
+	hung    time.Time // Since then it takes connections, and nothing comes of them,
+	hangs   time.Time // until then.
 }
 
 // server is a service node. It has boot files of its own for the nodes behind it.
@@ -184,6 +186,9 @@ func (w *world) starts(n *Node) []string {
 	}
 	return all
 }
+
+// hung reports whether a node is on and hangs whoever asks it something.
+func (w *world) hung(m *machine) bool { return m.up && w.now.Before(m.hangs) }
 
 // loads reports whether a node can load an osimage: from whichever starts it.
 func (w *world) loads(n *Node, image string) bool {
@@ -539,6 +544,12 @@ func (w *world) happen() {
 			m.ours, m.crashed = false, w.now
 		}
 	}
+	if w.chaos["hang"] > 0 && w.chance("hang") {
+		if name, m := w.some(); m.up {
+			m.hung, m.hangs = w.now, w.now.Add(time.Duration(1+w.rng.IntN(60))*time.Minute)
+			w.logf("%s hangs until %s", name, m.hangs.Format("15:04:05"))
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(w.servers)) {
 		s := w.servers[name]
 		switch {
@@ -581,7 +592,7 @@ func (w *world) happen() {
 
 // restart has a node restart.
 func (w *world) restart(name string, m *machine, takes time.Duration) {
-	m.up, m.jobs, m.mounted, m.power = false, 0, false, true
+	m.up, m.jobs, m.mounted, m.power, m.hangs = false, 0, false, true, time.Time{}
 	m.status, m.statusAt = "powering-on", w.now.Format("01-02-2006 15:04:05")
 	m.down = true
 	if m.comes = w.now.Add(takes); m.broken && m.boots == "new" {
@@ -669,6 +680,10 @@ func (w *world) allowed(k Work, name string) {
 			(!w.loads(n, "new") || len(w.starts(n)) == 0 || slices.ContainsFunc(w.starts(n), func(i string) bool { return i != "new" })) {
 			w.fail("%s is restarted and would start %s", name, w.starts(n))
 		}
+		// One that hangs has some time to come round when something must be done on it first.
+		if k.Verb != Leave && n.Leave && n.LeaveMust && !at.Left && w.hung(m) && at.Since.Sub(m.hung) > time.Minute+recent {
+			w.fail("%s to %s without the steps that come before", k.Verb, name)
+		}
 		if k.Verb == Restart && m.up && m.runs == n.To && w.plan.Assign && w.restarts[name] > 0 && at.Boots != bootID(name, m.boot) {
 			w.fail("%s is restarted again", name)
 		}
@@ -738,7 +753,7 @@ func (w *world) done(k Work, name string, broken bool) task.Why {
 			}
 		}
 	case Leave:
-		if broken || w.cutOff(w.run.plan[name]) {
+		if broken || w.hung(m) || w.cutOff(w.run.plan[name]) {
 			return no(reason.ScriptFailed)
 		}
 		m.mounted, m.ours = false, true
@@ -756,15 +771,21 @@ func (w *world) done(k Work, name string, broken bool) task.Why {
 		m.ours = true
 		w.restart(name, m, time.Duration(2+w.rng.IntN(6))*time.Minute)
 	case Halt:
-		if !m.up && (!m.bmc || !w.down.IsZero()) || broken || w.cutOff(w.run.plan[name]) {
+		if (!m.up || w.hung(m)) && (!m.bmc || !w.down.IsZero()) || broken || w.cutOff(w.run.plan[name]) {
 			return no(reason.Refused)
 		}
-		if m.up && (m.deaf || w.rng.IntN(4) == 0) { // It hangs on its way down.
+		if m.up && m.deaf {
+			return task.Why{}
+		}
+		if m.up && !w.hung(m) && w.rng.IntN(4) == 0 { // It hangs on its way down.
+			if w.rng.IntN(2) == 0 { // Its shell is gone already, and sshd is not.
+				m.hung, m.hangs = w.now, w.now.Add(24*time.Hour)
+			}
 			return task.Why{}
 		}
 		m.up, m.power, m.jobs, m.mounted, m.ours, m.down, m.comes = false, false, 0, false, true, true, time.Time{}
 	case Prepare:
-		if !m.up || m.sick && m.runs == "new" || w.cutOff(w.run.plan[name]) {
+		if !m.up || w.hung(m) || m.sick && m.runs == "new" || w.cutOff(w.run.plan[name]) {
 			return no(reason.ScriptFailed)
 		}
 		m.mounted = true
@@ -800,11 +821,15 @@ func (w *world) read(r Read) {
 			}
 		case Live:
 			s.Status, s.StatusAt = m.status, m.statusAt
-			if m.up && !w.cutOff(w.run.plan[name]) {
+			switch {
+			case w.hung(m) && !w.cutOff(w.run.plan[name]):
+				s.Live = fact.Unknown[state.Running](reason.New(reason.AskFailed, "xdsh did not finish in 45s"))
+				takes = 45 * time.Second
+			case m.up && !w.cutOff(w.run.plan[name]):
 				s.Live = fact.Some(state.Running{Image: m.runs, ID: "id-" + m.runs, BootID: bootID(name, m.boot), Since: m.since, Slurmd: !m.idle})
-			} else {
+			default:
 				s.Live = fact.Unknown[state.Running](reason.New(reason.Silent, ""))
-				takes = 6 * time.Second
+				takes = max(takes, 6*time.Second)
 			}
 		case Placing:
 			n := w.run.plan[name]

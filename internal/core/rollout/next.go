@@ -2,6 +2,7 @@ package rollout
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -696,6 +697,7 @@ func (j *judge) down(n *Node, at *At, live state.Running) {
 	}
 	restarted := up && at.Boots != "" && live.BootID != at.Boots
 	switch {
+	case j.speechless(n, at):
 	case up && live.ID != "" && live.ID == n.ToID && (restarted || !n.Again):
 		j.from(n, Checking, live.BootID) // Somebody was faster.
 	case !s.Power.Known() && !(n.InNode && up):
@@ -711,6 +713,33 @@ func (j *judge) down(n *Node, at *At, live state.Running) {
 	}
 }
 
+// hangs returns why nothing is known of a node that has said nothing and may be on all the
+// same, or nil. ssh says it of one that is off. One that hangs takes the connection.
+func (j *judge) hangs(n *Node) *reason.Reason {
+	var why *reason.Reason
+	if errors.As(j.w.Nodes[n.Name].Live.Why(), &why) && why.Code == reason.AskFailed {
+		return why
+	}
+	return nil
+}
+
+// speechless reports whether a node that has steps before it goes down hangs, so that they
+// cannot be done. It has some time to come round. Then it goes down without them, unless
+// they must have passed.
+func (j *judge) speechless(n *Node, at *At) bool {
+	why := j.hangs(n)
+	switch {
+	case !n.Leave || at.Left || why == nil || fact.Is(j.w.Nodes[n.Name].Power, false): // Nothing is on it then.
+		return false
+	case j.now.Sub(j.began(at)) <= back:
+		return true
+	case n.LeaveMust:
+		j.retreat(n, at, Failed, task.Why{Code: why.Code, About: why.About})
+		return true
+	}
+	return false
+}
+
 // off takes a node to being switched off.
 func (j *judge) off(n *Node, at *At) {
 	after := latest(at.Since, at.Did[Leave].At)
@@ -720,7 +749,7 @@ func (j *judge) off(n *Node, at *At) {
 	}
 	power := j.power(n, at.Since.Add(-seldom))
 	switch {
-	case j.w.Nodes[n.Name].PowerAt.IsZero():
+	case j.w.Nodes[n.Name].PowerAt.IsZero(), j.speechless(n, at):
 	case !up && fact.Is(power, false):
 		j.goes(n, Ready, "", task.Why{})
 	case !up && !power.Known(): // Nobody can tell, and nobody can do anything about it.
@@ -748,7 +777,8 @@ func (j *judge) halting(n *Node, at *At) {
 	waited := j.now.Sub(after)
 	switch {
 	case !read || j.w.Nodes[n.Name].PowerAt.Before(after):
-	case fact.Is(power, false), !power.Known() && !up && waited > settle: // Without a BMC, silence has to do.
+	// Without a BMC, silence has to do. One that takes the connection and then hangs is not off.
+	case fact.Is(power, false), !power.Known() && !up && j.hangs(n) == nil && waited > settle:
 		j.goes(n, Ready, "", task.Why{})
 	case did.Times == 0 && up && j.r.Phase == Aborting: // Or it is still about to go down.
 		if waited > back {

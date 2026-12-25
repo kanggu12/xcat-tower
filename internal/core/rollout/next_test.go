@@ -454,6 +454,54 @@ func TestAbortBeforeItWasTold(t *testing.T) {
 	}
 }
 
+// A node that takes the connection and then hangs is on. Without a BMC nobody can tell that it
+// has gone down, and nobody can do anything about it.
+func TestOffAndHangs(t *testing.T) {
+	for _, bmc := range []bool{true, false} {
+		p := plan(1)
+		p.Assign, p.Boot, p.Back, p.Off = false, false, false, true
+		p.Nodes[0].InNode = true
+		w := newWorld(t, 3, p)
+		m := w.nodes["n001"]
+		w.start("")
+		for w.run.Nodes["n001"].State != Halting {
+			w.step(time.Second)
+		}
+		m.bmc, m.hung, m.hangs = bmc, w.now, w.now.Add(24*time.Hour)
+		w.till(time.Hour)
+		at := w.run.Nodes["n001"]
+		if want := map[bool]State{true: Ready, false: Failed}[bmc]; at.State != want || m.up == bmc {
+			t.Errorf("with a BMC %v: %s (%s), up %v", bmc, at.State, at.Why.Code, m.up)
+		}
+	}
+}
+
+// Steps from before cannot be done on a node that hangs. It gets some time, and then it goes
+// down without them, or not at all when they must have passed.
+func TestLeavingWhatHangs(t *testing.T) {
+	for _, c := range []struct {
+		must bool
+		long time.Duration
+		want State
+		runs string
+	}{{false, 24 * time.Hour, Ready, "new"}, {true, 24 * time.Hour, Failed, "old"}, {true, 2 * time.Minute, Ready, "new"}} {
+		p := plan(1)
+		p.Nodes[0].Leave, p.Nodes[0].LeaveMust = true, c.must
+		w := newWorld(t, 5, p)
+		m := w.nodes["n001"]
+		m.hung, m.hangs = w.now, w.now.Add(c.long)
+		w.start("")
+		w.till(2 * time.Hour)
+		at := w.run.Nodes["n001"]
+		if at.State != c.want || m.runs != c.runs || m.drain != (c.want == Failed && m.drain) {
+			t.Errorf("must %v, hangs for %s: %s (%s %s), runs %s", c.must, c.long, at.State, at.Why.Code, at.Why.About, m.runs)
+		}
+		if left := !m.ours; c.long < time.Hour && left {
+			t.Error("it went down without its steps")
+		}
+	}
+}
+
 // A node that did not work when the task took it is no better for having been taken. When
 // nothing is done to it, it is out again for the reason of before.
 func TestANodeGoesBackAsItWas(t *testing.T) {
@@ -1033,7 +1081,7 @@ func rough(t *testing.T, seed uint64) *world {
 		what string
 		most float64 // In a thousand steps.
 	}{{"job", 1}, {"undrain", 20}, {"drain", 5}, {"nodeset", 5}, {"crash", 10}, {"change", 1}, {"bmc", 10}, {"wipe", 3}, {"lose", 2}, {"blind", 2}, {"mute", 1}, {"down", 1}, {"kill", 20}, {"pause", 2},
-		{"abort", 1}, {"xcat", 200}, {"unread", 200}, {"hook", 400}, {"server", 1}, {"forget", 3}} {
+		{"abort", 1}, {"xcat", 200}, {"unread", 200}, {"hook", 400}, {"server", 1}, {"forget", 3}, {"hang", 5}} {
 		if w.rng.IntN(2) == 0 {
 			w.chaos[c.what] = c.most * w.rng.Float64()
 		}

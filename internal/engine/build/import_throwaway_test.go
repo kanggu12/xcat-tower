@@ -21,7 +21,7 @@ func TestImport(t *testing.T) {
 	for _, name := range []string{"old", "older", "oldest", "a", "b"} {
 		at := filepath.Join(f.dir, name)
 		f.images[name] = map[string]string{"provmethod": "netboot", "osarch": machine(), "rootimgdir": at}
-		if err := errors.Join(os.Mkdir(at, 0o755), os.WriteFile(filepath.Join(at, "rootimg.cpio.gz"), nil, 0o644)); err != nil {
+		if err := errors.Join(os.Mkdir(at, 0o755), os.WriteFile(filepath.Join(at, "rootimg.cpio.gz"), []byte("packed"), 0o644)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -143,19 +143,38 @@ func TestBeforeAndDescribe(t *testing.T) {
 	delete(f.fail, "genimage")
 	hour++
 	third, _ := m.make(t, t.Context(), "r")
-	if got, err := m.Before(third.Name); err != nil || got != first.Name {
+	if got, err := m.Before(t.Context(), third.Name); err != nil || got != first.Name {
 		t.Errorf("got %s, %v", got, err)
 	}
 	for name, code := range map[string]string{first.Name: reason.NoneBefore, "r": reason.NotOurs} {
 		var r *reason.Reason
-		if _, err := m.Before(name); !errors.As(err, &r) || r.Code != code {
+		if _, err := m.Before(t.Context(), name); !errors.As(err, &r) || r.Code != code {
 			t.Errorf("%s: got %v", name, err)
 		}
+	}
+	// A copy is compared with what it is a copy of, whatever was made since.
+	if err := m.Store.Reserve(&image.Record{Name: "r.copy", Recipe: "r", From: first.Name, At: m.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := m.Before(t.Context(), "r.copy"); err != nil || got != first.Name {
+		t.Errorf("got %s, %v", got, err)
 	}
 	// One that was made here is on record, and another is read.
 	if r, err := m.Describe(t.Context(), first.Name); err != nil || r.ID != "u-1" {
 		t.Errorf("got %+v, %v", r, err)
 	}
+	// So is one that somebody has packed again.
+	f.id = "u-2"
+	if r, err := m.Describe(t.Context(), first.Name); err != nil || r.ID != "" || len(r.Packages) != 1 {
+		t.Errorf("got %+v, %v", r, err)
+	}
+	// What is deleted is only on record.
+	defined := f.images[first.Name]
+	delete(f.images, first.Name)
+	if r, err := m.Describe(t.Context(), first.Name); err != nil || r.ID != "u-1" {
+		t.Errorf("got %+v, %v", r, err)
+	}
+	f.images[first.Name], f.id = defined, ""
 	if err := os.MkdirAll(filepath.Join(f.images["r"]["rootimgdir"], "rootimg"), 0o755); err != nil {
 		t.Fatal(err)
 	}

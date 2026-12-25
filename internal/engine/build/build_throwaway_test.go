@@ -3,12 +3,14 @@
 package build
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/machine/run"
 	"github.com/kanggu12/xcat-tower/internal/machine/store"
 	"github.com/kanggu12/xcat-tower/internal/machine/xcat"
+	"github.com/kanggu12/xcat-tower/internal/testutil/packed"
 	"github.com/kanggu12/xcat-tower/internal/testutil/throwaway"
 )
 
@@ -35,6 +38,8 @@ type fake struct {
 	fail   map[string]error  // By the step.
 	lacks  string            // A file that genimage leaves out, and does not say so.
 	packed string            // What the packed files say that they are, in place of the name.
+	short  string            // A file that packimage leaves out, and does not say so.
+	id     string            // The number of what was packed last.
 	during func(step string) // Is called in the middle of each.
 	did    []string
 }
@@ -116,7 +121,11 @@ func (f *fake) Pack(_ context.Context, name string, _ io.Writer) error {
 	if err := f.at("packimage"); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(f.images[name]["rootimgdir"], "rootimg.cpio.gz"), []byte("packed"), 0o644)
+	folder := f.images[name]["rootimgdir"]
+	if err := os.MkdirAll(filepath.Join(folder, "rootimg"), 0o755); err != nil {
+		return err
+	}
+	return packed.Write(filepath.Join(folder, "rootimg.cpio.gz"), filepath.Join(folder, "rootimg"), f.short)
 }
 
 func (f *fake) Packed(i cluster.Image) xcat.Packed {
@@ -129,7 +138,7 @@ func (f *fake) Packed(i cluster.Image) xcat.Packed {
 	if f.packed != "" {
 		name = f.packed
 	}
-	return xcat.Packed{ID: fact.Some("u-1"), Name: name, File: file, Size: 6, At: st.ModTime()}
+	return xcat.Packed{ID: fact.Some(cmp.Or(f.id, "u-1")), Name: name, File: file, Size: st.Size(), At: st.ModTime()}
 }
 
 func (f *fake) Free(string) (int64, error) { return f.free, nil }
@@ -219,7 +228,7 @@ func TestABuild(t *testing.T) {
 		t.Fatalf("got %s, %v", k.Result, k.Err)
 	}
 	got := m.kept(t, "r.20261224-1")
-	if !got.Fit() || got.Folder != filepath.Join(filepath.Dir(old), "r.20261224-1") || got.ID != "u-1" || len(got.Files) != 3 || got.Packed() != 6 ||
+	if !got.Fit() || got.Folder != filepath.Join(filepath.Dir(old), "r.20261224-1") || got.ID != "u-1" || len(got.Files) != 3 || got.Packed() == 0 ||
 		got.Ino == 0 || len(got.Packages) != 1 || got.Attrs["rootimgdir"] != got.Folder {
 		t.Errorf("got %+v", got)
 	}
@@ -255,6 +264,29 @@ func TestWhatCannotBeBuilt(t *testing.T) {
 	f.free = 1024 // The last build took more than that.
 	var r *reason.Reason
 	if _, err := m.Plan(t.Context(), "r"); !errors.As(err, &r) || r.Code != reason.NoRoom {
+		t.Errorf("got %v", err)
+	}
+}
+
+// A folder that cannot be read is no reason to look for another number for ever.
+func TestWhereNothingCanBeRead(t *testing.T) {
+	f := newFake(t)
+	m := maker(t, f)
+	file := filepath.Join(f.dir, "netboot", "file")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.WriteFile(file, nil, 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Store.Reserve(&image.Record{Name: "r.1", Recipe: "r", At: m.Now(), Unpacked: 1}); err != nil { // The room is known from that.
+		t.Fatal(err)
+	}
+	f.images["r"]["rootimgdir"] = filepath.Join(file, "compute")
+	if _, err := m.Plan(t.Context(), "r"); !errors.Is(err, syscall.ENOTDIR) {
+		t.Errorf("got %v", err)
+	}
+	// And rmimage would not know what to do with such a name.
+	f.images["r+gpu"] = f.images["bare"]
+	var r *reason.Reason
+	if _, err := m.Plan(t.Context(), "r+gpu"); !errors.As(err, &r) || r.Code != reason.NotPlain {
 		t.Errorf("got %v", err)
 	}
 }
@@ -331,6 +363,7 @@ func TestHalfAnImageIsNotOne(t *testing.T) {
 				}
 			}
 		}},
+		{"packimage has packed a part of it", reason.HalfPacked, func(f *fake) { f.short = "etc/os-release" }},
 		{"genimage fails", reason.Other, func(f *fake) { f.fail["genimage"] = errors.New("no repository") }},
 		{"packimage fails", reason.Other, func(f *fake) { f.fail["packimage"] = errors.New("no space") }},
 	} {
@@ -385,6 +418,54 @@ func TestWhatASiteOpensIsClosed(t *testing.T) {
 	}
 }
 
+// again are the steps of looking at an image once more.
+func (m *Maker) again(t *testing.T, r *image.Record) []string {
+	t.Helper()
+	steps, err := m.Again(t.Context(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return steps
+}
+
+// xCAT's daemon packs an image to its end when the command for it is ended.
+func TestPackedAfterItWasStopped(t *testing.T) {
+	f := newFake(t)
+	m := maker(t, f)
+	f.fail["packimage"] = context.Canceled
+	r, _ := m.make(t, t.Context(), "r")
+	var why *reason.Reason
+	if _, err := m.Again(t.Context(), r); !errors.As(err, &why) || why.Code != reason.NotPacked {
+		t.Errorf("got %v", err)
+	}
+	delete(f.fail, "packimage")
+	if err := f.Pack(t.Context(), r.Name, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	r = m.kept(t, r.Name) // Another process has only that.
+	if k := m.work(t, t.Context(), r, m.Steps(r, Order{Steps: m.again(t, r)})); k.Result != task.OK || !m.kept(t, r.Name).Fit() || len(m.kept(t, r.Name).Files) != 3 || len(m.kept(t, r.Name).Packages) != 1 {
+		t.Errorf("got %s, %v, %+v", k.Result, k.Err, m.kept(t, r.Name))
+	}
+}
+
+// Nobody is asked about an image that is gone, or that is another one by now.
+func TestNoLastWordAboutAnother(t *testing.T) {
+	f := newFake(t)
+	m := maker(t, f)
+	m.Settings.Hook = []settings.Hook{{On: "build.done", Run: []string{"drivers", "{image}"}}}
+	r, _ := m.make(t, t.Context(), "r")
+	f.did, f.id = nil, "u-2"
+	var why *reason.Reason
+	if k := m.work(t, t.Context(), r, m.Steps(r, Order{Steps: m.again(t, r)})); !errors.As(k.Err, &why) || why.Code != reason.Replaced || len(f.did) > 0 {
+		t.Errorf("packed again: %v, did %q", k.Err, f.did)
+	}
+	f.id = ""
+	delete(f.images, r.Name)
+	if k := m.work(t, t.Context(), r, m.Steps(r, Order{Steps: m.again(t, r)})); k.Result == task.OK || len(f.did) > 0 {
+		t.Errorf("gone: %s, did %q", k.Result, f.did)
+	}
+}
+
 func TestTheSiteHasTheLastWord(t *testing.T) {
 	f := newFake(t)
 	m := maker(t, f)
@@ -399,12 +480,12 @@ func TestTheSiteHasTheLastWord(t *testing.T) {
 	// It is asked again, and nothing is built for that.
 	bad["drivers"], f.did = false, nil
 	r = m.kept(t, r.Name)
-	if k := m.work(t, t.Context(), r, m.Steps(r, Order{Steps: m.Again()})); k.Result != task.OK || !m.kept(t, r.Name).Fit() || strings.Join(f.did, ", ") != "drivers "+r.Name {
+	if k := m.work(t, t.Context(), r, m.Steps(r, Order{Steps: m.again(t, r)})); k.Result != task.OK || !m.kept(t, r.Name).Fit() || strings.Join(f.did, ", ") != "drivers "+r.Name {
 		t.Errorf("got %s, did %q", k.Result, f.did)
 	}
 	// And it can be good no more.
 	bad["drivers"] = true
-	if m.work(t, t.Context(), r, m.Steps(r, Order{Steps: m.Again()})); m.kept(t, r.Name).Fit() {
+	if m.work(t, t.Context(), r, m.Steps(r, Order{Steps: m.again(t, r)})); m.kept(t, r.Name).Fit() {
 		t.Error("it is still fit")
 	}
 }

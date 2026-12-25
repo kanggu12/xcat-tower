@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
+	"github.com/kanggu12/xcat-tower/internal/core/fact"
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/settings"
@@ -207,19 +208,30 @@ func (m *Maker) stays(i cluster.Image, site map[string]string) error {
 func (m *Maker) plan(a *all, r image.Record, need int64) (*Plan, error) {
 	// Beside the folder of what it comes from: on the same disk, and where xCAT has images.
 	beside := filepath.Dir(xcat.ImageDir(a.from, a.site))
+	var bad error
 	r.Name = image.Name(r.Recipe, m.Settings.Build.Name, m.Now(), func(n string) bool {
 		there := func(path string) bool {
 			_, err := os.Lstat(path)
-			return !errors.Is(err, fs.ErrNotExist)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				bad = err // It would be so for every other number, too.
+				return false
+			}
+			return err == nil
 		}
 		own, other := filepath.Join(beside, n), xcat.NamedDir(n, a.site)
 		// Without its definition xCAT takes the folder of an image from its name. It must
 		// not come to that of another one, nor another one to this.
 		return a.names[n] || a.made[n] != nil || there(own) || other != "" && there(other) || a.named[own]
 	})
+	if bad != nil {
+		return nil, bad
+	}
 	r.Folder = filepath.Join(beside, r.Name)
 	p := &Plan{Image: r, Need: need}
-	if !image.Plain(r.Name) || !image.Plain(r.Folder) || !filepath.IsAbs(r.Folder) {
+	if !image.Simple(r.Name) {
+		return nil, reason.New(reason.NotPlain, r.Name)
+	}
+	if !image.Plain(r.Folder) || !filepath.IsAbs(r.Folder) {
 		return nil, reason.New(reason.NotPlain, r.Folder)
 	}
 	at := beside
@@ -325,6 +337,12 @@ func (m *Maker) define(ctx context.Context, r *image.Record) error {
 		return err
 	}
 	r.Lists = disk.Lists(r.Attrs) // As they are now, not as they are when somebody asks.
+	if r.From != "" {
+		// What is in a copy came from the lists of that time.
+		if from, err := m.Store.Image(r.From); err == nil && from.Lists != nil {
+			r.Lists = from.Lists
+		}
+	}
 	return m.Store.SaveImage(r)
 }
 
@@ -451,6 +469,14 @@ func (m *Maker) check(ctx context.Context, r *image.Record) error {
 	case p.Name != r.Name:
 		return reason.New(reason.OtherImage, p.Name)
 	}
+	if err := m.all(ctx, r, attrs, p); err != nil {
+		return err
+	}
+	if len(r.Packages) == 0 { // The process that knew them was stopped.
+		if err := m.look(ctx, r, func(string) error { return nil }); err != nil {
+			return err
+		}
+	}
 	r.Files = nil
 	for _, path := range []string{filepath.Join(r.Folder, made[0]), filepath.Join(r.Folder, made[1]), p.File} {
 		f, err := disk.Sum(ctx, path)
@@ -472,7 +498,32 @@ func (m *Maker) check(ctx context.Context, r *image.Record) error {
 	return m.Store.SaveImage(r)
 }
 
+// all makes sure that packimage has packed all of an image. Some versions end with 0 when the
+// disk with their list of files is full, and nodes would start with a part of the system.
+func (m *Maker) all(ctx context.Context, r *image.Record, attrs map[string]string, p xcat.Packed) error {
+	if filepath.Base(p.File) != disk.Listed {
+		return nil
+	}
+	in, err := disk.Packed(ctx, p.File)
+	if err != nil {
+		return err
+	}
+	lists := slices.Collect(maps.Values(disk.Lists(map[string]string{"exlist": attrs["exlist"]})))
+	n, one, err := disk.Lacks(ctx, filepath.Join(r.Folder, "rootimg"), in, image.Exlist(lists...).Out, p.At)
+	if err != nil || n == 0 {
+		return err
+	}
+	return reason.New(reason.HalfPacked, fmt.Sprintf("%d, such as /%s", n, one))
+}
+
 func (m *Maker) hooks(ctx context.Context, r *image.Record, say func(string) error) error {
+	// They judge what is there, and that can be another image by now, or none.
+	if _, err := m.ours(ctx, r); err != nil {
+		return err
+	}
+	if now := m.Machine.Packed(cluster.Image{Name: r.Name, Provmethod: "netboot", RootImgDir: r.Folder}); !fact.Is(now.ID, r.ID) {
+		return cmp.Or(now.ID.Why(), error(reason.New(reason.Replaced, r.Name)))
+	}
 	err := hook.Run(ctx, m.Run, m.Env, hook.Set(m.Settings.Hook, hook.BuildDone, r.Kind),
 		hook.Call{On: hook.BuildDone, Host: m.Host, Task: r.Task, Kind: r.Kind, By: r.By, Image: r.Name}, m.Out, say)
 	if ctx.Err() != nil {

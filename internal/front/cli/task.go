@@ -185,10 +185,9 @@ func (a *app) build() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if r.Whole.IsZero() {
-					return reason.New(reason.NotPacked, check)
+				if q.order.Steps, err = q.m.Again(c.Context(), r); err != nil {
+					return err
 				}
-				q.order.Steps = q.m.Again()
 				return a.start(q, r)
 			}
 			plan := func() (*build.Plan, error) { return q.m.Plan(c.Context(), args[0]) }
@@ -834,7 +833,7 @@ func (a *app) diff() *cobra.Command {
 			}
 			m := a.maker(s, records, nil)
 			if len(args) == 1 {
-				before, err := m.Before(args[0])
+				before, err := m.Before(c.Context(), args[0])
 				if err != nil {
 					return err
 				}

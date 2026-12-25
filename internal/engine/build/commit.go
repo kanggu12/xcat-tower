@@ -63,8 +63,22 @@ func (m *Maker) Change(script bool) []string {
 	return append(append(all, Initrd), m.finish(task.Commit)...)
 }
 
-// Again are the steps of asking the hooks of the site about a whole image once more.
-func (m *Maker) Again() []string { return []string{Hooks} }
+// Again are the steps of looking at an image once more, and of asking the hooks of the site
+// about it. One whose build was stopped in packimage can be whole by now: xCAT's daemon goes
+// on with that.
+func (m *Maker) Again(_ context.Context, r *image.Record) ([]string, error) {
+	if !r.Whole.IsZero() {
+		return []string{Hooks}, nil
+	}
+	if left := run.Using(r.Folder); len(left) > 0 {
+		return nil, reason.New(reason.StillUsed, strings.Join(left, ", "))
+	}
+	now := m.Machine.Packed(cluster.Image{Name: r.Name, Provmethod: "netboot", RootImgDir: r.Folder})
+	if now.ID.IsNone() || now.File == "" {
+		return nil, reason.New(reason.NotPacked, r.Name)
+	}
+	return m.finish(r.Kind)[1:], nil
+}
 
 // whole makes sure that an image is finished, and that nobody is making it anew.
 func (m *Maker) whole(i cluster.Image, folder string) error {

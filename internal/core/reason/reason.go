@@ -90,6 +90,8 @@ const (
 	PostsLate       = "posts-late"       // About: how far xCAT's scripts have come on a node.
 	LongStart       = "long-start"       // A node has been starting for longer than any should take.
 	NotRoot         = "not-root"         // It takes root.
+	HalfPacked      = "half-packed"      // About: how many files of an image packimage has left out, and one of them.
+	PackedLate      = "packed-late"      // An image was packed after its build had stopped.
 	Incomplete      = "incomplete"       // About: the file that an image lacks.
 	OtherImage      = "other-image"      // About: the name that the packed files have instead.
 	StillUsed       = "still-used"       // About: the processes that still work in the folder of an image.

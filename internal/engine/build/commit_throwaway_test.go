@@ -123,6 +123,10 @@ func script(t *testing.T, text string) string {
 func TestACommit(t *testing.T) {
 	f, m, rooms, from := site(t)
 	m.Settings.Build.Env = map[string]string{"proxy": "http://p"}
+	from.Lists = map[string]string{"/install/r.pkglist": "bash\n"} // It can have more in it by now.
+	if err := m.Store.SaveImage(from); err != nil {
+		t.Fatal(err)
+	}
 	rooms.in = func(r inside.Room) error { return os.WriteFile(filepath.Join(r.Root, "added"), nil, 0o644) }
 	r, k := m.commit(t, from.Name, Order{Script: script(t, "touch /added\n"), Install: []string{"tmux"}, Copy: []inside.Copy{{From: "/a", To: "/b"}}})
 	if k.Result != task.OK {
@@ -132,7 +136,7 @@ func TestACommit(t *testing.T) {
 		t.Errorf("did %q", got)
 	}
 	got := m.kept(t, "r.20261224-2") // Numbered with the builds of the recipe.
-	if !got.Fit() || got.From != from.Name || got.Recipe != "r" || got.Copied.IsZero() || got.Folder == from.Folder ||
+	if !got.Fit() || got.From != from.Name || got.Recipe != "r" || got.Copied.IsZero() || got.Folder == from.Folder || got.Lists["/install/r.pkglist"] != "bash\n" ||
 		got.Script != "# copied /a to /b\n# installed tmux\ntouch /added\n" {
 		t.Errorf("got %+v", got)
 	}

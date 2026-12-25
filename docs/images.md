@@ -42,7 +42,7 @@ xcat-tower build rocky9.6-x86_64-netboot-compute --note "kernel update"
 | `genimage` | xCAT makes the root folder, the kernel and the initrd |
 | `after` | the command that closes that way again |
 | `packimage` | xCAT packs it |
-| `check` | it is looked at whether all of it is there, and what it is |
+| `check` | it is looked at whether all of it is there, and what it is. Every file of the image has to be in the packed one, but for those that `exlist` names |
 | `build.done` | the [hooks](watch.md#hooks) that have a say in whether the image is good |
 
 xCAT's programs can end with 0 although an installation was cut off. So the files are looked at after each of them. An
@@ -73,8 +73,8 @@ for later, or to go back into the shell.
 
 - **What runs in there sees the files of the image and none of the management node**: it has its own `/proc`, `/dev` and
   `/tmp`, and no way to the disks. It can reach the network.
-- **Packages** come from the repositories of the osimage (`pkgdir`, `otherpkgdir`), and are installed with the package
-  manager of the image: `dnf`, `yum`, `zypper` or `apt-get`.
+- **Packages** are installed with the package manager of the image. `dnf`, `yum` and `zypper` get the repositories of the
+  osimage (`pkgdir`, `otherpkgdir`). `apt-get` goes by the `sources.list` of the image, where `genimage` has put them.
 - **The kernel** is that of the management node. No driver can be loaded in there and no kernel parameter be set. A
   driver can be built for the kernel of the image: give `make` its version, since `uname -r` is that of the management
   node.
@@ -155,4 +155,6 @@ away. xcat-tower does not call it for an image where one of them would strike, a
 was read: those of xCAT 2.14 to 2.20. With another one it says so and deletes nothing.
 
 An image is deleted one step at a time, with a note before each one. When the machine goes down in the middle, the image
-is shown as half gone, cannot be given to nodes, and the next `prune` goes on with it.
+is shown as half gone, cannot be given to nodes, and the next `prune` goes on with it. When that comes in the middle of
+`rmimage` itself, and `rootimg` is gone while other files are left, `prune` names them and leaves them to you: `rmimage`
+cannot be run once more on such an image without harm to the mounts of the management node.

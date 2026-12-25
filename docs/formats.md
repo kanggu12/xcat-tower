@@ -155,6 +155,8 @@ what each means.
 | `kept-out`, `down-by-hand` | somebody has it out of the scheduler, with this reason |
 | `not-restarted`, `not-back`, `not-ready` | it did not restart, did not come back, or a step did not pass |
 | `boot-failed`, `posts-late` | a postscript of xCAT's has failed, or they do not end |
+| `half-packed` | `packimage` has left files out that are in the image: how many, and one of them |
+| `packed-late` | an image was packed after its build had stopped |
 | `was-out` | it was out of the scheduler before a task took it, for this reason |
 | `already`, `has-it`, `protected`, `on-disk`, `management-node`, `service-node` | why it is left as it is |
 

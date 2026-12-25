@@ -102,13 +102,16 @@ They are in `/etc/xcat/xcat-tower` (`xcatconfdir`), for root alone:
 
 An event is on the disk (`fsync`) before what it says is done. If it cannot be written, nothing is done. Which nodes a
 task has is told from its events and written nowhere else, so the two cannot disagree. Records are kept for 400 days, and
-longer when something still goes by them: the image that a node ran before, or the proof that an image was made here.
+longer when something still goes by them: the image that a node ran before, or the proof that an image was made here. Of
+an image that has been gone for that long it stays on record that it was made, by whom and from what, and its packages do
+not.
 
 ## How an image is made
 
 - `mkdef --template` makes an osimage from the recipe with a folder of its own, before anything is written there.
 - `genimage` and `packimage` do the work. Both can end with 0 when they have failed, so the files are looked at after
-  each.
+  each. What is in the packed file is listed and compared with the folder: `packimage` of xCAT 2.16 packs a part of an
+  image and ends with 0 when `/tmp` is full.
 - A copy shares what stays the same with the image that it is made from, where the filesystem can do that (XFS, Btrfs).
 - `commit` runs what you give it in namespaces for mounts, processes, the host name and IPC. The root folder of the
   image is its root, and it has a `/dev` with the harmless devices only. Nothing of the management node is mounted there

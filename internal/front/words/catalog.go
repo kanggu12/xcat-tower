@@ -108,6 +108,8 @@ var texts = map[string]string{
 	"why.long-start":         "it has been starting for more than an hour",
 	"why.slurm-out":          "Slurm itself gives it no jobs: %s",
 	"why.not-root":           "it takes root",
+	"why.half-packed":        "packimage has left out files of the image: %s",
+	"why.packed-late":        "it was packed after its build had stopped. build --check finishes it, or it goes when it is named",
 	"why.incomplete":         "the image has no %s",
 	"why.other-image":        "the packed files are those of %s",
 	"why.still-used":         "its folder is in use: %s",

@@ -1,65 +1,65 @@
 # Images
 
 - [Every build is an osimage of its own](#every-build-is-an-osimage-of-its-own)
-- [Build one](#build-one)
-- [Change one](#change-one)
-- [Compare two](#compare-two)
-- [What there is](#what-there-is)
-- [Images that were made by other means](#images-that-were-made-by-other-means)
-- [Delete those that nobody needs](#delete-those-that-nobody-needs)
+- [Build an image](#build-an-image)
+- [Modify an image](#modify-an-image)
+- [Compare images](#compare-images)
+- [List images](#list-images)
+- [Images that were built by other means](#images-that-were-built-by-other-means)
+- [Delete images that no node needs](#delete-images-that-no-node-needs)
 
 ## Every build is an osimage of its own
 
-`genimage` and `packimage` write over the image that is there. Whoever finds a fault in the new one has nothing to go
-back to, and a node that restarts in between gets half of each.
+`genimage` and `packimage` overwrite the existing image. If the new one has a fault, there is nothing to go back to, and
+a node that reboots in the middle gets half of each.
 
-xcat-tower leaves an osimage as it is, and makes another one beside it with a name and a folder of its own:
+xcat-tower leaves your osimage alone and builds another one next to it, with its own name and folder:
 
 ```text
 rocky9.6-x86_64-netboot-compute                 the recipe: the osimage that you have defined
-rocky9.6-x86_64-netboot-compute.20261120-2      a build of it, of November 20
-rocky9.6-x86_64-netboot-compute.20261218-1      a build of December 18
-rocky9.6-x86_64-netboot-compute.20261218-2      the same with a package more
+rocky9.6-x86_64-netboot-compute.20261120-2      a build from November 20
+rocky9.6-x86_64-netboot-compute.20261218-1      a build from December 18
+rocky9.6-x86_64-netboot-compute.20261218-2      the same with one more package
 ```
 
-Each of them is an ordinary osimage: `lsdef -t osimage`, `nodeset` and `rinstall` know it. The recipe has the lists of
-packages, the postscripts and the kernel arguments, and you go on changing them there. The name is the recipe's with the
-day and a number. [`build.name`](settings.md#build) has another pattern.
+Every build is an ordinary osimage that works with `lsdef -t osimage`, `nodeset` and `rinstall`. The recipe holds the
+package lists, the postscripts and the kernel arguments, and you keep editing them there. A build is named after its
+recipe, with the date and a number. [`build.name`](settings.md#build) changes that pattern.
 
-With each build it keeps who made it, when, from what and with which note, the packages with their versions, the kernel,
-the definition, and the text of every list that the definition names.
+For every build, xcat-tower records who built it, when, from what and with which note, the versions of its packages, its
+kernel, its definition, and the contents of every list that the definition names.
 
-## Build one
+## Build an image
 
 ```sh
 xcat-tower build rocky9.6-x86_64-netboot-compute --note "kernel update"
 ```
 
-| Step | What is done |
+| Step | What happens |
 |:---|:---|
-| `define` | an osimage with a folder of its own, from the definition of the recipe |
-| `before` | the command of your site that opens a way to the packages, where [one is set](settings.md#build) |
-| `genimage` | xCAT makes the root folder, the kernel and the initrd |
-| `after` | the command that closes that way again |
-| `packimage` | xCAT packs it |
-| `check` | it is looked at whether all of it is there, and what it is. Every file of the image has to be in the packed one, but for those that `exlist` names |
-| `build.done` | the [hooks](watch.md#hooks) that have a say in whether the image is good |
+| `define` | an osimage with its own folder is defined, based on the recipe |
+| `before` | your site's command that opens access to the packages runs, if [one is set](settings.md#build) |
+| `genimage` | xCAT creates the root folder, the kernel and the initrd |
+| `after` | the command that closes that access again runs |
+| `packimage` | xCAT packs the image |
+| `check` | the result is checked and recorded. Every file of the root folder has to be in the packed image, except those that `exlist` names |
+| `build.done` | the [hooks](watch.md#hooks) that decide whether the image is good |
 
-xCAT's programs can end with 0 although an installation was cut off. So the files are looked at after each of them. An
-image that is not whole, or that a hook has turned down, cannot be given to a node.
+xCAT's programs can end with 0 even though an installation was interrupted, so the files are checked after each step.
+An incomplete image, or one that a hook has rejected, cannot be deployed.
 
-A build goes on when your connection breaks: it is a [task](rollout.md#tasks). `xcat-tower attach t41` shows it again,
-with `--output` everything that `genimage` and `packimage` have said. `xcat-tower abort t41` ends it.
+A build is a [task](rollout.md#tasks), so it continues if your connection drops. `xcat-tower attach t41` shows it again,
+and `--output` includes everything that `genimage` and `packimage` wrote. `xcat-tower abort t41` ends it.
 
-If a hook has turned an image down for a reason that is out of the way now, `build --check IMAGE` asks the hooks again
-without building anew.
+If a hook rejected an image for a reason that has been resolved, `build --check IMAGE` runs the hooks again without
+rebuilding the image.
 
-An image takes the room of the unpacked root folder and of the packed one. `--dry-run` says how much the last build of
-the recipe took and how much is free, and a build that would not fit does not begin.
+An image needs space for its root folder and for the packed file. `--dry-run` shows how much the last build of the
+recipe took and how much is free. A build that would not fit does not start.
 
-## Change one
+## Modify an image
 
-`commit` copies an image and makes the changes in the copy. That takes a minute or two in place of a whole build:
+`commit` copies an image and makes your changes in the copy. That takes a minute or two instead of a full build:
 
 ```sh
 xcat-tower commit rocky9.6-x86_64-netboot-compute.20261218-1 --install htop,tmux --note tools
@@ -68,48 +68,47 @@ xcat-tower commit rocky9.6-x86_64-netboot-compute.20261218-1 --script ./driver.s
 xcat-tower commit rocky9.6-x86_64-netboot-compute.20261218-1 -e 'systemctl disable --now postfix'
 ```
 
-Without any of them, a shell opens in the copy. When you leave it, you are asked whether to pack the image, to leave it
-for later, or to go back into the shell.
+Without any of these options, a shell opens in the copy. When you leave it, you can pack the image, keep it for later,
+or return to the shell.
 
-- **What runs in there sees the files of the image and none of the management node**: it has its own `/proc`, `/dev` and
-  `/tmp`, and no way to the disks. It can reach the network.
-- **Packages** are installed with the package manager of the image. `dnf`, `yum` and `zypper` get the repositories of the
-  osimage (`pkgdir`, `otherpkgdir`). `apt-get` goes by the `sources.list` of the image, where `genimage` has put them.
-- **The kernel** is that of the management node. No driver can be loaded in there and no kernel parameter be set. A
-  driver can be built for the kernel of the image: give `make` its version, since `uname -r` is that of the management
-  node.
-- **The initrd** is made anew when the changes have brought another kernel, or with `--initrd`.
-- A script stops at the first line that fails, and the image is unfinished then.
+- **Commands in the copy see its files and none of the management node.** They have their own `/proc`, `/dev` and
+  `/tmp` and no access to the disks. The network is available.
+- **Packages** are installed with the image's own package manager. `dnf`, `yum` and `zypper` use the repositories of the
+  osimage (`pkgdir`, `otherpkgdir`). `apt-get` uses the image's `sources.list`, where `genimage` has put them.
+- **The running kernel** is that of the management node, so no driver can be loaded and no kernel parameter set. You can
+  build a driver for the image's kernel: pass its version to `make`, since `uname -r` shows the management node's.
+- **The initrd** is rebuilt if the changes brought another kernel, or with `--initrd`.
+- A script stops at the first line that fails, and the image is then unfinished.
 
-`xcat-tower commit --continue IMAGE` goes on with an unfinished one, also after a connection broke in the middle of the
-shell.
+`xcat-tower commit --continue IMAGE` continues an unfinished image, even if your connection dropped while the shell was
+open.
 
-What you install in there is in this one image. To have it in each one from now on, add it to the lists of the recipe
-as well.
+What you install this way is in this one image only. To have it in every future build, add it to the lists of the
+recipe as well.
 
-## Compare two
+## Compare images
 
 ```sh
-xcat-tower diff rocky9.6-x86_64-netboot-compute.20261218-1    # with the one that it came from, or the one before it
+xcat-tower diff rocky9.6-x86_64-netboot-compute.20261218-1    # with the image it was made from, or the previous build
 xcat-tower diff IMAGE OTHER
 ```
 
-It shows the packages that were added, removed and changed, the kernel, what is another in the definition, and the
-lines that have changed in the lists. Like `diff`, it ends with 1 when there is a difference.
+This shows the packages that were added, removed and changed, the kernel, differences in the definition, and the changed
+lines in the lists. Like `diff`, it ends with 1 if there are differences.
 
-## What there is
+## List images
 
 ```sh
-xcat-tower images               # every osimage: how many nodes are assigned it and run it, when it was packed, its size
-xcat-tower show OSIMAGE         # everything about one, with its nodes
-xcat-tower history              # the images that were made here, by recipe
-xcat-tower history RECIPE       # those of one
+xcat-tower images               # all osimages, with how many nodes are assigned each and run it
+xcat-tower show OSIMAGE         # everything about one, including its nodes
+xcat-tower history              # the images that were built here, by recipe
+xcat-tower history RECIPE       # the builds of one recipe
 ```
 
-## Images that were made by other means
+## Images that were built by other means
 
-An osimage that `genimage` made by hand can be deployed, compared and copied like any other. xcat-tower knows nothing of
-how it came to be, and never deletes it by itself. If your site has kept notes, it can take them over:
+Osimages that you made with `genimage` yourself can be deployed, compared and copied like any other. xcat-tower does not
+know how they were made, and never deletes them by itself. If your site has kept notes, you can import them:
 
 ```sh
 cat notes.jsonl
@@ -120,41 +119,41 @@ xcat-tower import notes.jsonl --dry-run
 xcat-tower import notes.jsonl
 ```
 
-Only `image` has to be there. The images themselves are not touched.
+Only `image` is required. The images themselves are not touched.
 
-## Delete those that nobody needs
+## Delete images that no node needs
 
 ```sh
-xcat-tower prune --dry-run          # what would go, and nothing is done
-xcat-tower prune --dry-run --all    # what stays as well, and why
+xcat-tower prune --dry-run          # show what would be deleted, and do nothing
+xcat-tower prune --dry-run --all    # also list what is kept, and why
 xcat-tower prune                    # show it, ask, and delete
-xcat-tower prune IMAGE              # this one, whoever made it, when no node needs it
+xcat-tower prune IMAGE              # delete this image, whoever made it, if no node needs it
 ```
 
-An image goes only when all of this is known, and known not to be so:
+An image is deleted only if none of the following applies, and all of it is known for certain:
 
-| It stays | because |
+| It is kept while | because |
 |:---|:---|
-| while a node, a group or a table of xCAT is assigned it | the node would not start any more |
-| while a boot file names it | the same, whatever the tables say |
-| while a node runs it | a node can need its files, and could not go back to it |
-| while a task works with it | |
-| while it is what a node ran before its last deployment | `rollback` goes there. `--no-way-back` gives that up |
-| while it is one of the last two of its recipe | [`prune.keep`](settings.md#prune) has another number |
-| while a program works in its folder, or something is mounted there | somebody is changing it |
-| while another osimage has files in the same folder | they would go with it |
+| a node, a group or a table of xCAT is assigned it | the node could not boot any more |
+| a boot file names it | the same, whatever the tables say |
+| a node runs it | the node may still need its files, and could not go back to it |
+| a task works with it | |
+| a node ran it before its last deployment | `rollback` would return to it. `--no-way-back` gives that up |
+| it is one of the two newest builds of its recipe | [`prune.keep`](settings.md#prune) changes that number |
+| a program works in its folder, or something is mounted there | somebody is changing it |
+| another osimage has files in the same folder | they would be deleted too |
 
-Without a name, only images that were made here are looked at. Your own osimages are safe from it.
+Without a name, only images that were made here are considered. Your own osimages are safe.
 
 **What is not known counts as in use.** If a node does not answer and is not known to be off, nothing is deleted, and
-the nodes are named. For nodes that are broken for longer, `--without cn017,cn102` says that they may stay silent.
+the node is named. For nodes that are broken for longer, `--without cn017,cn102` goes ahead without their answer.
 
-xCAT's own `rmimage` deletes the files, and nothing else does. It has faults of its own: with a folder that is a link,
-or a definition without a folder, it deletes the files of another osimage or takes the mounts of the management node
-away. xcat-tower does not call it for an image where one of them would strike, and calls only versions of it whose code
-was read: those of xCAT 2.14 to 2.20. With another one it says so and deletes nothing.
+The files are deleted by xCAT's own `rmimage` and by nothing else. `rmimage` has faults of its own: if a folder is a
+link, or a definition has no folder, it deletes the files of another osimage or removes mounts of the management node.
+xcat-tower does not run it for an image where that would happen, and only runs versions whose code has been reviewed:
+those of xCAT 2.14 to 2.20. With any other version it says so and deletes nothing.
 
-An image is deleted one step at a time, with a note before each one. When the machine goes down in the middle, the image
-is shown as half gone, cannot be given to nodes, and the next `prune` goes on with it. When that comes in the middle of
-`rmimage` itself, and `rootimg` is gone while other files are left, `prune` names them and leaves them to you: `rmimage`
-cannot be run once more on such an image without harm to the mounts of the management node.
+Images are deleted step by step, and each step is recorded first. If the machine goes down in the middle, the image is
+shown as partly deleted and cannot be deployed, and the next `prune` finishes the job. There is one exception: if
+`rmimage` itself was interrupted, and `rootimg` is gone while other files are left, `prune` names those files and leaves
+them to you. Running `rmimage` again on such an image could remove mounts of the management node.

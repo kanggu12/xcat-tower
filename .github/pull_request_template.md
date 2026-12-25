@@ -8,6 +8,6 @@
 
 ## Checklist
 
-- [ ] `make check` passes, and `make throwaway` where something is deleted, copied or ended
+- [ ] `make check` passes, and `make throwaway` if the change touches code that deletes or overwrites files or ends programs
 - [ ] The new behavior has a test that fails without the change
-- [ ] The docs say what changed for the person running xcat-tower
+- [ ] The docs describe what changes for users

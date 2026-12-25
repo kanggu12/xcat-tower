@@ -1,6 +1,6 @@
-# The demo image: the screen of xcat-tower on a cluster that does not exist, in any terminal
+# The demo image: the screen of xcat-tower on a made-up cluster, in any terminal
 # with Docker, before anything is installed. A deployment goes on while you look at it, and
-# deploy, assign and power can be planned. Nothing is changed anywhere:
+# every command can show its plan. Nothing is changed anywhere:
 #
 #   docker run --rm -it ghcr.io/kanggu12/xcat-tower-demo
 #   docker run --rm ghcr.io/kanggu12/xcat-tower-demo --demo status

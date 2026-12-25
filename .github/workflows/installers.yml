@@ -52,7 +52,7 @@ jobs:
         run: |
           ~/.local/bin/xcat-tower --version | tee version.txt
           grep -qF "xcat-tower $V " version.txt
-          ~/.local/bin/xcat-tower --demo status || [ $? = 1 ] # 1: there is something to look at.
+          ~/.local/bin/xcat-tower --demo status || [ $? = 1 ] # 1: there are problems.
 
   demo-image:
     name: the demo image on ${{ matrix.os }}

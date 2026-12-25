@@ -129,11 +129,11 @@ jobs:
           # on each image and on the index of both, which the package page reads.
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.description=Try xcat-tower on a cluster that does not exist
+            org.opencontainers.image.description=Try xcat-tower on a made-up cluster
             org.opencontainers.image.licenses=MIT
           annotations: |
             index:org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            index:org.opencontainers.image.description=Try xcat-tower on a cluster that does not exist
+            index:org.opencontainers.image.description=Try xcat-tower on a made-up cluster
             index:org.opencontainers.image.licenses=MIT
           # Provenance for the image too, kept in the registry beside it.
           provenance: mode=max

@@ -13,4 +13,4 @@ body:
     id: idea
     attributes:
       label: What would help
-      description: How it could work, and what of xCAT or of your site it has to go by.
+      description: How it could work, and what it has to consider about xCAT or your site.

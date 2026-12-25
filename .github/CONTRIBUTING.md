@@ -9,8 +9,8 @@
 ## Build and test
 
 You need Go (the version in `go.mod`; `go` fetches it if yours is older), shellcheck, a C compiler for the race
-detector, and Docker for `make throwaway` and `make demo`, on Linux. There is no need for xCAT: the tests bring commands
-that answer as xCAT's do.
+detector, and Docker for `make throwaway` and `make demo`, on Linux. You do not need xCAT: the tests
+include commands that answer the way xCAT's do.
 
 ```sh
 git clone https://github.com/kanggu12/xcat-tower && cd xcat-tower
@@ -19,30 +19,30 @@ make check     # gofmt, go mod tidy, go vet, staticcheck, shellcheck, go test -r
 make demo      # build the demo image from this work tree and open it in this terminal
 ```
 
-The tests of what deletes images, copies files over others or ends programs could do that to any file or program they
-can reach if what they test has a fault. So `make check` leaves them out, and they refuse to run outside of a container:
+Some tests cover code that deletes images, overwrites files or ends programs. If that code has a fault, it could do so to
+any file or program that it can reach. `make check` therefore skips these tests, and they refuse to run outside of a
+container:
 
 ```sh
 make throwaway                                                        # every test
 scripts/throwaway.sh go test -tags throwaway ./internal/engine/prune  # those of one package
 ```
 
-Do not run a changed `xcat-tower prune` on a management node that somebody needs, either.
+For the same reason, do not run a modified `xcat-tower prune` on a management node that somebody needs.
 
-[Internals](../docs/internals.md) has the layers and what each package is for.
+[Internals](../docs/internals.md) describes the layers and what each package does.
 
 ## Make a change
 
-- **What xCAT says** is in the tests as a real one said it, with names and addresses made up. When you teach the program
-  another version or another answer, record it from a real xCAT.
+- **Answers of xCAT** in the tests were recorded from a real one, with made-up names and addresses. If you add support
+  for another version or another answer, record it from a real xCAT as well.
 - **A new state, reason or exit status** is part of the JSON output and does not change after a release.
   `internal/core/reason` has the codes, and `internal/front/words` what people read.
-- **A new command, flag or setting** goes into the docs as well. A test looks for each of them there.
-- **Whatever the screen does** is a command line that somebody could have typed. A key that does something new needs its
+- **A new command, flag or setting** has to be described in the docs. A test checks that.
+- **Whatever the screen does** is a command line that somebody could have typed. A key that does something new needs a
   command first.
 
-Links between the pages, and the pictures on them, are checked by
-`internal/docs_test.go`.
+`internal/docs_test.go` checks the links between the pages and the pictures on them.
 
 ## Release
 

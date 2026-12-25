@@ -1,5 +1,5 @@
 name: Bug report
-description: Something that xcat-tower got wrong, or that does not work as the docs say.
+description: Something that does not work, or not the way the docs describe it.
 labels: [bug]
 body:
   - type: textarea
@@ -13,13 +13,13 @@ body:
     id: output
     attributes:
       label: Output
-      description: What xcat-tower wrote. For a task, what `xcat-tower attach TASK --output` says. Names of nodes and addresses can be replaced with any others.
+      description: The output of xcat-tower. For a task, that of `xcat-tower attach TASK --output`. Feel free to replace the names of nodes and addresses.
       render: text
   - type: textarea
     id: doctor
     attributes:
       label: "`xcat-tower doctor`"
-      description: What it says on the management node.
+      description: Its output on the management node.
       render: text
     validations:
       required: true

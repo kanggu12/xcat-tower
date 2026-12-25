@@ -4,32 +4,32 @@
 - [On a timer](#on-a-timer)
 - [Prometheus](#prometheus)
 - [Hooks](#hooks)
-- [What a hook is given](#what-a-hook-is-given)
+- [What a hook receives](#what-a-hook-receives)
 - [Finding the cause](#finding-the-cause)
-- [What a console says](#what-a-console-says)
+- [Console messages](#console-messages)
 
 ## Watch
 
-`xcat-tower watch` looks at the cluster every minute and tells what is new and what is over. Whatever stays as it is, it
-tells once.
+`xcat-tower watch` checks the cluster every minute and reports problems when they begin and when they are over. A problem
+that stays the same is reported once.
 
-| It finds | When |
+| It reports | Details |
 |:---|:---|
-| a node that does not answer | it is on, or should be |
-| a node that came up different | it has restarted since it was assigned an image, and runs another image. One that runs from its disk is not found: there are clusters where that is meant to be |
-| a node that is starting for more than an hour | |
-| an assignment that is broken | a restart would not give the node what the tables of xCAT name |
-| a node that has waited for its restart for more than a day | |
-| a node that Slurm gives no jobs | for a reason of its own, or because a task has left it out. Nodes that somebody keeps out are meant to be |
-| a task that has stopped | paused, cut off, or waiting for somebody |
+| a node that does not answer | if it is on, or should be |
+| a node that runs the wrong image | it has rebooted since it was assigned an image, but runs another one. Nodes that run from disk are not reported, since some clusters do that on purpose |
+| a node that has been booting for more than an hour | |
+| a boot mismatch | a reboot would not start what xCAT's tables name |
+| a node whose reboot has been pending for more than a day | |
+| a node that is unavailable in Slurm | because of Slurm itself, or because a task has left it out. Nodes that an administrator has drained are not reported |
+| a task that has stopped | it is paused, was interrupted, or waits for somebody |
 | the folder of the images is almost full | |
 | xCAT or Slurm does not answer | |
 
-It is about images and readiness. Temperatures, load and traffic are the work of other tools.
+Watching is limited to images and readiness. Temperatures, load and traffic are a matter for other tools.
 
 ## On a timer
 
-Nothing has to run all the time. `xcat-tower watch --once` looks once, tells the hooks, and ends. The units for it are
+Nothing has to run permanently. `xcat-tower watch --once` looks once, runs the hooks, and exits. systemd units for this are
 in the archive of each release and in [`systemd/`](../systemd):
 
 ```sh
@@ -38,18 +38,17 @@ systemctl daemon-reload
 systemctl enable --now xcat-tower-watch.timer
 ```
 
-Its exit status is 0 when nothing needs a look, 1 when something does, and 4 when it could not find out. The unit takes
-1 as well: it is no failure of the unit.
+The exit status is 0 if there are no problems, 1 if there are some, and 4 if that could not be determined. The unit
+accepts 1 as well, since a problem on the cluster is not a failure of the unit.
 
-What was told already is kept in the records, so a `watch` in a terminal and the timer do not tell the same twice. A
-hook that fails is run again at the next look.
+What has been reported is recorded, so a `watch` in a terminal and the timer do not report the same thing twice. A hook
+that fails runs again at the next look.
 
-`[watch] after = "2m"` is how long something has to be so before a hook is told. A node that misses one question is
-nothing to get up for.
+`[watch] after = "2m"` sets how long a problem has to last before a hook is told, so a single missed answer wakes nobody.
 
 ## Prometheus
 
-With a file for the textfile collector of node_exporter, every look writes it:
+Name a file for the textfile collector of node_exporter, and every look updates it:
 
 ```toml
 [watch]
@@ -58,16 +57,16 @@ prometheus = "/var/lib/node_exporter/textfile_collector/xcat_tower.prom"
 
 | Metric | What it is |
 |:---|:---|
-| `xcat_tower_up` | 1 when xCAT answered. Without an answer, only this one, the time and the tasks are there |
-| `xcat_tower_read_timestamp_seconds` | when it was looked. An old one means that nobody looks any more |
+| `xcat_tower_up` | 1 if xCAT answered. If not, only this metric, the time and the tasks are written |
+| `xcat_tower_read_timestamp_seconds` | when the last look took place. An old time means that nothing is watching any more |
 | `xcat_tower_nodes{state}` | nodes by state: `match`, `reboot-pending`, `different`, `no-answer` and so on |
-| `xcat_tower_assigned_nodes{osimage,state}` | nodes by what they are assigned |
-| `xcat_tower_needs_look{what,name,state,code}` | 1 for each thing that `watch` shows. A node that has just begun to start is none |
-| `xcat_tower_scheduler_nodes_out` | nodes that Slurm gives no jobs |
-| `xcat_tower_tasks_waiting` | tasks that somebody has to go on with |
-| `xcat_tower_images_free_bytes{folder}` | room where the images are |
+| `xcat_tower_assigned_nodes{osimage,state}` | nodes by assigned image |
+| `xcat_tower_needs_look{what,name,state,code}` | 1 for each problem that `watch` shows. A node that has just started booting is not one |
+| `xcat_tower_scheduler_nodes_out` | nodes that are unavailable in Slurm |
+| `xcat_tower_tasks_waiting` | tasks that wait for somebody |
+| `xcat_tower_images_free_bytes{folder}` | free space in the folder of the images |
 
-Two alerts to begin with:
+Two alerts to start with:
 
 ```yaml
 - alert: XCATTowerSilent
@@ -79,7 +78,7 @@ Two alerts to begin with:
 
 ## Hooks
 
-A hook is a command of yours that runs on the management node at a certain time.
+A hook is a command of yours that runs on the management node at a certain point.
 
 ```toml
 [[hook]]
@@ -93,80 +92,80 @@ run = ["/usr/local/sbin/tell-us"]
 tasks = ["deploy", "rollback"]
 ```
 
-| `on` | It runs | When it does not end with 0 |
+| `on` | When it runs | If it does not end with 0 |
 |:---|:---|:---|
-| `build.done` | after an image was made, before it can be used | the image cannot be given to nodes |
-| `task.before` | before a task touches anything | the task does not begin |
-| `canary.done` | when the first nodes are ready | the others do not follow, and the task stops |
-| `node.failed` | for each node that has failed | it is written down |
-| `task.done` | when a task has ended | the same |
-| `task.stopped` | when a task has stopped and somebody has to go on with it | the same |
-| `watch.changed` | when `watch` has something to tell | it is told again at the next look |
+| `build.done` | after an image was built, before it can be used | the image cannot be deployed |
+| `task.before` | before a task touches anything | the task does not start |
+| `canary.done` | when the canary nodes are ready | the rollout stops there |
+| `node.failed` | for each node that has failed | this is recorded |
+| `task.done` | when a task has ended | this is recorded |
+| `task.stopped` | when a task has stopped and somebody has to continue it | this is recorded |
+| `watch.changed` | when `watch` has something to report | it runs again at the next look |
 
-| Setting | As it comes | What it is |
+| Setting | Default | What it does |
 |:---|:---|:---|
 | `run` | | the command, as a list. `{image}`, `{nodes}` and `{task}` are filled in |
-| `timeout` | `"5m"` | how long it may take. It is ended then, and has not passed |
-| `must_pass` | `true` for the first three | `false` lets it go on. The others cannot hold anything up |
-| `tasks` | every one but `rollback` | the commands it is for: `["deploy", "power on"]`. Going back has no hook unless you name it |
+| `timeout` | `"5m"` | how long it may take. After that it is ended and counts as failed |
+| `must_pass` | `true` for the first three | with `false`, a failure does not stop anything. The other hooks never do |
+| `tasks` | all except `rollback` | the commands that the hook applies to, such as `["deploy", "power on"]`. A rollback runs no hook unless you name it |
 
-Several for the same time run one after the other, in the order in which they are written.
+Several hooks for the same point run one after the other, in the order in which they are written.
 
-The order of what is done to a node cannot be changed by a hook, and no check can be left out. What has to be done on
-the nodes is a [step](settings.md#steps), and what has to be in an image belongs into its recipe or a `commit`.
+A hook cannot change the order in which a node is worked on, and cannot skip a check. What has to be done on the nodes
+is a [step](settings.md#steps), and what has to be in an image belongs in its recipe or in a `commit`.
 
-## What a hook is given
+## What a hook receives
 
-One JSON object on its standard input:
+One JSON object on standard input:
 
 ```json
 {"type":"hook","format":1,"id":"t47:212:canary.done:0","on":"canary.done","host":"mn01","task":"t47","kind":"deploy","by":"kim","image":"rocky9.6-x86_64-netboot-compute.20261218-1","nodes":["cn001"]}
 ```
 
-- `id` is the same when it is run again for the same thing, as after the management node went down in the middle.
-- `result` and `code` say how a task has ended and why, and `about` what that is about.
+- `id` stays the same if the hook runs again for the same event, for example after the management node went down.
+- `result` and `code` say how a task has ended and why, and `about` names what that refers to.
 - `watch.changed` has `new` and `gone`, each a list of `{"what","names","state","code","about","since"}`.
-- `about` can have a line that a node or a program has said, such as why ssh did not get through or which check did not
-  pass. What the check of a [step](settings.md#steps) writes comes that way as well, so nothing that is a secret should be in there.
+- `about` can contain a line that a node or a program has written, such as why ssh failed or which check did not pass. The
+  output of a [step](settings.md#steps)'s check ends up here too, so it should not contain secrets.
 
-A message to a chat, with `jq` and `curl`:
+To post a message to a chat with `jq` and `curl`:
 
 ```sh
 #!/bin/sh
 # /usr/local/sbin/tell-us
 jq -r '
   def line: "\(.names | join(",")) \(.state // .what) \(.about // "")";
-  if .on == "watch.changed" then ((.new // [])[] | "needs a look: " + line), ((.gone // [])[] | "is over: " + line)
+  if .on == "watch.changed" then ((.new // [])[] | "problem: " + line), ((.gone // [])[] | "resolved: " + line)
   else "\(.task) \(.kind) \(.result // "has stopped") \(.code // "")" end' |
   jq -Rs '{text: .}' | curl -fsS --max-time 20 --json @- "$(cat /etc/site/chat-address)"
 ```
 
 ## Finding the cause
 
-`xcat-tower diagnose cn017` says how far a node came when it started last, and what went wrong there. It reads the logs
-of DHCP, TFTP and the web server, what the node told xCAT, its console, and the node itself if it answers. Where a
-service node starts it, the logs are read there.
+`xcat-tower diagnose cn017` shows how far a node got when it last booted, and what went wrong there. It reads the logs of
+DHCP, TFTP and the web server, what the node reported to xCAT, its console, and the node itself if it answers. If a
+service node boots it, the logs are read there.
 
-| It came to | What the next step waits for |
+| How far it got | What comes next |
 |:---|:---|
-| nothing | the node asks for an address. Is it on, and does it start from the network? |
-| an address was asked for | the DHCP server offers one |
-| an address was given | it loads the boot file |
-| the boot file | it loads the kernel, then the initrd |
-| the initrd | the kernel starts, and asks for the image |
-| the image | it is unpacked, and the system starts |
-| the system | xCAT's postscripts run |
-| the postscripts | xCAT is told that it is done |
+| nothing in the logs | the node asks for an address. Is it on, and does it boot from the network? |
+| `DHCP request` | the DHCP server offers an address |
+| `address` | the node loads its boot loader |
+| `boot loader`, `boot file` | it loads the kernel, then the initrd |
+| `kernel`, `initrd` | the kernel starts the initrd |
+| `initrd running` | it downloads the image |
+| `root image` | the image is unpacked |
+| `initrd done` | the system starts and runs xCAT's postscripts |
+| `postscripts` | the node reports to xCAT that it is done |
 
-A node that answers is asked for services that have failed, and goes through the checks of its profile. Nothing is
-changed.
+A node that answers is also asked for failed services, and the checks of its profile are run. Nothing is changed.
 
-In a rollout the same is done for each node that fails, and `attach` shows what was found.
+In a rollout, this happens for every node that fails, and `attach` shows the result.
 
-## What a console says
+## Console messages
 
-xcat-tower knows the lines by which PXE, GRUB, the kernel, dracut and systemd say that they cannot go on. What the
-firmware of your machines says is yours to add:
+xcat-tower recognizes the lines with which PXE, GRUB, the kernel, dracut and systemd report that they cannot continue.
+You can add those of your machines' firmware:
 
 ```toml
 # /etc/xcat-tower/config.toml
@@ -178,8 +177,8 @@ rules = "/etc/xcat-tower/console-rules.toml"
 # /etc/xcat-tower/console-rules.toml
 [[rule]]
 match = "POST Error: (.*)"          # a regular expression
-says = "the firmware stops: $1"     # what it means, or nothing for the line itself
+says = "the firmware stops: $1"     # what it means. Leave it out to show the line itself
 ```
 
-It needs consoles that are written to files, as goconserver, conserver and confluent do. For another folder there is
+This needs consoles that are logged to files, as goconserver, conserver and confluent do. For another folder, set
 `[diagnose] console_dir`.

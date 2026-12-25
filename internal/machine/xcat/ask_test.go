@@ -97,6 +97,10 @@ func TestABrokenXdshIsTheReason(t *testing.T) {
 		if got["n1"].Known() != (c.out != "") || got["n2"].Known() || got["n2"].Why().Error() != c.why {
 			t.Errorf("%s: n1 %v, n2 %v", name, got["n1"].Why(), got["n2"].Why())
 		}
+		var hung *Hung
+		if errors.As(got["n2"].Why(), &hung) != (name == "it hangs") {
+			t.Errorf("%s: %T", name, got["n2"].Why())
+		}
 	}
 }
 

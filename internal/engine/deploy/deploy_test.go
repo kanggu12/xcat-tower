@@ -22,6 +22,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
 	"github.com/kanggu12/xcat-tower/internal/machine/store"
+	"github.com/kanggu12/xcat-tower/internal/machine/xcat"
 )
 
 // In these tests time runs faster: ten minutes pass in a second.
@@ -39,9 +40,10 @@ type box struct {
 	assigned, boots, runs string
 	boot                  int
 	up                    time.Time // From when on it is up.
-	drain                 bool
+	drain, down           bool
 	reason                string
 	jobs                  int
+	stalls                bool // ssh gets through to it, and then its shell hangs.
 	silent                bool // Its BMC.
 	off, hangs            bool // It does not go down, or come back.
 	sick                  bool // It does not get ready.
@@ -96,6 +98,9 @@ func (c *fake) Queue(_ context.Context, nodes []*rollout.Node) (map[string]fact.
 		if b.jobs > 0 {
 			q.State = "ALLOCATED"
 		}
+		if b.down {
+			q.State = "DOWN"
+		}
 		if b.drain {
 			q.State += "+DRAIN"
 		}
@@ -119,6 +124,9 @@ func (c *fake) Life(_ context.Context, nodes []*rollout.Node) (map[string]Life, 
 		if now().After(b.up) {
 			l.Live = fact.Some(state.Running{Image: b.runs, ID: "id-" + b.runs, BootID: fmt.Sprint(n.Name, "-", b.boot), Since: b.up, Slurmd: true})
 			l.Status = "booted"
+		}
+		if b.stalls && b.boot > 1 && now().After(b.up) {
+			l.Live = fact.Unknown[state.Running](reason.New(reason.AskFailed, "xdsh did not finish in 45s"))
 		}
 		all[n.Name] = l
 	}
@@ -166,7 +174,7 @@ func (c *fake) Back(_ context.Context, nodes []*rollout.Node) map[string]error {
 		if !strings.HasPrefix(b.reason, "xcat-tower t") {
 			c.t.Errorf("%s is given back, and is out for %q", n.Name, b.reason)
 		}
-		b.drain, b.reason = false, ""
+		b.drain, b.down, b.reason = false, false, ""
 	}
 	return nil
 }
@@ -199,6 +207,8 @@ func (c *fake) Start(_ context.Context, nodes []Start) map[string]error {
 		if b.jobs > 0 && !n.Cut || !b.drain && !n.Outside {
 			c.t.Errorf("%s is restarted with %d jobs, out %v", n.Name, b.jobs, b.drain)
 		}
+		// Slurm has it as down from then on. It keeps the reason of one that is drained.
+		b.down = b.drain
 		b.restarts++
 		b.boot, b.runs, b.up = b.boot+1, b.boots, now().Add(4*time.Minute)
 		if b.hangs {
@@ -759,6 +769,59 @@ func TestOutAndBack(t *testing.T) {
 	for n, want := range map[string]string{"n01": "", "n02": "bad fan [ann@now]", "n03": "xcat-tower t3: deploy", "n04": "Not responding"} {
 		if b := c.boxes[n]; b.reason != want || b.drain != (n == "n02" || n == "n03") {
 			t.Errorf("%s is out: %v, for %q", n, b.drain, b.reason)
+		}
+	}
+}
+
+// What an earlier task has left out is taken, also when Slurm has it down since it restarted.
+func TestLeftOutAndDown(t *testing.T) {
+	c := newFake(t, "n01", "n02")
+	for _, b := range c.boxes {
+		b.drain, b.reason = true, "xcat-tower t40: deploy [root@now]"
+	}
+	c.boxes["n01"].down = true
+	p := plan("n01", "n02")
+	p.Nodes[0].Again = true
+	j := begin(t, c, p)
+	if err := j.run(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	j.want("done, ready 2")
+	for n, b := range c.boxes {
+		if b.drain || b.down || b.restarts != 1 {
+			t.Errorf("%s: %+v", n, *b)
+		}
+	}
+}
+
+// Nothing can be read of a node that hangs when it is asked. It fails like one that stays away,
+// also when it is the last one and there is no other that would answer.
+func TestTheLastOneHangs(t *testing.T) {
+	c := newFake(t, "n01", "n02")
+	c.boxes["n02"].stalls = true
+	j := begin(t, c, plan("n01", "n02"))
+	if err := j.run(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	j.want("failed, failed 1, ready 1")
+}
+
+// It is xdsh that does not work when it has asked nobody. One that waits for a node has.
+func TestUnasked(t *testing.T) {
+	no := reason.New(reason.AskFailed, "xdsh: no answer")
+	silent, hung := reason.New(reason.Silent, ""), &xcat.Hung{Why: reason.New(reason.AskFailed, "xdsh did not finish in 45s")}
+	for _, c := range []struct {
+		why  []error
+		want error
+	}{{[]error{no, no}, no}, {[]error{no, silent}, nil}, {[]error{hung}, nil}, {[]error{hung, hung}, nil}, {[]error{nil, no}, nil}, {nil, nil}} {
+		live := map[string]fact.Of[state.Running]{}
+		for i, why := range c.why {
+			if live[fmt.Sprint(i)] = fact.Some(state.Running{}); why != nil {
+				live[fmt.Sprint(i)] = fact.Unknown[state.Running](why)
+			}
+		}
+		if got := unasked(live); got != c.want {
+			t.Errorf("%v: got %v, want %v", c.why, got, c.want)
 		}
 	}
 }

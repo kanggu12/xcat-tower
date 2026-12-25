@@ -127,6 +127,14 @@ func (x *XCAT) ask(ctx context.Context, names []string) map[string]fact.Of[state
 	return got
 }
 
+// Hung is why a node has said nothing when xdsh had to be stopped: it has asked the nodes, and
+// waited for some that take the connection and then do nothing.
+type Hung struct{ Why error }
+
+func (h *Hung) Error() string { return h.Why.Error() }
+
+func (h *Hung) Unwrap() error { return h.Why }
+
 // failure is what went wrong with xdsh itself, or nil when it asked every node.
 // Its status is the number of nodes that failed, so one that is not 0 says nothing
 // yet. Nodes that were never asked must not look as if they had not answered.
@@ -138,7 +146,10 @@ func failure(stderr string, err error, silent bool) error {
 		return nil
 	}
 	var failed *run.Failed
-	if !errors.As(err, &failed) || failed.Exit < 0 {
+	if errors.As(err, &failed) && failed.TimedOut {
+		return &Hung{reason.New(reason.AskFailed, err.Error())}
+	}
+	if failed == nil || failed.Exit < 0 {
 		return reason.New(reason.AskFailed, err.Error())
 	}
 	// What is wrong with xCAT itself names no node: "Error: Permission denied for

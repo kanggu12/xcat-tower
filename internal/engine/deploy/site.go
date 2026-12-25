@@ -19,6 +19,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/rollout"
 	"github.com/kanggu12/xcat-tower/internal/core/settings"
+	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/engine/diagnose"
 	"github.com/kanggu12/xcat-tower/internal/engine/hook"
 	"github.com/kanggu12/xcat-tower/internal/engine/ready"
@@ -165,21 +166,26 @@ func (s *Site) Life(ctx context.Context, nodes []*rollout.Node) (map[string]Life
 	if err != nil {
 		return nil, err
 	}
-	all, asked := make(map[string]Life, len(nodes)), false
-	var bad error
+	all := make(map[string]Life, len(nodes))
 	for _, n := range own {
 		all[n] = Life{live[n], heard[n].Status, heard[n].StatusAt}
+	}
+	return all, unasked(live)
+}
+
+// unasked returns why xdsh has asked not one node, or nil. One that had to be stopped has: it
+// waited for nodes that take the connection and then hang, and xCAT answers.
+func unasked(live map[string]fact.Of[state.Running]) error {
+	var bad error
+	for _, l := range live {
 		var why *reason.Reason
-		if errors.As(live[n].Why(), &why) && why.Code == reason.AskFailed {
-			bad = why
-		} else {
-			asked = true
+		var hung *xcat.Hung
+		if !errors.As(l.Why(), &why) || why.Code != reason.AskFailed || errors.As(l.Why(), &hung) {
+			return nil
 		}
+		bad = why
 	}
-	if !asked { // Not one of them: it is xdsh that does not work.
-		return nil, bad
-	}
-	return all, nil
+	return bad
 }
 
 // Lost finds out why nodes have not come back: from their BMCs, the logs and the consoles.

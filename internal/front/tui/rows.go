@@ -149,8 +149,8 @@ func (m model) selected() string {
 // move moves the cursor by n rows.
 func (m model) move(n int) model {
 	switch m.page {
-	case help:
-		m.scroll = max(0, min(m.scroll+n, len(m.helpLines())-m.body()))
+	case help, checks:
+		m.scroll = max(0, min(m.scroll+n, m.text()-m.body()))
 		return m
 	case home, list, tasks, progress, builds:
 	default:

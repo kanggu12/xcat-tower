@@ -21,7 +21,11 @@ const smallestW, smallestH = 60, 16
 
 // View draws the screen.
 func (m model) View() tea.View {
-	v := tea.NewView(m.draw())
+	text := m.draw()
+	if m.o.ASCII { // Where something is cut off, all over the pages.
+		text = strings.ReplaceAll(text, "…", "~")
+	}
+	v := tea.NewView(text)
 	v.AltScreen, v.MouseMode, v.WindowTitle = true, tea.MouseModeCellMotion, "xcat-tower "+m.o.Host
 	return v
 }
@@ -39,7 +43,8 @@ func (m model) draw() string {
 		all := m.helpLines()
 		body = all[min(m.scroll, len(all)):]
 	case m.page == checks:
-		body = m.checkLines()
+		all := m.checkLines()
+		body = all[min(m.scroll, len(all)):]
 	case m.page == paper:
 		body = m.sheetLines()
 	case m.page == progress:
@@ -674,11 +679,14 @@ func (m model) caps() []cap {
 		add("r", "key.again")
 		add("esc", "key.back")
 	case m.page == single, m.page == checks:
+		if m.page == checks && m.text() > m.body() {
+			add("down", "key.more")
+		}
 		acts()
 		add("r", "key.again")
 		add("esc", "key.back")
 	case m.page == help:
-		if len(m.helpLines()) > m.body() {
+		if m.text() > m.body() {
 			add("down", "key.more")
 		}
 		add("esc", "key.back")

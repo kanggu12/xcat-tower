@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -215,6 +216,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.heard(msg)
 	case tea.KeyPressMsg:
 		return m.press(msg)
+	case tea.PasteMsg:
+		return m.paste(msg.Content)
 	case tea.MouseClickMsg:
 		return m.click(msg.Mouse())
 	case tea.MouseWheelMsg:
@@ -248,6 +251,26 @@ func (m model) heard(msg viewMsg) (tea.Model, tea.Cmd) {
 		m.view, m.whole = msg.view, true
 	}
 	return m, nil
+}
+
+// paste takes what somebody pastes for what they type, where something can be typed. A list
+// from a file has each node in a line of its own, and a field has only one.
+func (m model) paste(text string) (tea.Model, tea.Cmd) {
+	between := " "
+	if m.page == paper && !m.shown {
+		if s := m.sheet; len(s.fields) == 0 || s.doing || len(s.fields[s.at].choices) > 0 {
+			return m, nil
+		} else if s.fields[s.at].name == "nodes" { // As a noderange has them.
+			between = ","
+		}
+	} else if !m.finding {
+		return m, nil // Letters would be keys here, and do something.
+	}
+	text = strings.Join(strings.FieldsFunc(text, func(r rune) bool { return r < ' ' || r == 0x7f }), between)
+	if text == "" {
+		return m, nil
+	}
+	return m.press(tea.KeyPressMsg{Text: text})
 }
 
 // press takes a key.
@@ -318,6 +341,7 @@ func (m model) press(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "c":
 		if m.page == home {
+			m.scroll = 0
 			m.open(checks)
 			return m, m.check()
 		}

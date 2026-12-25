@@ -84,7 +84,7 @@ func fits(t *testing.T, name string, m model, s [2]int, ascii bool, keys []strin
 	t.Helper()
 	m.w, m.h, m.o.ASCII, m.sel, m.at = s[0], s[1], ascii, map[page]string{}, map[page]int{}
 	m.kept = &picks{}
-	text := ansi.Strip(press(m, keys...).draw())
+	text := ansi.Strip(press(m, keys...).View().Content)
 	lines := strings.Split(text, "\n")
 	if len(lines) != s[1] {
 		t.Errorf("%s: %d lines", name, len(lines))
@@ -93,7 +93,7 @@ func fits(t *testing.T, name string, m model, s [2]int, ascii bool, keys []strin
 		if ansi.StringWidth(l) != s[0] {
 			t.Errorf("%s: line %d is %d wide: %q", name, i, ansi.StringWidth(l), l)
 		}
-		if ascii && words.T("key.help") == "help" && strings.ContainsFunc(strings.ReplaceAll(l, "…", ""), func(r rune) bool { return r > 126 }) {
+		if ascii && words.T("key.help") == "help" && strings.ContainsFunc(l, func(r rune) bool { return r > 126 }) {
 			t.Errorf("%s: line %d is not plain: %q", name, i, l)
 		}
 	}
@@ -532,6 +532,49 @@ func TestFolded(t *testing.T) {
 	}
 }
 
+// What somebody pastes is typed, where something can be typed.
+func TestPasting(t *testing.T) {
+	src := demo.New(time.Now(), 40)
+	paste := func(m model, text string) model {
+		next, cmd := m.Update(tea.PasteMsg{Content: text})
+		return settle(next.(model), cmd)
+	}
+	if m := paste(open(t, src, 80, 24, "/"), "c00\n"); m.find != "c00" {
+		t.Errorf("it looks for %q", m.find)
+	}
+	if m := paste(open(t, src, 80, 24, "n"), "q"); m.page != list || m.find != "" {
+		t.Error("it was taken for a key")
+	}
+	d := &typed{}
+	m := paste(at(t, d, 0, 80, 24, "i", "b"), "the new\r\ndriver\n")
+	if got := m.sheet.value("note"); got != "the new driver" {
+		t.Errorf("the note is %q", got)
+	}
+	m = paste(at(t, d, 0, 80, 24, "enter", "w", "down", "backspace", "backspace", "backspace", "backspace"), "c001\nc002\n")
+	if got := m.sheet.value("nodes"); got != "c001,c002" {
+		t.Errorf("the nodes are %q", got)
+	}
+}
+
+// The checks end with the names of nodes, and nobody can do anything without those.
+func TestTheChecksAreWhole(t *testing.T) {
+	m := open(t, demo.New(time.Now(), 200), 80, 24, "c")
+	text := strings.Join(m.checkLines(), "\n")
+	if strings.Contains(text, "…") || len(m.checkLines()) <= len(m.all) {
+		t.Errorf("it is cut off:\n%s", ansi.Strip(text))
+	}
+	for _, l := range m.checkLines() {
+		if ansi.StringWidth(l) > 80 {
+			t.Errorf("%d wide: %s", ansi.StringWidth(l), ansi.Strip(l))
+		}
+	}
+	m = open(t, demo.New(time.Now(), 200), 60, 16, "c")
+	m = press(m, "down", "down")
+	if m.text() > m.body() && m.scroll == 0 {
+		t.Error("the rest of it cannot be read")
+	}
+}
+
 // All of the help is on a screen of the usual size. A smaller one says that there is
 // more.
 func TestTheHelpFits(t *testing.T) {
@@ -539,6 +582,9 @@ func TestTheHelpFits(t *testing.T) {
 	for _, l := range m.helpLines() {
 		if ansi.StringWidth(l) > 79 {
 			t.Errorf("%d wide: %s", ansi.StringWidth(l), ansi.Strip(l))
+		}
+		if strings.Contains(l, "…") {
+			t.Errorf("cut off: %s", ansi.Strip(l))
 		}
 	}
 	if all := len(m.helpLines()); all > m.body() || strings.Contains(m.keys(), words.T("key.more")) {

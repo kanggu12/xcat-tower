@@ -41,11 +41,11 @@ answer: when xCAT does not answer, what was known before stays, with its age.
 | <kbd>↑</kbd> <kbd>↓</kbd> <kbd>PgUp</kbd> <kbd>PgDn</kbd> | select. The mouse and its wheel do, too | |
 | <kbd>Enter</kbd> | open what is selected | `xcat-tower node NODE` |
 | <kbd>Esc</kbd> | back | |
-| <kbd>n</kbd> | every node | `xcat-tower nodes` |
+| <kbd>n</kbd> | every node, from the first page | `xcat-tower nodes` |
 | <kbd>/</kbd> | find nodes by a part of their name | |
-| <kbd>s</kbd> | sort them another way | |
-| <kbd>g</kbd> | count by group, and by image again | |
-| <kbd>c</kbd> | check what xcat-tower needs | `xcat-tower doctor` |
+| <kbd>s</kbd> | sort a list of nodes another way | |
+| <kbd>g</kbd> | on the first page, count by group, and by image again | |
+| <kbd>c</kbd> | check what xcat-tower needs, from the first page | `xcat-tower doctor` |
 | <kbd>r</kbd> | read everything again | `xcat-tower status` |
 | <kbd>?</kbd> | the keys and the signs | |
 | <kbd>q</kbd> | quit. Tasks go on | |
@@ -54,8 +54,8 @@ These do something, and take root:
 
 | Key | On | What it does | The same as |
 |:---|:---|:---|:---|
-| <kbd>h</kbd> | | what is being done and was done | `xcat-tower tasks` |
-| <kbd>i</kbd> | | every osimage, and how it was made | `xcat-tower images` |
+| <kbd>h</kbd> | the first page | what is being done and was done | `xcat-tower tasks` |
+| <kbd>i</kbd> | the first page | the diskless osimages, and how they were made | `xcat-tower images` |
 | <kbd>space</kbd> | nodes, images | pick several nodes, or two images | |
 | <kbd>d</kbd> | nodes, images | give nodes an image and restart them, or only assign it | `xcat-tower deploy`, `assign` |
 | <kbd>w</kbd> | nodes | restart them, or switch them on or off | `xcat-tower power` |
@@ -67,8 +67,8 @@ These do something, and take root:
 | <kbd>x</kbd> | images | delete it, when no node needs it | `xcat-tower prune` |
 | <kbd>p</kbd> | tasks | pause it, or have it go on | `xcat-tower pause`, `resume` |
 | <kbd>a</kbd> | tasks | abort it | `xcat-tower abort` |
-| <kbd>t</kbd> | tasks | do again what has failed | `xcat-tower retry` |
-| <kbd>u</kbd> | tasks | give the nodes back what they had | `xcat-tower rollback` |
+| <kbd>t</kbd> | an open task | do again what has failed | `xcat-tower retry` |
+| <kbd>u</kbd> | an open task | give the nodes back what they had | `xcat-tower rollback` |
 
 The last line has those that do something where you are, and a click on one presses it. The names of the [signs](commands.md#the-signs) are in the
 help as well.

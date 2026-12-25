@@ -2,6 +2,9 @@ package tui
 
 import (
 	"errors"
+	"strings"
+
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/front/report"
@@ -40,6 +43,14 @@ func (m model) emptyLines() []string {
 	return out
 }
 
+// text is how many lines a page has that is only read.
+func (m model) text() int {
+	if m.page == checks {
+		return len(m.checkLines())
+	}
+	return len(m.helpLines())
+}
+
 // checkLines is what doctor found.
 func (m model) checkLines() []string {
 	if m.checking && m.all == nil {
@@ -52,8 +63,11 @@ func (m model) checkLines() []string {
 		if s.NeedsLook() {
 			said = m.th.Bad
 		}
-		line := fg(m.th.Of(s), m.mark(s)) + " " + fg(m.th.Muted, fit(words.T("doctor."+c.Name), 14)) + fg(said, report.Checked(c))
-		out = append(out, "   "+line)
+		head := fg(m.th.Of(s), m.mark(s)) + " " + fg(m.th.Muted, fit(words.T("doctor."+c.Name), 14))
+		for _, l := range folded(report.Checked(c), m.w-3-16-2) { // It ends with the names of nodes, which are what somebody needs.
+			out = append(out, "   "+head+fg(said, l))
+			head = strings.Repeat(" ", 16)
+		}
 	}
 	return out
 }
@@ -67,9 +81,23 @@ func (m model) helpLines() []string {
 		}
 		out = append(out, "   "+m.heading(words.T(key), "", min(m.w-4, 90)))
 	}
+	const cap, says = 9, 41
+	room := m.w - 3 - cap - says - 1
 	keys := func(all ...[3]string) {
 		for _, k := range all {
-			out = append(out, "   "+fit(m.th.key(k[0], "", false), 9)+fg(m.th.Ink, fit(words.T(k[1]), 41))+fg(m.th.Muted, k[2]))
+			head, command := "   "+fit(m.th.key(k[0], "", false), cap), k[2]
+			if ansi.StringWidth(command) > room { // What it takes is in its own help.
+				command = strings.Join(strings.Fields(command)[:2], " ")
+			}
+			if ansi.StringWidth(command) <= max(room, 0) {
+				out = append(out, head+fg(m.th.Ink, fit(words.T(k[1]), says))+fg(m.th.Muted, command))
+				continue
+			}
+			// Nor is there room for that beside the key, so it comes below.
+			for _, l := range folded(words.T(k[1]), m.w-3-cap-1) {
+				out, head = append(out, head+fg(m.th.Ink, l)), strings.Repeat(" ", 3+cap)
+			}
+			out = append(out, head+fg(m.th.Muted, k[2]))
 		}
 	}
 	title("help.keys")

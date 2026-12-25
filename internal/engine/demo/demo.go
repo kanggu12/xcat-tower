@@ -13,6 +13,7 @@ import (
 
 	"github.com/kanggu12/xcat-tower/internal/core/cluster"
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
+	"github.com/kanggu12/xcat-tower/internal/core/nodes"
 	"github.com/kanggu12/xcat-tower/internal/core/queue"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/state"
@@ -129,22 +130,42 @@ func (c *Cluster) Images(context.Context) ([]cluster.Image, error) {
 	return slices.Clone(c.images), nil
 }
 
-// Range knows names and groups with commas between them, which is enough to try.
+// Range knows names, groups and ranges of names, "c001-c010", with commas between them, and
+// with a - before one those that are to be left out.
 func (c *Cluster) Range(_ context.Context, noderange string) ([]string, error) {
-	var names []string
+	in, out := map[string]bool{}, map[string]bool{}
 	for _, item := range strings.Split(noderange, ",") {
-		before := len(names)
+		to := in
+		name, without := strings.CutPrefix(item, "-")
+		if without {
+			to = out
+		}
+		first, last, several := strings.Cut(name, "-")
+		if !several {
+			last = first
+		}
+		found := false
 		for _, n := range c.nodes {
-			if n.Name == item || slices.Contains(n.Groups, item) {
-				names = append(names, n.Name)
+			between := kind(n.Name) == kind(first) && kind(first) == kind(last) && nodes.Compare(first, n.Name) <= 0 && nodes.Compare(n.Name, last) <= 0
+			if between || slices.Contains(n.Groups, name) {
+				to[n.Name], found = true, true
 			}
 		}
-		if len(names) == before {
+		if !found {
 			return nil, reason.New(reason.Refused, "Error: Invalid nodes and/or groups in noderange: "+item)
+		}
+	}
+	var names []string
+	for _, n := range c.nodes {
+		if in[n.Name] && !out[n.Name] {
+			names = append(names, n.Name)
 		}
 	}
 	return names, nil
 }
+
+// kind is the name of a node without its number.
+func kind(name string) string { return strings.TrimRight(name, "0123456789") }
 
 // Running returns what the nodes run.
 func (c *Cluster) Running(_ context.Context, names []string, heard func(map[string]fact.Of[state.Running])) map[string]fact.Of[state.Running] {

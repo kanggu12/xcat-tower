@@ -1050,6 +1050,8 @@ func (j *judge) checking(n *Node, at *At) {
 			j.goes(n, Failed, "", task.Why{Code: reason.PostsLate, About: s.Status})
 			return
 		}
+	} else if !j.p.NoStatus && told[s.Status] && j.now.Sub(live.Since) <= j.p.PostTimeout {
+		return // It has started by itself just now, as after a power cut.
 	}
 	switch did := at.Did[Prepare]; {
 	case did.Times == 0:

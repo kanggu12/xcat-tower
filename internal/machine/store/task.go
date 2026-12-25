@@ -240,6 +240,8 @@ type Record struct {
 	out  *lines
 	seq  int
 	seen string // The last request that the task knows of.
+	// began is the event with which this process took the task.
+	began task.Event
 }
 
 // lock takes the lock that a process has as long as it works at a task.
@@ -339,7 +341,7 @@ func (s *Store) take(id string, lock *Lock) (r *Record, err error) {
 	if r.out, err = s.appendTo(filepath.Join(at, "events.jsonl")); err != nil {
 		return r, err
 	}
-	if err := r.Add(task.Event{What: task.Started, Owner: task.Fold(events).Owner + 1}); err != nil {
+	if r.began, err = r.Put(task.Event{What: task.Started, Owner: task.Fold(events).Owner + 1}); err != nil {
 		r.out.close()
 		return r, err
 	}
@@ -353,19 +355,33 @@ func (r *Record) Add(e task.Event) error {
 	return err
 }
 
-// Put is Add, and returns the event as it is written down: with its number and its time.
+// Put is Add, and returns the event with its number and its time. What is written down is what
+// the clock said. What is returned also knows how long ago that was, when somebody sets the
+// clock back later: UTC takes that from a time.
 func (r *Record) Put(e task.Event) (task.Event, error) {
+	now := r.Now()
 	r.seq++
-	e.Seq, e.At = r.seq, r.Now().UTC()
+	e.Seq, e.At = r.seq, now.UTC()
 	if err := r.out.add(e); err != nil {
 		r.seq--
 		return e, err
 	}
+	e.At = now
 	return e, nil
 }
 
 // Events returns all that is written down about the task.
-func (r *Record) Events() ([]task.Event, error) { return r.s.Events(r.id) }
+func (r *Record) Events() ([]task.Event, error) {
+	all, err := r.s.Events(r.id)
+	for i := range all {
+		// Those from before are told by how long that was before this process took the task, so
+		// that they are as far back whatever the clock is set to meanwhile.
+		if all[i].Seq <= r.began.Seq {
+			all[i].At = r.began.At.Add(all[i].At.Sub(r.began.At))
+		}
+	}
+	return all, err
+}
 
 // Close ends the work of this process at the task.
 func (r *Record) Close() {

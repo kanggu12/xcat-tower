@@ -387,6 +387,78 @@ func TestOnlyMakeReady(t *testing.T) {
 	}
 }
 
+// After a power cut a node answers long before the scripts of its boot have ended, and that is
+// when somebody asks for it to be made ready.
+func TestTheScriptsOfAPowerCut(t *testing.T) {
+	for name, c := range map[string]struct {
+		status       string
+		since, ended time.Duration // Its boot, and the end of its scripts, before and after now.
+		silent       bool          // xCAT does not write down how far nodes are.
+		least, most  time.Duration
+	}{
+		"they still run":           {"postbooting", time.Minute, 10 * time.Minute, false, 10 * time.Minute, 15 * time.Minute},
+		"they ended long ago":      {"booted", time.Hour, 0, false, 0, 5 * time.Minute},
+		"nobody heard of the end":  {"postbooting", 3 * time.Hour, 0, false, 0, 5 * time.Minute},
+		"nobody hears of anything": {"postbooting", time.Minute, 10 * time.Minute, true, 0, 5 * time.Minute},
+	} {
+		p := plan(1)
+		p.Assign, p.Boot, p.Canary, p.NoStatus = false, false, 0, c.silent
+		w := newWorld(t, 1, p)
+		m, n, began := w.nodes["n001"], &p.Nodes[0], w.now
+		n.To, n.ToID = "old", "id-old"
+		m.since, m.status, m.statusAt = began.Add(-c.since), c.status, began.Format("01-02-2006 15:04:05")
+		m.down, m.reason, n.StatusAt = true, "Node unexpectedly rebooted", m.statusAt
+		if c.ended > 0 {
+			m.ended = began.Add(c.ended)
+		}
+		w.start("")
+		w.till(time.Hour)
+		w.want(task.OK, Window, map[State]int{Ready: 1})
+		if took := w.events[len(w.events)-1].At.Sub(began); took < c.least || took > c.most {
+			t.Errorf("%s: ready after %s", name, took)
+		}
+	}
+}
+
+// The machine ran with a wrong clock, went down in the middle of it, and came up with the right one.
+func TestTheClockWasSetBack(t *testing.T) {
+	for _, back := range []time.Duration{0, time.Hour, 9 * time.Hour} {
+		for _, at := range []State{Draining, Assigning, Booting, Checking, Returning} {
+			w := newWorld(t, 1, plan(3))
+			w.start("")
+			for range 1200 {
+				if w.run.Nodes["n001"].State == at {
+					break
+				}
+				w.step(time.Second)
+			}
+			if w.run.Nodes["n001"].State != at {
+				t.Fatalf("it never came to %s", at)
+			}
+			w.kill()
+			for range 300 {
+				w.step(time.Second)
+			}
+			w.now = w.now.Add(-back)
+			for _, m := range w.nodes {
+				if m.since = m.since.Add(-back); !m.comes.IsZero() {
+					m.comes = m.comes.Add(-back)
+				}
+			}
+			for _, e := range w.pending {
+				e.at = e.at.Add(-back)
+			}
+			w.start(Resume)
+			began := w.now
+			w.till(time.Hour)
+			w.want(task.OK, Window, map[State]int{Ready: 3})
+			if took := w.now.Sub(began); took > 40*time.Minute {
+				t.Errorf("back by %s in %s: it took %s", back, at, took)
+			}
+		}
+	}
+}
+
 // The site gives its nodes back by itself.
 func TestNodesThatStayOut(t *testing.T) {
 	p := plan(6)

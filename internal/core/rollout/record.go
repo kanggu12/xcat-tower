@@ -67,6 +67,7 @@ type At struct {
 	Left   bool   // It was made ready to go down, and has not been made ready to work since.
 	Booted bool   // It was told to restart.
 	Back   bool   // It has been restarted since the task began, by whomever.
+	Right  bool   // It was seen to run what it is to run.
 	Tries  int    // How often somebody gave it back to the scheduler on its way.
 	Checks int    // How often it began to be made ready since it was told to restart.
 	Was    string // Why the scheduler gave it no jobs before the task took it, or "". It goes back like that.
@@ -119,6 +120,7 @@ func (r *Run) Add(e task.Event) {
 	switch e.What {
 	case task.Started:
 		r.Owner, r.OwnerAt = e.Owner, e.At
+		r.back(e.At)
 		delete(r.Hooks, Before) // What it looks at can have changed since.
 		clear(r.Copied)
 		r.Copying = nil
@@ -147,6 +149,7 @@ func (r *Run) Add(e task.Event) {
 		for _, name := range e.Nodes {
 			if at := r.Nodes[name]; at != nil {
 				at.did(Verb(e.Verb), e.At, e.Failed[name])
+				at.Right = at.Right || Verb(e.Verb) == Prepare && at.State == Checking // Which comes after that was looked at.
 			}
 		}
 	case task.Hooked:
@@ -154,6 +157,32 @@ func (r *Run) Add(e task.Event) {
 		r.Hooks[key] = Result{At: e.At, Why: task.Why{Code: e.Code, About: e.About}, Times: r.Hooks[key].Times + 1}
 	case task.Ended:
 		r.Result = e.Result
+	}
+}
+
+// back has nothing be later than a time at which it was read. The clock was set back then,
+// and what is known from now on would be older than what it has to follow.
+func (r *Run) back(now time.Time) {
+	now = now.Add(-1) // It was before this process.
+	for _, at := range r.Nodes {
+		if at.Since.After(now) {
+			at.Since = now
+		}
+		for v, d := range at.Did {
+			if d.At.After(now) {
+				d.At = now
+				at.Did[v] = d
+			}
+		}
+	}
+	for k, h := range r.Hooks {
+		if h.At.After(now) {
+			h.At = now
+			r.Hooks[k] = h
+		}
+	}
+	if r.given.After(now) {
+		r.given = now
 	}
 }
 

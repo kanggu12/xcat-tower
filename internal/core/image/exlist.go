@@ -16,11 +16,13 @@ func Exlist(texts ...string) *Leaves {
 	for _, p := range []string{"./etc/init.d/statelite", "./etc/rc.sysinit.backup", "./.statelite*", "./.default*", "./.statebackup*"} {
 		l.out = append(l.out, glob(p))
 	}
-	comment := regexp.MustCompile(`\s*#.*`)
+	comment := regexp.MustCompile(`(?s)\s*#.*`)
 	for _, text := range texts {
 		for line := range strings.Lines(text) {
-			line = comment.ReplaceAllString(strings.TrimSuffix(line, "\n"), "")
-			if strings.TrimSpace(line) == "" {
+			// packimage drops blanks at the end of a line, and the line ends of DOS, in the lists
+			// that another one includes. Where it does not, such a line leaves nothing out, and
+			// what is packed all the same is nothing to complain about.
+			if line = strings.TrimRight(comment.ReplaceAllString(line, ""), " \t\r\n"); line == "" {
 				continue
 			}
 			// A line that begins with + has something packed after all.
@@ -79,17 +81,9 @@ func glob(text string) pattern {
 				b.WriteString(regexp.QuoteMeta(text[i : i+1]))
 			}
 		case '[':
-			set, rest, ok := strings.Cut(text[i+1:], "]")
-			if !ok || set == "" { // It is no set then.
-				b.WriteString(`\[`)
-				continue
-			}
-			not := ""
-			if set[0] == '!' || set[0] == '^' {
-				not, set = "^", set[1:]
-			}
-			b.WriteString("[" + not + strings.NewReplacer(`\`, `\\`, `[`, `\[`, `^`, `\^`).Replace(set) + "]")
-			i = len(text) - len(rest) - 1
+			one, n := set(text[i+1:])
+			b.WriteString(one)
+			i += n
 		default:
 			b.WriteString(regexp.QuoteMeta(text[i : i+1]))
 		}
@@ -101,4 +95,35 @@ func glob(text string) pattern {
 	}
 	p.whole = whole
 	return p
+}
+
+// set is what comes after a [ as a regexp has it, and how long it is.
+func set(text string) (string, int) {
+	b, i := "[", 0
+	if strings.HasPrefix(text, "!") || strings.HasPrefix(text, "^") {
+		b, i = "[^", 1
+	}
+	for first := i; i < len(text); i++ {
+		switch c := text[i]; {
+		case c == ']' && i > first: // Right at the start it is one of the set.
+			return b + "]", i + 1
+		case c == '[' && strings.HasPrefix(text[i:], "[:"): // Such as [:digit:], which a regexp has, too.
+			if end := strings.Index(text[i:], ":]"); end > 0 {
+				b += text[i : i+end+2]
+				i += end + 1
+				continue
+			}
+			b += `\[`
+		case c == '-':
+			b += "-"
+		case c == '\\' && i+1 < len(text): // What follows stands for itself.
+			i++
+			b += regexp.QuoteMeta(text[i : i+1])
+		case strings.IndexByte(`[]^\`, c) >= 0:
+			b += `\` + string(c)
+		default:
+			b += text[i : i+1]
+		}
+	}
+	return `\[`, 0 // It never ends, so it is no set.
 }

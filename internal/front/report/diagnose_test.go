@@ -36,15 +36,15 @@ func TestDiagnosisOfSeveral(t *testing.T) {
 		finding("cn5", state.NoAnswer, refused),
 	})
 	want := `! cn2,cn5  no answer
-    it was not given a file: 404 /install/a
+    a file was refused to it: 404 /install/a
 
 # cn1  match
-    nothing wrong was found
+    no problems found
 
 - cn3  off
 
 ! cn4  no answer
-    it was not given a file: 404 /install/a
+    a file was refused to it: 404 /install/a
     its BMC does not answer either: timeout
 `
 	if b.String() != want {
@@ -69,21 +69,21 @@ func TestDiagnosisOfOne(t *testing.T) {
 	Text{W: &b, ASCII: true}.Diagnosis(v, []diagnose.Finding{f})
 	want := `! cn2  no answer
 
-  ! it was not given a file: 404 /install/a
+  ! a file was refused to it: 404 /install/a
 
-Last start
+Last boot
   Dec 24
-  23:59:50  # switched on
-  23:59:53  # asks
+  23:59:50  # power on
+  23:59:53  # DHCP request
   23:59:54  # address       10.0.0.2
   Dec 25
-  00:00:02  ! initrd runs   it was not given a file: 404 /install/a  tried 3 times
+  00:00:02  ! initrd running  a file was refused to it: 404 /install/a  tried 3 times
 
   Why          ssh: No route to host
-  Runs         unknown                not asked yet
+  Running      unknown            not asked yet
   Assigned     no osimage
   xCAT status  netbooting
-  Last task    t7 deploy  failed      its BMC does not answer either: timeout, 1 min ago
+  Last task    t7 deploy  failed  its BMC does not answer either: timeout, 1 min ago
 
 Console  /var/log/consoles/cn2, 1 min ago
   1

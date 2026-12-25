@@ -74,8 +74,10 @@ func (t Text) finding(v *look.View, f *diagnose.Finding) {
 	if len(f.Causes) == 0 && f.State != state.Off {
 		fmt.Fprintln(t.W, "  "+words.T("diag.none"))
 	}
+	if len(f.Causes) > 0 || f.State != state.Off { // One that is off has nothing above this.
+		fmt.Fprintln(t.W)
+	}
 
-	fmt.Fprintln(t.W)
 	fmt.Fprintln(t.W, words.T("diag.start"))
 	if f.LogsErr != nil {
 		fmt.Fprintln(t.W, "  "+words.Why(f.LogsErr))

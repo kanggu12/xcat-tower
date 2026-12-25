@@ -3,6 +3,7 @@
 package report
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,28 +40,28 @@ func TestAPlan(t *testing.T) {
 		{Nodes: []string{"n1", "n2"}, Line: "mount /data", Within: true, Step: "fs"}, {Nodes: []string{"n1"}, Line: "add n1", Step: "far"}})
 	same(t, o.String(), `
 deploy  new
-  Nodes          6 of 9  n0-n5
-  Running        3       old
-                 1       new
-                 1       nothing that is known
-                 1       off
-  With jobs      1       those are waited for, up to 24 h
-  Silent         1       they go last
-  Not in Slurm   1       nobody knows whether they have jobs
-  Kept out       1       they stay out of Slurm: broken fan
-  By hand        1       only assigned. They start it when somebody switches them on
-  On it already  1       only assigned, and not restarted
-  No way back    2       n3,n4
-  To load        4.0G    1.0G each
-  First          1       then up to 25 at a time. Stops at 2 failures
-Left as they are
-  ! n6     it does not answer, and has never been seen to run an image. --include-unseen takes it all the same
-  # n7,n8  it runs this already
-It would run, for some nodes at a time
+  Nodes               6 of 9  n0-n5
+  Running             3       old
+                      1       new
+                      1       unknown
+                      1       off
+  With jobs           1       will wait up to 24 h for them
+  No answer           1       started last
+  Not in Slurm        1       it is not known whether they have jobs
+  Drained             1       stay out of Slurm afterwards: broken fan
+  By hand             1       only assigned. They boot it when someone switches them on
+  Running it already  1       only assigned, no reboot
+  No way back         2       n3,n4
+  Download            4.0G    1.0G each
+  Canary              1       then up to 25 at once. Stops after 2 failures
+Skipped
+  ! n6     it does not answer, and has never been seen running an image. --include-unseen includes it anyway
+  # n7,n8  already running it
+Commands, run in batches
   nodeset n1-n5 osimage=new
   on n1,n2: umount /data
-  on n1,n2, where fs does not pass: mount /data
-  for n1, where far does not pass: add n1`)
+  on n1,n2, if fs fails: mount /data
+  for n1, if far fails: add n1`)
 }
 
 // What people are told while a rollout runs, and how it stands in the end.
@@ -103,17 +104,17 @@ func TestARollout(t *testing.T) {
 	r.Rolled(k)
 	same(t, o.String(), `
   # n1  ready
-  The first ones are ready, and the others follow.
+  The canary nodes are ready. Continuing with the rest.
   # n2-n4  ready
-  ! n5  failed  it cannot work yet: fs: not mounted
+  ! n5  failed  not ready: fs: not mounted
   ! hook node.failed: mail: no route
-  No more nodes are taken: too many nodes have failed: 1
-o paused  4 of 6 ready, 1 failed, 1 to come
-  too many nodes have failed: 1
-  xcat-tower resume t7 goes on, and xcat-tower abort t7 ends it
+  No new nodes are started: too many nodes failed: 1
+o paused  4 of 6 ready, 1 failed, 1 waiting
+  too many nodes failed: 1
+  xcat-tower resume t7 continues, and xcat-tower abort t7 ends it
   kim asked it to abort.
-! failed  1 min 3 s  4 of 6 ready, 1 failed, 1 left alone
-  xcat-tower retry t7 does those again, and xcat-tower rollback t7 takes all of it back`)
+! failed  1 min 3 s  4 of 6 ready, 1 failed, 1 skipped
+  xcat-tower retry t7 tries those again, and xcat-tower rollback t7 returns all nodes to what they ran before`)
 }
 
 func TestWhoHasNodes(t *testing.T) {
@@ -123,10 +124,39 @@ func TestWhoHasNodes(t *testing.T) {
 	var o strings.Builder
 	Text{W: &o, ASCII: true}.Locks(all, noon.Add(time.Hour))
 	same(t, o.String(), `
-  TASK  DOES       NODES  STATE      BEGAN  BY
+  TASK  ACTION     NODES  STATE    STARTED  BY
 + t9    deploy     n1-n3  running  1 h ago  me
 o t10   power off  n7     paused   1 h ago  me`)
 	if got := Holders(all).Error(); got != "taken: t9 (me): n1-n3; t10 (me): n7" {
 		t.Errorf("got %s", got)
 	}
+}
+
+// Whoever has it stop after the canary is not told that the others follow.
+func TestWhenTheCanaryIsReady(t *testing.T) {
+	for stops, want := range map[bool]string{false: "  The canary nodes are ready. Continuing with the rest.", true: "  The canary nodes are ready."} {
+		got := NewRolling(Text{ASCII: true}, &rollout.Plan{Assign: true, Canary: 1, StopThere: stops, Nodes: []rollout.Node{{Name: "n1"}, {Name: "n2"}}}).
+			Event(task.Event{What: task.Turns, To: string(rollout.Window)})
+		if !slices.Equal(got, []string{want}) {
+			t.Errorf("stops %v: got %q", stops, got)
+		}
+	}
+}
+
+// The notes stand below each other, also below a long name.
+func TestRows(t *testing.T) {
+	var o strings.Builder
+	Text{W: &o}.Rows([]Row{{"Assigned", "rocky9.6-x86_64-netboot-compute.20261218-1", "its boot file matches"}, {"Power", "on", ""}, {"Status", "booted", "2 h ago"}, {"Jobs", "3", "of two"}})
+	same(t, o.String(), `
+  Assigned  rocky9.6-x86_64-netboot-compute.20261218-1  its boot file matches
+  Power     on
+  Status    booted  2 h ago
+  Jobs      3       of two`)
+}
+
+// A note can have several lines. A table has one for it.
+func TestANoteOfSeveralLines(t *testing.T) {
+	var o strings.Builder
+	table(&o, "", []column{{"BY", false}, {"NOTE", false}}, [][]string{{"me", "one\ntwo"}, {"you", "x"}})
+	same(t, o.String(), "BY   NOTE\nme   one two\nyou  x")
 }

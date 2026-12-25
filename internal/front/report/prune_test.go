@@ -29,7 +29,7 @@ func TestSpare(t *testing.T) {
 		item("r.4", reason.New(reason.IsNewest, "")), item("r.5", reason.New(reason.Touched, "")), item("r.6", errors.New("it cannot be read"))}}
 	for all, want := range map[bool]string{
 		false: `To delete
-  OSIMAGE  STATE        SIZE     MADE
+  OSIMAGE  STATE        SIZE    BUILT
   r.1      rejected     3.0G  1 h ago
   mine                  1.0G
   r.0      only on sn2
@@ -38,11 +38,11 @@ func TestSpare(t *testing.T) {
   /tftpboot/xcat/osimage/mine: all of it
 Not deleted
   - r.9  running on cn1,cn2
-5 stay: 1 in use, 2 among the last of their osimage, 2 for other reasons. --all shows them
-Their copies on sn1,sn2 go, too.
+5 kept: 1 in use, 2 among the newest of their osimage, 2 for other reasons. --all shows them
+Their copies on sn1,sn2 are deleted, too.
 `,
 		true: `To delete
-  OSIMAGE  STATE        SIZE     MADE
+  OSIMAGE  STATE        SIZE    BUILT
   r.1      rejected     3.0G  1 h ago
   mine                  1.0G
   r.0      only on sn2
@@ -52,11 +52,11 @@ Their copies on sn1,sn2 go, too.
 Not deleted
   - r.9  running on cn1,cn2
   - r.2  assigned to cn1
-  - r.3  one of the last of its osimage
-  - r.4  one of the last of its osimage
-  - r.5  it was changed after it was made here. It goes when it is named
+  - r.3  among the newest of its osimage
+  - r.4  among the newest of its osimage
+  - r.5  it was changed after it was built. It is deleted only when named
   - r.6  it cannot be read
-Their copies on sn1,sn2 go, too.
+Their copies on sn1,sn2 are deleted, too.
 `,
 	} {
 		var b bytes.Buffer

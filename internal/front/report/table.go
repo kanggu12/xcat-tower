@@ -23,6 +23,9 @@ func table(w io.Writer, indent string, cols []column, rows [][]string) {
 		head[i], widths[i] = c.title, ansi.StringWidth(c.title)
 	}
 	for _, r := range rows {
+		for i := range r { // A note can have several lines, and a row has one.
+			r[i] = strings.ReplaceAll(r[i], "\n", " ")
+		}
 		for i, cell := range r {
 			widths[i] = max(widths[i], ansi.StringWidth(cell))
 		}

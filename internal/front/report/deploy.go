@@ -178,7 +178,7 @@ func rollRows(p *deploy.Plan) []Row {
 	add("roll.stuck", len(stuck), strings.Join(nodes.Fold(stuck), ","))
 	if size > 0 {
 		each := ""
-		if len(loads) == 1 {
+		if len(loads) == 1 && len(p.Nodes) > 1 {
 			each = words.T("roll.each", Size(slices.Collect(maps.Keys(loads))[0]))
 		}
 		rows = append(rows, Row{words.T("roll.load"), Size(size), each})
@@ -350,6 +350,9 @@ func (r *Rolling) Event(e task.Event) []string {
 	case task.Turns:
 		switch to := rollout.Phase(e.To); {
 		case to == rollout.Window:
+			if r.plan.StopThere {
+				return []string{"  " + words.T("roll.passed")}
+			}
 			return []string{"  " + words.T("roll.follow")}
 		case to == rollout.Stopping && !stopping:
 			return []string{"  " + words.T("roll.stopping", why)}

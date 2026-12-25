@@ -79,6 +79,9 @@ func Why(err error) string {
 		if _, ok := texts[key+".none"]; ok {
 			key += ".none"
 		}
+		if strings.Contains(T(key), "%s") { // Somebody has typed an empty name.
+			return T(key, `""`)
+		}
 		return T(key)
 	}
 	if r.Code == reason.NoRoom { // Two numbers of bytes.

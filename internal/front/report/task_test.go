@@ -95,18 +95,18 @@ func TestTasksAndHistory(t *testing.T) {
 		"a.3": {Name: "a.3", Recipe: "a", At: noon.Add(2 * time.Second), Whole: noon},
 		"a.4": {Name: "a.4", Recipe: "a", At: noon.Add(3 * time.Second), Whole: noon, Checked: noon},
 	}, ""), map[string]*image.Deletion{"a.3": {Began: noon, Gone: noon}, "a.4": {Began: noon}, "r.1": {}}, noon.Add(time.Hour))
-	want := `  TASK  DOES   OSIMAGE  NODES  STATE        BEGAN  BY  AT
-+ t7    build  r.1             running  1 min ago  me  genimage
-# t7    build  r.1             done     1 min ago  me
-  OSIMAGE  STATE              MADE  SIZE  KERNEL  BY  NOTE
-! a.4      half gone    59 min ago
-  a.3      deleted      59 min ago
-- a.2      not checked  59 min ago
-! a.1      unfinished      1 h ago
+	want := `  TASK  ACTION  OSIMAGE  NODES  STATE      STARTED  BY  AT
++ t7    build   r.1             running  1 min ago  me  genimage
+# t7    build   r.1             done     1 min ago  me
+  OSIMAGE  STATE                BUILT  SIZE  KERNEL  BY  NOTE
+! a.4      partly deleted  59 min ago
+  a.3      deleted         59 min ago
+- a.2      not checked     59 min ago
+! a.1      unfinished         1 h ago
 
-! r.2      rejected     59 min ago                    no driver
-# r.1      ready           1 h ago  1.0G  6.1     me  the first
-! r.0      unfinished                                 brought, and nobody knows from when
+! r.2      rejected        59 min ago                    no driver
+# r.1      ready              1 h ago  1.0G  6.1     me  the first
+! r.0      unfinished                                    brought, and nobody knows from when
 `
 	if b.String() != want {
 		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
@@ -157,14 +157,14 @@ func TestTheTextOfADiff(t *testing.T) {
 + tmux  3
 - nano  5
 
-The definition
+Definition
   addkcmdline  quiet -> quiet debug
 
 /p
 - nano
 + tm` + visible.Text("\x1b") + `ux
 a -> a
-Nothing that is on record differs.
+No differences on record.
 `
 	if b.String() != want {
 		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
@@ -174,8 +174,8 @@ Nothing that is on record differs.
 // Somebody who has just asked a task to stop sees that it has heard, while nodes are on their way.
 func TestATaskThatWasAskedToStop(t *testing.T) {
 	for want, k := range map[string]*store.Task{
-		"running": stopped(rollout.Window, true), "pausing": stopped(rollout.Stopping, true), "going back": stopped(rollout.Aborting, true),
-		"paused": stopped(rollout.Paused, false), "cut off": stopped(rollout.Stopping, false),
+		"running": stopped(rollout.Window, true), "pausing": stopped(rollout.Stopping, true), "aborting": stopped(rollout.Aborting, true),
+		"paused": stopped(rollout.Paused, false), "interrupted": stopped(rollout.Stopping, false),
 	} {
 		if got := Stands(k); got != want {
 			t.Errorf("%s is said to be %q", want, got)

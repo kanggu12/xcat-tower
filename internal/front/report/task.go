@@ -304,11 +304,11 @@ func (t Text) Audit(all []store.Entry) {
 // Plan shows what a build would do. commands are the lines that would run.
 func (t Text) Plan(p *build.Plan, commands []string) {
 	rows := []Row{{Name: words.T("plan.image"), Value: p.Image.Name}, {Name: words.T("image.folder"), Value: p.Image.Folder}}
-	need := words.T("plan.need.unknown")
+	need := words.T("plan.need.unknown", Size(p.Free))
 	if p.Need > 0 {
-		need = Size(p.Need)
+		need = words.T("plan.need", Size(p.Need), Size(p.Free))
 	}
-	rows = append(rows, Row{Name: words.T("plan.room"), Value: words.T("plan.need", need, Size(p.Free))})
+	rows = append(rows, Row{Name: words.T("plan.room"), Value: need})
 	t.Rows(rows)
 	fmt.Fprintln(t.W)
 	for _, c := range commands {

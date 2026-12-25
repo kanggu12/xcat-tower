@@ -22,11 +22,17 @@ import (
 // Row is a name and what is known under it.
 type Row struct{ Name, Value, Note string }
 
-// Rows writes them below each other. One without a value is left out.
+// Rows writes them below each other. One without a value is left out. The notes stand below
+// each other as well, but for that of a long name: the others would be far from what they are
+// about.
 func (t Text) Rows(rows []Row) {
+	const long = 24
 	name, value := 0, 0
 	for _, r := range rows {
-		name, value = max(name, ansi.StringWidth(r.Name)), max(value, ansi.StringWidth(r.Value))
+		name = max(name, ansi.StringWidth(r.Name))
+		if n := ansi.StringWidth(r.Value); n <= long && r.Note != "" {
+			value = max(value, n)
+		}
 	}
 	for _, r := range rows {
 		if r.Value+r.Note == "" {
@@ -75,7 +81,9 @@ func NodeRows(v *look.View, n look.Node) []Row {
 	case ok && name == n.Assigned:
 		boots = words.T("node.boot.same")
 	case ok:
-		boots = words.T("node.boot.other", name)
+		if boots = words.T("node.boot.other", name); Code(n.Why) == reason.BootsOther {
+			boots = "" // That is why.
+		}
 	case n.Assigned == "":
 	case n.Boot.Image.IsNone():
 		boots = why(reason.New(reason.BootsNothing, ""))

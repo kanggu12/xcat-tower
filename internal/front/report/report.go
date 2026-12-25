@@ -181,8 +181,9 @@ func Jobs(n look.Node) string {
 
 func (t Text) groups(all []Group) {
 	var rows [][]string
-	width := 0
+	width, stands := 0, 0
 	for _, g := range all {
+		stands = max(stands, ansi.StringWidth(words.State(g.State)))
 		for i, l := range lines(g.Names, 40) {
 			row := []string{" ", l, "", ""}
 			if i == 0 {
@@ -192,7 +193,7 @@ func (t Text) groups(all []Group) {
 		}
 	}
 	for _, r := range rows {
-		fmt.Fprintln(t.W, strings.TrimRight(fmt.Sprintf("  %s %s  %s  %s", r[0], pad(r[1], width), r[2], r[3]), " "))
+		fmt.Fprintln(t.W, strings.TrimRight(fmt.Sprintf("  %s %s  %s  %s", r[0], pad(r[1], width), pad(r[2], stands), r[3]), " "))
 	}
 }
 

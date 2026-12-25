@@ -80,11 +80,11 @@ func TestEveryTextIsUsed(t *testing.T) {
 
 func TestWhy(t *testing.T) {
 	for err, want := range map[error]string{
-		reason.New(reason.BootsOther, "a.1"):            "its boot file starts a.1",
+		reason.New(reason.BootsOther, "a.1"):            "its boot file points to a.1",
 		reason.New(reason.HostKey, ""):                  "its ssh host key has changed",
 		os.ErrNotExist:                                  "file does not exist",
 		reason.New(reason.LowRoom, "1048576"):           "only 1.0M is free",
-		reason.New(reason.NoRoom, "5368709120/1048576"): "it needs 5.0G, and there is 1.0M",
+		reason.New(reason.NoRoom, "5368709120/1048576"): "it needs 5.0G, and only 1.0M is free",
 	} {
 		if got := Why(err); got != want {
 			t.Errorf("got %q, want %q", got, want)

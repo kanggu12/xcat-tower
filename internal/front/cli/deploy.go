@@ -249,12 +249,15 @@ func (a *app) rollOn(q *request, o *rolling, view look.Options, more func(q *req
 		}
 		return errors.New(words.T("nodes.norange", view.Range))
 	}
-	if more != nil {
-		if err := more(q, v); err != nil {
-			return err
+	plan := func(v *look.View) (*deploy.Plan, error) {
+		if more != nil {
+			if err := more(q, v); err != nil {
+				return nil, err
+			}
 		}
+		return a.planner(q).Make(ctx, v, o.want)
 	}
-	p, err := a.planner(q).Make(ctx, v, o.want)
+	p, err := plan(v)
 	if err != nil {
 		return err
 	}
@@ -278,10 +281,8 @@ func (a *app) rollOn(q *request, o *rolling, view look.Options, more func(q *req
 		}
 	}
 	files := map[string][]byte{}
-	for name, v := range map[string]any{settingsFile: q.s.Files.Settings, filesFile: p.Files} {
-		if files[name], err = json.Marshal(v); err != nil {
-			return err
-		}
+	if files[settingsFile], err = json.Marshal(q.s.Files.Settings); err != nil {
+		return err
 	}
 	for name, step := range q.s.Files.Step {
 		if step.Script != "" {
@@ -290,9 +291,13 @@ func (a *app) rollOn(q *request, o *rolling, view look.Options, more func(q *req
 			}
 		}
 	}
-	q.plan.Images, q.plan.Nodes, q.nodes, q.detach = report.Images(p.Plan), len(p.Nodes), p.Plan, o.detach
-	q.plan.At = time.Now().UTC() // It can have taken a while to answer.
+	q.detach = o.detach
 	for end := time.Now().Add(o.wait); ; {
+		if files[filesFile], err = json.Marshal(p.Files); err != nil {
+			return err
+		}
+		q.plan.Images, q.plan.Nodes, q.nodes = report.Images(p.Plan), len(p.Nodes), p.Plan
+		q.plan.At = time.Now().UTC() // It can have taken a while to answer.
 		var taken *store.Taken
 		err := a.launch(q, files)
 		if !errors.As(err, &taken) {
@@ -301,15 +306,57 @@ func (a *app) rollOn(q *request, o *rolling, view look.Options, more func(q *req
 			}
 			return err
 		}
+		if err := a.free(ctx, q.records, p, taken, end); err != nil {
+			return err
+		}
+		// The other task has changed these nodes: what they run, what they are assigned, and
+		// which of them have jobs. So it is looked again, and only at those that were agreed to.
+		names := make([]string, len(p.Nodes))
+		for i := range p.Nodes {
+			names[i] = p.Nodes[i].Name
+		}
+		was := p
+		if v, err = look.Look(ctx, q.s, look.Options{Names: names}); err != nil {
+			return err
+		}
+		if p, err = plan(v); err != nil {
+			return err
+		}
+		if (len(p.Nodes) == 0 || !same(was, p)) && a.foretold(c, o, p, nil) {
+			return nil
+		}
+	}
+}
+
+// free waits until no other task has nodes of a plan.
+func (a *app) free(ctx context.Context, records *store.Store, p *deploy.Plan, taken *store.Taken, end time.Time) error {
+	by := taken.By
+	for len(by) > 0 {
 		if !time.Now().Before(end) {
-			return report.Holders(taken.By)
+			return report.Holders(by)
 		}
 		select {
 		case <-ctx.Done():
 			return reason.New(reason.Stopped, "")
 		case <-time.After(time.Second):
 		}
+		all, err := records.Holds("")
+		if err != nil {
+			return err
+		}
+		by = map[string]store.Hold{}
+		for i := range p.Nodes {
+			if h, ok := all[p.Nodes[i].Name]; ok {
+				by[p.Nodes[i].Name] = h
+			}
+		}
 	}
+	return nil
+}
+
+// same reports whether two plans come to the same for whoever has read the first one.
+func same(a, b *deploy.Plan) bool {
+	return a.Busy() == b.Busy() && slices.EqualFunc(a.Nodes, b.Nodes, func(a, b rollout.Node) bool { return a.Name == b.Name && a.To == b.To && a.Ran == b.Ran })
 }
 
 // foretold shows a plan, and reports whether that was all: there is nothing to do, or it
@@ -371,6 +418,7 @@ func (a *app) imagine(c *cobra.Command, o *rolling, view look.Options) error {
 // planner makes plans with the records and the settings of a site.
 func (a *app) planner(q *request) *deploy.Planner {
 	host, _ := os.Hostname()
+	runs := map[string]*rollout.Run{}
 	return &deploy.Planner{Machine: q.s, Settings: q.s.Files.Settings, Host: host, Stays: q.m.Stays,
 		Record: func(name string) (*image.Record, error) {
 			r, err := q.records.Image(name)
@@ -378,6 +426,15 @@ func (a *app) planner(q *request) *deploy.Planner {
 				return nil, nil
 			}
 			return r, err
+		},
+		// A site that gives nodes back by itself has those out that are ready, too.
+		Ready: func(id, node string) bool {
+			r, known := runs[id]
+			if !known {
+				_, _, r, _ = rolled(q.records, id)
+				runs[id] = r
+			}
+			return r != nil && r.Nodes[node] != nil && r.Nodes[node].State == rollout.Ready
 		},
 		Seen: func() (map[string]bool, error) {
 			past, err := q.records.Past()

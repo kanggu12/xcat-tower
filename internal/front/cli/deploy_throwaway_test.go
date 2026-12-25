@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 var statusTime = regexp.MustCompile(`statustime=.*`)
@@ -236,6 +237,36 @@ func TestPower(t *testing.T) {
 
 // A node that Slurm has down after a crash is made ready, and one that somebody has taken
 // out is not touched.
+// A second task waits for one that changes the same node. It goes by how the node is then.
+func TestWaitingForAnotherTask(t *testing.T) {
+	for _, c := range []struct {
+		args        string
+		exit        int
+		nodes, does string
+	}{
+		{"deploy r.4 cn2 --yes --canary=0", exitDone, "cn1 r.3 IDLE, cn2 r.4 IDLE", "rpower cn2 boot"},
+		{"deploy r.3 cn2 --yes --canary=0", exitDone, "cn1 r.3 IDLE, cn2 r.3 IDLE", ""}, // It has it by then.
+		{"power reboot cn2 --yes", exitDone, "cn1 r.3 IDLE, cn2 r.3 IDLE", "rpower cn2 boot"},
+		{"power reboot cn2 --yes --now=1", exitRefused, "cn1 r.3 IDLE, cn2 r.3 IDLE", ""}, // Nobody has counted it like that.
+	} {
+		t.Run(c.args, func(t *testing.T) {
+			l := newCluster(t, "cn1", "cn2")
+			l.write("xcat/jobs", "7|RUNNING|cn2\n")
+			l.does(exitDone, "", "deploy", "r.3", "cn1,cn2", "--yes", "--canary=0", "--detach")
+			l.until("cn1 is ready", func() bool { return strings.HasPrefix(l.nodes(), "cn1 r.3 IDLE, cn2 r.2 IDLE+DRAIN") })
+			l.done()
+			go func() {
+				time.Sleep(4 * time.Second)
+				os.WriteFile(l.dir+"/xcat/jobs", nil, 0o644)
+			}()
+			l.does(c.exit, c.nodes, append(strings.Fields(c.args), "--lock-wait=80s")...)
+			if did := strings.Count(l.done(), "rpower cn2 boot"); did != 1+strings.Count(c.does, "rpower cn2 boot") {
+				t.Errorf("cn2 was restarted %d times", did)
+			}
+		})
+	}
+}
+
 func TestRecover(t *testing.T) {
 	l := newCluster(t, "cn1", "cn2")
 	l.write("xcat/slurm/cn1", "DOWN\nNode unexpectedly rebooted\n")

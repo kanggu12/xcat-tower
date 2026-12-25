@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # The release workflow runs these checks before it builds a release.
+  workflow_call:
+  # By hand, from the Actions tab or `gh workflow run ci.yml`.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: lint and tests on ${{ matrix.os == 'ubuntu-latest' && 'x64' || 'arm64' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          # The newest patch of the Go release go.mod names: it carries the standard
+          # library's security fixes.
+          go-version: "1.26.x"
+          # The newest patch, not the one the runner keeps.
+          check-latest: true
+      - name: gofmt, go mod tidy, vet, staticcheck, shellcheck, go test -race
+        run: make check
+      # On a copy in a container that is gone after: these delete files and end programs.
+      - name: every test, with those that delete
+        run: make throwaway
+      - name: known vulnerabilities in the code the program reaches
+        run: make vuln
+
+  # Nobody lends out a machine with ppc64le, so its tests run in an emulator.
+  ppc64le:
+    name: tests on ppc64le, emulated
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.26.x"
+          check-latest: true
+      - name: the emulator
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends qemu-user-static
+      - name: go test
+        run: GOARCH=ppc64le CGO_ENABLED=0 go test -count=1 -timeout 30m -exec qemu-ppc64le-static ./internal/core/... ./internal/front/tui ./internal/front/report
+
+  docs:
+    name: notices and the release the README names
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.26.x"
+          check-latest: true
+      - name: third-party notices are current
+        run: make notices && git diff --exit-code docs/THIRD_PARTY_NOTICES.md
+      - name: the README's release badge and install command name the newest release
+        run: sh scripts/badges.sh --check
+
+  build:
+    name: release build
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.26.x"
+          check-latest: true
+      # The Go that builds is the one of go.mod's toolchain line, or a newer patch: an older
+      # one lacks the standard library's security fixes.
+      - name: Go is not older than go.mod's toolchain line
+        run: |
+          want=$(sed -n 's/^toolchain go//p' go.mod)
+          got=$(go env GOVERSION | sed 's/^go//')
+          printf '%s\n%s\n' "$want" "$got" | sort -V -C || { echo "go$got is older than go$want"; exit 1; }
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.19.0
+          args: release --snapshot --clean --config .github/goreleaser.yaml
+      # The snapshot's install script, served from a folder laid out as a release is, installs
+      # the snapshot and nothing else.
+      - name: the snapshot's install script installs the snapshot
+        run: sh scripts/try-installer.sh

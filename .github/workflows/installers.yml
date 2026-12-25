@@ -1,0 +1,84 @@
+name: installers
+
+# The install script as people run it, from a published release: the release's
+# linux-installer.sh, from the address the README gives and with nothing set, so it installs
+# the release it came with, on x64 and on arm64. Each run checks that the binary is that
+# release and shows its demo. The demo image of the release is pulled and run as well.
+# A release made by the release workflow does not start other workflows, so that workflow
+# calls this one once the release is out.
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: release to install (default the latest)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: linux-installer.sh on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: the release
+        id: release
+        env:
+          WANT: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        # A release typed without its v is the same tag.
+        run: |
+          v=${WANT:-$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)}
+          case "$v" in v*) ;; *) v=v$v ;; esac
+          echo "version=$v" >>"$GITHUB_OUTPUT"
+      - name: install
+        env:
+          V: ${{ steps.release.outputs.version }}
+        # The file's name has the version without its v, the address with it.
+        run: curl -fsSL "https://github.com/${{ github.repository }}/releases/download/$V/xcat-tower-${V#v}-linux-installer.sh" | sh
+      - name: check
+        env:
+          V: ${{ steps.release.outputs.version }}
+        run: |
+          ~/.local/bin/xcat-tower --version | tee version.txt
+          grep -qF "xcat-tower $V " version.txt
+          ~/.local/bin/xcat-tower --demo status || [ $? = 1 ] # 1: there is something to look at.
+
+  demo-image:
+    name: the demo image on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: the release
+        id: release
+        env:
+          WANT: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=${WANT:-$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)}
+          case "$v" in v*) ;; *) v=v$v ;; esac
+          echo "version=$v" >>"$GITHUB_OUTPUT"
+      # Pulled without logging in, as people pull it: a package that is not public fails here.
+      - name: pull, run
+        env:
+          V: ${{ steps.release.outputs.version }}
+        # The program is that release, and shows the cluster of the demo.
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/xcat-tower-demo:${V#v}"
+          docker run --rm --read-only "$image" --version | tee version.txt
+          grep -qF "xcat-tower $V " version.txt
+          { docker run --rm --read-only "$image" --demo status || [ $? = 1 ]; } | grep -q 'c017 .* no answer'

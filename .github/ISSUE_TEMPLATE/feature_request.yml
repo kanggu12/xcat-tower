@@ -1,0 +1,16 @@
+name: Feature request
+description: Something xcat-tower could do, or do differently.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you do with your cluster, and where xcat-tower gets in the way or falls short.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: How it could work, and what of xCAT or of your site it has to go by.

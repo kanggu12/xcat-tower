@@ -122,7 +122,7 @@ runs. --without leaves out nodes that do not answer.`,
 	c.Flags().StringVar(&without, "without", "", "nodes that may stay silent, as a noderange")
 	c.Flags().BoolVar(&stale, "ignore-stale-boot-files", false, "boot files of nodes that xCAT does not have any more keep nothing")
 	c.Flags().BoolVar(&back, "no-way-back", false, "nodes need not be able to go back to what they ran before")
-	c.Flags().BoolVar(&yes, "yes", false, "do not ask")
+	c.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask")
 	c.Flags().BoolVar(&all, "all", false, "show each image that stays, and why")
 	c.Flags().BoolVar(&detach, "detach", false, "return as soon as it has begun")
 	c.Flags().BoolVar(&dry, "dry-run", false, "show what would be deleted, and do nothing")

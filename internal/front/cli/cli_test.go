@@ -529,3 +529,15 @@ func TestTheLineThatIsWrittenAgain(t *testing.T) {
 		}
 	}
 }
+
+// A script says --yes to whatever changes something, also where nothing would be asked.
+func TestEveryChangeTakesYes(t *testing.T) {
+	for _, does := range []string{"build", "commit", "import", "prune", "assign", "deploy", "pause", "resume", "retry", "rollback", "abort",
+		"ready", "recover", "power on", "power off", "power reboot"} {
+		for _, yes := range []string{"-y", "--yes"} {
+			if exit, _, errOut := call(t, nil, append(strings.Fields(does), yes, "--help")...); exit != exitDone {
+				t.Errorf("%s %s: exit %d, %q", does, yes, exit, errOut)
+			}
+		}
+	}
+}

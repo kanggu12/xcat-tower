@@ -164,5 +164,6 @@ On real management nodes, with nodes that boot over the network and BMCs that an
 |:---|:---|:---|:---|:---|
 | 2.20.1 | Rocky Linux 9 | Rocky Linux 9.9 | 22.05 | everything, and with 2,000 nodes in the tables |
 | 2.20.1 | Rocky Linux 9, with two service nodes | Rocky Linux 9.9 | 22.05 | rollouts and `prune`, also while a service node was down |
+| 2.20.1 | Ubuntu 24.04 | Ubuntu 24.04 | none | `build`, `commit` with a package, `diff`, rollouts, `rollback`, `power reboot`, and what `prune` would delete. The commands for Slurm were tried by themselves with 23.11 |
 | 2.16.5 | Rocky Linux 8.10 | Rocky Linux 8.10 | 20.11 | everything |
 | 2.16.5 | the same, with sshd on another port, host keys that change, Slurm and the power tool elsewhere, and nodes without a BMC | the same | 20.11 | rollouts, by nothing but [settings](settings.md) |

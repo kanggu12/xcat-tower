@@ -1,0 +1,72 @@
+# Release build: static binaries for Linux, their archives and checksums.
+version: 2
+
+project_name: xcat-tower
+
+# Every file a release carries is named xcat-tower-X.Y.Z-..., the version without its v:
+# the archives go on with the system and the machine; the install script with the system
+# it is for.
+
+# A snapshot (make snapshot, CI's release build) is named as the next minor release would
+# be.
+snapshot:
+  version_template: "{{ incminor .Version }}-snapshot"
+
+before:
+  hooks:
+    # The install script with the release written in: it installs the release it came with,
+    # the one its name says.
+    - sh scripts/installers.sh v{{ .Version }} build/installers
+
+builds:
+  - main: ./cmd/xcat-tower
+    binary: xcat-tower
+    env:
+      - CGO_ENABLED=0
+    # The machines that xCAT's management nodes are.
+    goos: [linux]
+    goarch: [amd64, arm64, ppc64le]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w
+      - -X github.com/kanggu12/xcat-tower/internal/version.Version=v{{ .Version }}
+      - -X github.com/kanggu12/xcat-tower/internal/version.Commit={{ .ShortCommit }}
+      - -X github.com/kanggu12/xcat-tower/internal/version.Date={{ .CommitDate }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - formats: [tar.gz]
+    # scripts/install.sh downloads this exact name, and takes the binary out of the folder of
+    # the same name the archive holds.
+    name_template: >-
+      {{ .ProjectName }}-{{ .Version }}-{{ .Os }}-{{ if eq .Arch "amd64" }}x64{{ else }}{{ .Arch }}{{ end }}
+    wrap_in_directory: true
+    files:
+      - LICENSE
+      - README.md
+      - CHANGELOG.md
+      # For a management node that is to look by itself.
+      - systemd/*
+      # Next to LICENSE in the archive, where people look for it.
+      - src: docs/THIRD_PARTY_NOTICES.md
+        dst: THIRD_PARTY_NOTICES.md
+
+checksum:
+  name_template: "{{ .ProjectName }}-{{ .Version }}-checksums.txt"
+  # The install script too: people pipe it into a shell, and the release's build provenance
+  # attests what the checksums file lists.
+  extra_files:
+    - glob: build/installers/linux-installer.sh
+      name_template: "{{ .ProjectName }}-{{ .Version }}-linux-installer.sh"
+
+# The release notes are the CHANGELOG.md section the release workflow passes with
+# --release-notes. The changelog must stay on for that: disabled, it drops them too.
+
+release:
+  # The notes come from CHANGELOG.md, written by hand for each release.
+  mode: replace
+  # The install script travels with the release, with the release written in, so its address
+  # names the release it installs.
+  extra_files:
+    - glob: build/installers/linux-installer.sh
+      name_template: "{{ .ProjectName }}-{{ .Version }}-linux-installer.sh"

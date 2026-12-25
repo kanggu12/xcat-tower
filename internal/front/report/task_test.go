@@ -25,7 +25,7 @@ func TestTook(t *testing.T) {
 		0: "0.0 s", 1500 * time.Millisecond: "1.5 s", 42 * time.Second: "42 s", 205 * time.Second: "3 min 25 s", 125 * time.Minute: "2 h 5 min",
 		-time.Second: "0.0 s", // The clock was set back.
 	} {
-		if got := took(d); got != want {
+		if got := Took(d); got != want {
 			t.Errorf("%s: got %q, want %q", d, got, want)
 		}
 	}

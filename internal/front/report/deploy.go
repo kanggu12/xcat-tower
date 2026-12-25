@@ -410,7 +410,7 @@ func (r *Rolling) Rolled(k *store.Task) {
 	went := Went(k)
 	line := mark.OfTask(went, r.ASCII) + " " + words.T("task."+went.String())
 	if !k.Ended.IsZero() {
-		line += "  " + took(k.Ended.Sub(k.Began))
+		line += "  " + Took(k.Ended.Sub(k.Began))
 	}
 	fmt.Fprintln(r.W, line+"  "+r.Sum(k.Result != ""))
 	if k.Err != nil && (went == mark.Paused || k.Result != "") {

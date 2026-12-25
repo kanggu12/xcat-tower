@@ -40,8 +40,8 @@ func Went(t *store.Task) mark.Went {
 	return mark.Cut // Nobody works at it, and it has not ended.
 }
 
-// took writes how long something took: "3 min 15 s".
-func took(d time.Duration) string {
+// Took writes how long something took: "3 min 15 s".
+func Took(d time.Duration) string {
 	d = max(0, d)
 	switch {
 	case d < 10*time.Second:
@@ -71,7 +71,7 @@ func (t Text) Step(s task.Step, going bool, now time.Time) string {
 	}
 	line := mark.OfTask(went, t.ASCII) + " " + pad(s.Name, max(step, t.Wide))
 	if !end.IsZero() {
-		line += " " + pad(took(end.Sub(s.Began)), 13)
+		line += " " + pad(Took(end.Sub(s.Began)), 13)
 	}
 	switch {
 	case s.Err != nil:
@@ -96,7 +96,7 @@ func (t Text) Ended(k *store.Task) {
 	went := Went(k)
 	line := words.T("task." + went.String())
 	if !k.Ended.IsZero() && len(k.Steps) > 0 { // Without a step nothing took any time.
-		line += "  " + took(k.Ended.Sub(k.Began))
+		line += "  " + Took(k.Ended.Sub(k.Began))
 	}
 	if k.Result == task.Stopped && k.Err != nil {
 		line += "  " + words.Why(k.Err)

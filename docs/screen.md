@@ -17,14 +17,16 @@ the same.
   <img alt="A cluster of 222 nodes on the first page of the xcat-tower screen. A band over the whole width has a color for each state: 206 nodes match, 2 start from a disk, 2 are booting, 5 wait for a restart, 1 is off and 6 are to be looked at. Below it on the left is what needs a look: a node that does not answer, four that came up with another image, one whose boot file starts another image, and one that has waited two days for its restart. Then come a deployment with 11 of 25 nodes ready and one failed, and the assigned images, each with a bar for its nodes. On the right is the selected image: when it was packed, its size, its IMAGEUUID, its folder, and a sign for each of its 191 nodes." src="assets/home.png">
 </p>
 
-1. **The band** has all nodes, and below it is how many are in each [state](commands.md#the-signs). On a screen of fewer
-   than 28 rows only the numbers are there, at the bottom.
-2. **To look at**: nodes that do not answer or run something other than they should. Nodes with the same trouble are one
+1. **The title** says which management node this is, how many nodes it has, and when they were last read. On the other
+   pages it says which page you are on.
+2. **The band** has all nodes, and below it is how many are in each [state](commands.md#the-signs). On a screen of fewer
+   than 28 rows the title is one line, and only the numbers are there, at the bottom.
+3. **To look at**: nodes that do not answer or run something other than they should. Nodes with the same trouble are one
    line. When nothing needs a look, it says so.
-3. **Tasks** that are going on.
-4. **The assigned images**, each with how many nodes it has and a bar for those. A few have a cell each. Where there are
+4. **Tasks** that are going on.
+5. **The assigned images**, each with how many nodes it has and a bar for those. A few have a cell each. Where there are
    many, a cell is several.
-5. **The selected line** in full, on the right. An image has a sign for each of its nodes there.
+6. **The selected line** in full, on the right. An image has a sign for each of its nodes there.
 
 A list of nodes has a band as well, for those that are on it: what you type after <kbd>/</kbd> counts at once. The heavy
 part of the line beside a long list is where you are in it.
@@ -90,12 +92,12 @@ Every key that changes something opens a page like this one first.
 ## A deployment
 
 <p align="center">
-  <img alt="A deployment on its way, 6 min 43 s after it began. A band shows how far it is: 11 of 25 nodes are ready and 1 has failed. Below it each state has a line with a sign for each node: 6 are to come, 3 are being drained, 1 is being assigned, 2 are starting and 1 is being made ready. The one that has failed is selected, and on the right is why: /scratch is not mounted on it." src="assets/progress.png">
+  <img alt="A deployment on its way, 6 min 43 s after it began. A band shows how far it is: 11 of 25 nodes are ready and 1 has failed. Below it each state has a line with a sign for each node: 6 are to come, 3 are being drained, 1 is being assigned, 2 are starting and 1 is being made ready. The one that has failed is selected, and on the right is why: /scratch is not mounted on it. At the bottom are the nodes that have come to another state in the last seconds." src="assets/progress.png">
 </p>
 
 The band fills up as nodes become ready. Below it is a line for each state, with a sign for each node, and beside those
 the names of the nodes on the selected line. When some have failed, that line is selected as the page opens, with why.
-<kbd>Enter</kbd> lists its nodes.
+<kbd>Enter</kbd> lists its nodes. **Lately** has the nodes that have come to another state last.
 
 Leaving the page or the program does not stop anything, and any terminal of the management node shows the same page.
 

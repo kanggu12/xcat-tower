@@ -107,7 +107,7 @@ and Slurm, and it shows them before it runs them. The images that it makes are o
 `lsdef` go on working, and the cluster runs on without it.
 
 <p align="center">
-  <img alt="A deployment on its way, 6 min 43 s after it began. A band shows how far it is: 11 of 25 nodes are ready and 1 has failed. Below it each state has a line with a sign for each node: 6 are to come, 3 are being drained, 1 is being assigned, 2 are starting and 1 is being made ready. The one that has failed is selected, and on the right is why: /scratch is not mounted on it." src="docs/assets/progress.png">
+  <img alt="A deployment on its way, 6 min 43 s after it began. A band shows how far it is: 11 of 25 nodes are ready and 1 has failed. Below it each state has a line with a sign for each node: 6 are to come, 3 are being drained, 1 is being assigned, 2 are starting and 1 is being made ready. The one that has failed is selected, and on the right is why: /scratch is not mounted on it. At the bottom are the nodes that have come to another state in the last seconds." src="docs/assets/progress.png">
 </p>
 
 [Internals](docs/internals.md) has how it decides, what it writes down, and how it is tested.

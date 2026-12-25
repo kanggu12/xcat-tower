@@ -70,3 +70,19 @@ func TestRulesBesideTheSettings(t *testing.T) {
 		t.Errorf("got %v, %v", rules, err)
 	}
 }
+
+// A file that is not there is told like that of a hook: with the line that names it.
+func TestRulesThatAreNotThere(t *testing.T) {
+	f, err := Read(write(t, map[string]string{"config.toml": "[diagnose]\nrules = \"/no/such.toml\"\n"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.Rules()
+	var bad *Invalid
+	if !errors.As(err, &bad) || len(bad.Problems) != 1 {
+		t.Fatalf("got %v", err)
+	}
+	if p := bad.Problems[0]; p.Path != "diagnose.rules" || p.Code != NoFile || p.About != "/no/such.toml" || filepath.Base(p.File) != "config.toml" || p.Line != 2 {
+		t.Errorf("got %+v", p)
+	}
+}

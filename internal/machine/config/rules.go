@@ -1,7 +1,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"regexp"
 	"slices"
 
@@ -22,6 +24,10 @@ func (f *Files) Rules() ([]boot.Rule, error) {
 		return nil, nil
 	}
 	text, safe, err := load(name)
+	if errors.Is(err, fs.ErrNotExist) { // As with the files of hooks.
+		at := f.lines["diagnose.rules"]
+		return nil, &Invalid{[]Problem{{settings.Problem{Path: "diagnose.rules", Code: NoFile, About: name}, at.file, at.line}}}
+	}
 	if err != nil {
 		return nil, err
 	}

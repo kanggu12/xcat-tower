@@ -394,11 +394,27 @@ func TestWhoIsRecovered(t *testing.T) {
 		in("IDLE+DRAIN", "xcat-tower t3: deploy [root@now]")(n)
 		n.State, n.Why = state.Different, reason.New(reason.Runs, "old")
 	})
+	left := func(state state.State) func(n *look.Node) {
+		return func(n *look.Node) {
+			in("DOWN+DRAIN", "xcat-tower t3: deploy [root@now]")(n)
+			n.State = state
+		}
+	}
+	s.add("n9", "old", "new", left(state.Reboot)) // It has started right after it was assigned the other one.
+	s.add("n10", "", "new", func(n *look.Node) {
+		left(state.Disk)(n) // It should have loaded its image.
+		n.Running = fact.Some(state.Running{BootID: "b2", Disk: true})
+	})
+	s.add("n11", "", "disk", func(n *look.Node) {
+		left(state.Disk)(n) // It is where it belongs.
+		n.Running = fact.Some(state.Running{BootID: "b2", Disk: true})
+	})
+	s.add("n12", "old", "old", left(state.Settings))
 	p, got, err := s.make(t, want(task.Recover, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
-	is(t, got, "n2 to=old", "n3 to=old", "n1: works", "n4: kept-out: bad fan", "n5: kept-out: bad fan", "n6: in-task: t9", "n7: is-off", "n8: runs: old")
+	is(t, got, "n2 to=old", "n3 to=old", "n11 to=", "n12 to=old", "n1: works", "n4: kept-out: bad fan", "n5: kept-out: bad fan", "n6: in-task: t9", "n7: is-off", "n8: runs: old", "n9: runs: old", "n10: on-disk")
 	if p.Assign || p.Boot || p.Off || !p.Drain || !p.Back {
 		t.Errorf("got %+v", p.Plan)
 	}
@@ -454,7 +470,6 @@ func TestWhoGoesFirst(t *testing.T) {
 	if _, _, err := s.make(t, w); err == nil || err.Error() != "not-first: n99" {
 		t.Errorf("got %v", err)
 	}
-}
 	// Another task was waited for, and has given one of them the image.
 	s.add("n80", "new", "new", nil)
 	w.First = []string{"n05", "n80"}
@@ -469,3 +484,4 @@ func TestWhoGoesFirst(t *testing.T) {
 	if p, _, err := s.make(t, w); err != nil || p.Canary != 1 || slices.ContainsFunc(p.Nodes, func(n rollout.Node) bool { return n.First }) {
 		t.Errorf("got %+v, %v", p, err)
 	}
+}

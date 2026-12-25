@@ -508,8 +508,8 @@ func (m *making) started(n look.Node, r *rollout.Node, profile settings.Profile)
 	}
 	// What its boot file has is what it gets, whatever it is assigned.
 	image, _ := n.Boot.Image.Get()
-	i, ok := m.v.Images[cmp.Or(image, n.Assigned)]
-	loads := ok && (i.Diskless() || i.Statelite())
+	i := m.v.Images[cmp.Or(image, n.Assigned)]
+	loads := m.loads(cmp.Or(image, n.Assigned))
 	// One that has never been seen to load its image may have it assigned and still start
 	// from its disk. It is only switched on, as somebody would do it who stands before it.
 	r.Disk = !loads || up && live.Disk || !up && !m.seen[n.Name]
@@ -554,8 +554,12 @@ func (m *making) fit(n look.Node, r *rollout.Node, profile settings.Profile) err
 		return reason.New(reason.InTask, id)
 	case !ok:
 		return reason.New(reason.Unscheduled, "")
-	case q.Marked() != "" && n.State == state.Different:
-		return n.Why // It has come up with the wrong image, and was left out for that. It needs a restart.
+	// One that a task has left out must run what it is assigned. It can have been left out
+	// because it came up with something else, and then it needs a restart.
+	case q.Marked() != "" && n.State == state.Disk && m.loads(n.Assigned):
+		return reason.New(reason.OnDisk, "")
+	case q.Marked() != "" && n.State != state.Same && n.State != state.Settings && n.State != state.Disk:
+		return cmp.Or(n.Why, error(reason.New(reason.Runs, n.Runs)))
 	case q.Marked() != "", q.Down() && !q.Drain() && !q.ByHand():
 		return nil
 	case q.Drain(), q.Down():
@@ -564,10 +568,6 @@ func (m *making) fit(n look.Node, r *rollout.Node, profile settings.Profile) err
 	return reason.New(reason.Works, "")
 }
 
-// order decides who goes first, and when it is too much that goes wrong.
-func (m *making) order() error {
-	r, set := m.plan.Plan, m.p.Settings.Rollout
-	all := len(r.Nodes)
 // loads reports whether nodes start from an osimage without a disk.
 func (m *making) loads(name string) bool {
 	i, ok := m.v.Images[name]
@@ -582,6 +582,10 @@ func (m *making) done(name string) bool {
 	})
 }
 
+// order decides who goes first, and when it is too much that goes wrong.
+func (m *making) order() error {
+	r, set := m.plan.Plan, m.p.Settings.Rollout
+	all := len(r.Nodes)
 	if r.StopAfter = set.StopAfterFailures; r.StopAfter == 0 {
 		r.StopAfter = min(5, max(1, all/10))
 	}
@@ -591,6 +595,7 @@ func (m *making) done(name string) bool {
 	if m.w.Canary >= 0 {
 		r.Canary = m.w.Canary
 	}
+	first := 0
 	for _, name := range m.w.First {
 		i := slices.IndexFunc(r.Nodes, func(n rollout.Node) bool { return n.Name == name })
 		switch {
@@ -600,9 +605,7 @@ func (m *making) done(name string) bool {
 		case m.w.Later && m.done(name): // The task that it has waited for has seen to it.
 		default:
 			return reason.New(reason.NotFirst, name)
-	first := 0
 		}
-		r.Nodes[i].First = true
 	}
 	if first > 0 && m.w.Canary < 0 { // All of them, or the others would follow the first one.
 		r.Canary = first

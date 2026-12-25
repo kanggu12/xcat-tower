@@ -57,6 +57,7 @@ type app struct {
 	files             *config.Files // What the settings say, once they are read.
 	began             bool          // A command's own code runs.
 	exit              int
+	toy               *demo.Cluster // The demo, once it was asked for.
 }
 
 // Execute runs the command line and returns the exit status.
@@ -233,7 +234,10 @@ func (a *app) source() (doctor.Source, error) {
 		// A picture of the demo must not show the name of the machine it was made on,
 		// nor its settings.
 		a.host = "mn01"
-		return demo.New(time.Now(), 200), nil
+		if a.toy == nil {
+			a.toy = demo.New(time.Now(), 200)
+		}
+		return a.toy, nil
 	}
 	files, err := config.Read(a.settings)
 	if err != nil {

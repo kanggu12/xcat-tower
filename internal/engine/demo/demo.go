@@ -38,6 +38,7 @@ type Cluster struct {
 
 	rolling map[string]*on // The nodes of the deployment that goes on, once there are records.
 	clock   func() time.Time
+	records *Records
 }
 
 // New makes a cluster with that many compute nodes, and a tenth as many with GPUs.

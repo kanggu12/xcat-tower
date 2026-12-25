@@ -45,7 +45,7 @@ func (a *app) desk(ctx context.Context, src doctor.Source) *tui.Desk {
 // asked anything.
 func (a *app) runs(ctx context.Context, args ...string) (int, string) {
 	var said bytes.Buffer
-	b := &app{out: &said, err: &said, lookup: a.lookup, open: a.open, settings: a.settings, host: a.host, ascii: a.ascii}
+	b := &app{out: &said, err: &said, lookup: a.lookup, open: a.open, settings: a.settings, host: a.host, ascii: a.ascii, toy: a.toy}
 	if a.demo {
 		args = append(args, "--demo")
 	}

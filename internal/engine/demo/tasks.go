@@ -3,12 +3,14 @@
 package demo
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/kanggu12/xcat-tower/internal/core/cluster"
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
 	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
@@ -40,6 +42,11 @@ type recorded struct {
 
 // Records returns them, and has the deployment begin its way through the nodes.
 func (c *Cluster) Records(clock func() time.Time) *Records {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.records != nil {
+		return c.records
+	}
 	r := &Records{c: c, clock: clock, images: map[string]*image.Record{}}
 	day := 24 * time.Hour
 	last, before := compute+".20261218-1", compute+".20261120-2"
@@ -52,6 +59,7 @@ func (c *Cluster) Records(clock func() time.Time) *Records {
 	r.moved("t45", task.Assign, gpu+".20261222-1", 20*time.Hour, []string{"gpu05", "gpu06", "gpu07"}, "")
 	r.broke("t46", 5*time.Hour)
 	r.rolls(last, before)
+	c.records = r
 	return r
 }
 
@@ -342,3 +350,41 @@ func (r *Records) Images() (map[string]*image.Record, error) { return r.images, 
 func (r *Records) Deletions() (map[string]*image.Deletion, error) {
 	return map[string]*image.Deletion{}, nil
 }
+
+// The rest is what a plan is made from.
+
+// Image returns what is known about one image, or nil.
+func (r *Records) Image(name string) (*image.Record, error) { return r.images[name], nil }
+
+// Seen are the nodes that some task has seen run an image: all of them.
+func (r *Records) Seen() (map[string]bool, error) {
+	all := map[string]bool{}
+	for _, n := range r.c.nodes {
+		all[n.Name] = true
+	}
+	return all, nil
+}
+
+// Taken are the nodes that the deployment has for itself.
+func (r *Records) Taken() (map[string]string, error) {
+	by := map[string]string{}
+	for _, k := range r.tasks {
+		if k.nodes != nil {
+			for n := range rollout.Fold(k.nodes, r.until(k)).Has(true) {
+				by[n] = k.plan.ID
+			}
+		}
+	}
+	return by, nil
+}
+
+// Members are the profiles of the nodes, of which the demo has none.
+func (c *Cluster) Members(context.Context) (map[string]string, error) { return nil, nil }
+
+// Stamps tells the files of an image apart from others.
+func (c *Cluster) Stamps(i cluster.Image) (map[string]string, error) {
+	return map[string]string{"kernel": id(i.Name)}, nil
+}
+
+// Copies finds every image to be whole.
+func (c *Cluster) Copies(string, cluster.Image, time.Time) error { return nil }

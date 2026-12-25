@@ -68,6 +68,22 @@ func TestACommandForTheScreen(t *testing.T) {
 	if exit, text := a.runs(t.Context(), "nodes", "nobody"); exit < exitUsage || !strings.HasPrefix(text, "xcat-tower: ") {
 		t.Errorf("exit %d\n%s", exit, text)
 	}
+	// Whatever changes nodes can be looked at in the demo, and nothing is done.
+	for _, line := range []string{"deploy rocky9.6-x86_64-netboot-compute.20261218-1 compute", "assign rocky9.6-x86_64-netboot-gpu.20261222-1 gpu", "power off gpu", "power on c023", "power reboot c001"} {
+		args := strings.Fields(line)
+		if exit, text := a.runs(t.Context(), append(args, "--dry-run")...); exit > exitSome || !strings.HasPrefix(text, args[0]) || !strings.Contains(text, "It would run") {
+			t.Errorf("%s: exit %d\n%s", line, exit, text)
+		}
+	}
+	if exit, text := a.runs(t.Context(), "power", "off", "gpu", "--expect", "20"); exit != exitRefused || !strings.Contains(text, "nothing is changed in the demo") {
+		t.Errorf("exit %d\n%s", exit, text)
+	}
+	// It has no steps, and nothing that came up by itself.
+	for _, line := range []string{"ready gpu --dry-run", "recover --dry-run"} {
+		if exit, text := a.runs(t.Context(), strings.Fields(line)...); exit > exitRefused || !strings.Contains(text, "Nothing to do.") {
+			t.Errorf("%s: exit %d\n%s", line, exit, text)
+		}
+	}
 	d := a.desk(t.Context(), demo.New(time.Now(), 20))
 	if all, err := d.Records.Tasks(); err != nil || len(all) == 0 || d.Why != nil {
 		t.Errorf("%v, %v, %v", all, err, d.Why)

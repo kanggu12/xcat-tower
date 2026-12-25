@@ -21,6 +21,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/core/nodes"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
 	"github.com/kanggu12/xcat-tower/internal/core/rollout"
+	"github.com/kanggu12/xcat-tower/internal/core/settings"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
 	"github.com/kanggu12/xcat-tower/internal/engine/deploy"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
@@ -213,6 +214,9 @@ func (a *app) roll(c *cobra.Command, o *rolling, view look.Options, more func(q 
 	if err := a.check(o); err != nil {
 		return err
 	}
+	if a.demo && o.dry {
+		return a.imagine(c, o, view)
+	}
 	q, err := a.request(c, o.want.Kind, o.note, o.dry)
 	if err != nil {
 		return err
@@ -254,36 +258,7 @@ func (a *app) rollOn(q *request, o *rolling, view look.Options, more func(q *req
 	if err != nil {
 		return err
 	}
-	commands := p.Commands(q.s.Files.Settings, q.s.QueueName)
-	if a.json {
-		report.NewLines(a.out).Rollout(p, commands)
-	} else {
-		a.text().Rollout(p)
-	}
-	worst, fine := p.Worst()
-	o.missed = worst >= deploy.Missed
-	if len(p.Nodes) == 0 || o.dry {
-		var why error
-		switch {
-		case len(p.Nodes) > 0 || fine:
-			if o.missed {
-				a.exit = exitSome
-			}
-		case worst == deploy.Unread:
-			a.exit, why = exitUnknown, p.Left[0].Why
-		default:
-			a.exit, why = exitRefused, p.Left[0].Why
-		}
-		if a.json {
-			report.NewLines(a.out).Done(name(c), a.exit, "", false, why)
-			return nil
-		}
-		if len(p.Nodes) == 0 {
-			fmt.Fprintln(a.out, words.T("roll.none"))
-			return nil
-		}
-		fmt.Fprintln(a.out)
-		a.text().Commands(commands)
+	if a.foretold(c, o, p, p.Commands(q.s.Files.Settings, q.s.QueueName)) {
 		return nil
 	}
 	switch {
@@ -335,6 +310,62 @@ func (a *app) rollOn(q *request, o *rolling, view look.Options, more func(q *req
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+// foretold shows a plan, and reports whether that was all: there is nothing to do, or it
+// was only to be shown.
+func (a *app) foretold(c *cobra.Command, o *rolling, p *deploy.Plan, commands []deploy.Command) bool {
+	if a.json {
+		report.NewLines(a.out).Rollout(p, commands)
+	} else {
+		a.text().Rollout(p)
+	}
+	worst, fine := p.Worst()
+	o.missed = worst >= deploy.Missed
+	if len(p.Nodes) > 0 && !o.dry {
+		return false
+	}
+	var why error
+	switch {
+	case len(p.Nodes) > 0 || fine:
+		if o.missed {
+			a.exit = exitSome
+		}
+	case worst == deploy.Unread:
+		a.exit, why = exitUnknown, p.Left[0].Why
+	default:
+		a.exit, why = exitRefused, p.Left[0].Why
+	}
+	switch {
+	case a.json:
+		report.NewLines(a.out).Done(name(c), a.exit, "", false, why)
+	case len(p.Nodes) == 0:
+		fmt.Fprintln(a.out, words.T("roll.none"))
+	default:
+		fmt.Fprintln(a.out)
+		a.text().Commands(commands)
+	}
+	return true
+}
+
+// imagine shows what would be done to the nodes of the demo.
+func (a *app) imagine(c *cobra.Command, o *rolling, view look.Options) error {
+	if _, err := a.source(); err != nil {
+		return err
+	}
+	v, err := look.Look(c.Context(), a.toy, view)
+	if err != nil {
+		return err
+	}
+	known, set := a.toy.Records(time.Now), settings.Default()
+	set.Fill()
+	p, err := (&deploy.Planner{Machine: a.toy, Settings: set, Host: a.host,
+		Stays: func(context.Context, string) error { return nil }, Record: known.Image, Seen: known.Seen, Taken: known.Taken}).Make(c.Context(), v, o.want)
+	if err != nil {
+		return err
+	}
+	a.foretold(c, o, p, p.Commands(set, func(node string) string { return node }))
+	return nil
 }
 
 // planner makes plans with the records and the settings of a site.

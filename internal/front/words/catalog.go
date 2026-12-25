@@ -110,7 +110,7 @@ var texts = map[string]string{
 	"why.not-ours":           "%s was not made here",
 	"why.replaced":           "somebody has changed the definition or the folder of %s",
 	"why.refused-by-hook":    "%s",
-	"why.demo":               "the demo has no images to make and no records",
+	"why.demo":               "nothing is changed in the demo",
 	"why.busy":               "another process works at %s",
 	"why.finished":           "%s is finished, and what is finished is not changed. Commit from it makes another image",
 	"why.not-copied":         "there is nothing in %s yet that could be changed. Make another one",

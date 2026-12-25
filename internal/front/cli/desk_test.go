@@ -69,7 +69,7 @@ func TestACommandForTheScreen(t *testing.T) {
 		t.Errorf("exit %d\n%s", exit, text)
 	}
 	// Whatever changes nodes can be looked at in the demo, and nothing is done.
-	for _, line := range []string{"deploy rocky9.6-x86_64-netboot-compute.20261218-1 compute", "assign rocky9.6-x86_64-netboot-gpu.20261222-1 gpu", "power off gpu", "power on c023", "power reboot c001"} {
+	for _, line := range []string{"deploy " + toys.Last + " compute", "assign " + toys.GPU + " gpu", "power off gpu", "power on c023", "power reboot c001"} {
 		args := strings.Fields(line)
 		if exit, text := a.runs(t.Context(), append(args, "--dry-run")...); exit > exitSome || !strings.HasPrefix(text, args[0]) || !strings.Contains(text, "It would run") {
 			t.Errorf("%s: exit %d\n%s", line, exit, text)

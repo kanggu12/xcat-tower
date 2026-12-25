@@ -40,14 +40,34 @@ type Cluster struct {
 	rolling map[string]*on // The nodes of the deployment that goes on, once there are records.
 	clock   func() time.Time
 	records *Records
+	Names
+}
+
+// Names are the images of the demo. A name has the day on which the image was made, so the
+// days go along with whoever looks: they would not fit what is said to be a week ago.
+type Names struct{ Last, Before, GPU, GPUBefore string }
+
+// The images were made that many days ago.
+const lastAge, beforeAge, gpuAge, gpuBeforeAge = 7, 35, 3, 24
+
+// Named returns the names as they are at a time.
+func Named(now time.Time) Names {
+	on := func(days int, number string) string { return now.AddDate(0, 0, -days).Format(".20060102-") + number }
+	return Names{compute + on(lastAge, "1"), compute + on(beforeAge, "2"), gpu + on(gpuAge, "1"), gpu + on(gpuBeforeAge, "1")}
+}
+
+// made is when an image was made.
+func (c *Cluster) made(name string) time.Time {
+	days := map[string]int{c.Last: lastAge, c.Before: beforeAge, c.GPU: gpuAge, c.GPUBefore: gpuBeforeAge}[name]
+	return c.now.AddDate(0, 0, -days)
 }
 
 // New makes a cluster with that many compute nodes, and a tenth as many with GPUs.
 func New(now time.Time, size int) *Cluster {
-	c := &Cluster{now: now, runs: map[string]fact.Of[state.Running]{}, off: map[string]bool{}, boots: map[string]string{}}
+	c := &Cluster{now: now, runs: map[string]fact.Of[state.Running]{}, off: map[string]bool{}, boots: map[string]string{}, Names: Named(now)}
 	for _, i := range []struct{ name, profile string }{
-		{compute + ".20261218-1", "compute"}, {compute + ".20261120-2", "compute"},
-		{gpu + ".20261222-1", "gpu"}, {gpu + ".20261201-1", "gpu"},
+		{c.Last, "compute"}, {c.Before, "compute"},
+		{c.GPU, "gpu"}, {c.GPUBefore, "gpu"},
 	} {
 		c.images = append(c.images, cluster.Image{Name: i.name, Provmethod: "netboot", Profile: i.profile, Arch: "x86_64",
 			OS: "rocky9.6", RootImgDir: "/install/netboot/" + i.name, KernelArgs: "quiet"})
@@ -57,9 +77,9 @@ func New(now time.Time, size int) *Cluster {
 	width := len(fmt.Sprint(size))
 	at := func(i int) string { return fmt.Sprintf("c%0*d", max(width, 3), i) }
 	for i := 1; i <= size; i++ {
-		image := compute + ".20261218-1"
+		image := c.Last
 		if i > size-size/20 {
-			image = compute + ".20261120-2"
+			image = c.Before
 		}
 		c.add(at(i), "compute", image, 26*time.Hour)
 	}
@@ -67,19 +87,19 @@ func New(now time.Time, size int) *Cluster {
 	c.runs[at(17)] = fact.Unknown[state.Running](reason.New(reason.SSH, "Connection timed out"))
 	c.off[at(23)], c.runs[at(23)] = true, fact.Unknown[state.Running](reason.New(reason.SSH, "No route to host"))
 	for i := 30; i < 34 && i <= size; i++ { // They started after the change, and got the image from before.
-		c.runs[at(i)] = running(compute+".20261120-2", now.Add(-20*time.Minute))
+		c.runs[at(i)] = running(c.Before, now.Add(-20*time.Minute))
 	}
-	c.boots[at(41)] = compute + ".20261120-2"
+	c.boots[at(41)] = c.Before
 
 	for i := 1; i <= max(size/10, 8); i++ {
-		c.add(fmt.Sprintf("gpu%02d", i), "gpu", gpu+".20261201-1", 20*24*time.Hour)
+		c.add(fmt.Sprintf("gpu%02d", i), "gpu", c.GPUBefore, 20*24*time.Hour)
 	}
 	for i := 5; i <= 8; i++ { // Given a new image, and still at work with the old one.
 		n := fmt.Sprintf("gpu%02d", i)
-		c.boots[n] = gpu + ".20261222-1"
+		c.boots[n] = c.GPU
 		for j := range c.nodes {
 			if c.nodes[j].Name == n {
-				c.nodes[j].Assigned = gpu + ".20261222-1"
+				c.nodes[j].Assigned = c.GPU
 			}
 		}
 	}
@@ -247,7 +267,7 @@ func (c *Cluster) Here(context.Context, string) bool { return false }
 
 // Packed returns what is packed under an osimage's name.
 func (c *Cluster) Packed(i cluster.Image) xcat.Packed {
-	return xcat.Packed{ID: fact.Some(id(i.Name)), At: c.now.Add(-48 * time.Hour), Size: 1_640_000_000}
+	return xcat.Packed{ID: fact.Some(id(i.Name)), At: c.made(i.Name), Size: 1_640_000_000}
 }
 
 // Settings are the files of the demo: none.

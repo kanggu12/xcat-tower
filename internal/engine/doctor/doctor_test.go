@@ -126,7 +126,7 @@ func TestEachCheck(t *testing.T) {
 		{"nobody answers", odd{free: plenty, silent: true}, doctor.Nodes, "no", "0/2/2"},
 		{"every node is off", odd{free: plenty, off: true, device: true}, doctor.Nodes, "?", "0/0/2"},
 		{"the nodes were not asked", odd{free: plenty, asking: reason.New(reason.AskFailed, "no key")}, doctor.Nodes, "?", "ask-failed: no key"},
-		{"nothing is packed", odd{free: plenty, packed: &xcat.Packed{ID: fact.None[string]()}}, doctor.Images, "no", "rocky9.6-x86_64-netboot-compute.20261218-1"},
+		{"nothing is packed", odd{free: plenty, packed: &xcat.Packed{ID: fact.None[string]()}}, doctor.Images, "no", demo.Named(time.Now()).Last},
 		{"an image cannot be read", odd{free: plenty, packed: &xcat.Packed{ID: fact.Unknown[string](refused)}}, doctor.Images, "?", "permission denied"},
 		{"a boot file starts another image", odd{free: plenty, boot: fact.Some("other")}, doctor.Boot, "no", "c001, c002"},
 		{"the same, and every node is off", odd{free: plenty, off: true, boot: fact.Some("other")}, doctor.Boot, "no", "c001, c002"},

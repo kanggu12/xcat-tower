@@ -46,9 +46,9 @@ func TestStatus(t *testing.T) {
 	for _, want := range []string{
 		"mn1  xCAT 2.20.1  222 nodes",
 		"▲ c017       no answer",
-		"▲ c030-c033  came up different  it runs rocky9.6-x86_64-netboot-compute.20261120-2",
-		"▲ c041       assignment broken  its boot file starts rocky9.6-x86_64-netboot-compute.20261120-2",
-		"rocky9.6-x86_64-netboot-gpu.20261222-1          4      0  4 reboot pending",
+		"▲ c030-c033  came up different  it runs " + toys.Before,
+		"▲ c041       assignment broken  its boot file starts " + toys.Before,
+		toys.GPU + "          4      0  4 reboot pending",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("%q is not in\n%s", want, out)
@@ -98,7 +98,7 @@ func TestTheLastLineOfJSONIsTheResult(t *testing.T) {
 		{demo.New(time.Now(), 200), "node c017", exitSome, false},
 		{demo.New(time.Now(), 200), "images", exitSome, false},
 		{demo.New(time.Now(), 200), "show nosuch", exitUnknown, false},
-		{demo.New(time.Now(), 200), "show " + gpuImage, exitSome, false},
+		{demo.New(time.Now(), 200), "show " + toys.GPU, exitSome, false},
 		{demo.New(time.Now(), 200), "doctor", exitSome, false},
 		{queueless{demo.New(time.Now(), 200)}, "nodes gpu01", exitUnknown, true},
 		{nil, "config check", exitDone, false},
@@ -133,7 +133,8 @@ func TestTheLastLineOfJSONIsTheResult(t *testing.T) {
 	}
 }
 
-const gpuImage = "rocky9.6-x86_64-netboot-gpu.20261222-1"
+// The images of the demo, by the day of this test.
+var toys = demo.Named(time.Now())
 
 // queueless is a cluster whose scheduler does not answer.
 type queueless struct{ *demo.Cluster }
@@ -188,8 +189,8 @@ func TestOneNodeAndOneImage(t *testing.T) {
 			t.Errorf("%q is not in\n%s", want, out)
 		}
 	}
-	_, out, _ = call(t, demo.New(time.Now(), 200), "show", gpuImage)
-	for _, want := range []string{gpuImage + "\n", "Assigned          4  gpu05-gpu08\n", "Running           no node\n", "1.5G"} {
+	_, out, _ = call(t, demo.New(time.Now(), 200), "show", toys.GPU)
+	for _, want := range []string{toys.GPU + "\n", "Assigned          4  gpu05-gpu08\n", "Running           no node\n", "1.5G"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("%q is not in\n%s", want, out)
 		}
@@ -437,7 +438,7 @@ func TestWhatIsNotKnownIsSaid(t *testing.T) {
 	if exit, _, _ := call(t, src, "images"); exit != exitUnknown {
 		t.Errorf("images: exit %d", exit)
 	}
-	if exit, _, _ := call(t, src, "show", gpuImage); exit != exitUnknown {
+	if exit, _, _ := call(t, src, "show", toys.GPU); exit != exitUnknown {
 		t.Errorf("show: exit %d", exit)
 	}
 }

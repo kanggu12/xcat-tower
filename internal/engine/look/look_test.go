@@ -533,6 +533,7 @@ func TestStoppedIsAnError(t *testing.T) {
 // have the name of only one of them.
 func TestTheNameOfWhatRuns(t *testing.T) {
 	const dir = "/install/netboot/shared"
+	images := demo.Named(time.Now())
 	for _, c := range []struct {
 		what      string
 		statelite bool // The node was started so.
@@ -541,17 +542,17 @@ func TestTheNameOfWhatRuns(t *testing.T) {
 	}{
 		{"it was started the other way", true, false, "the-statelite", ""},
 		{"nobody can tell which one", true, true, "", ""},
-		{"it was started the way that is assigned", false, false, "rocky9.6-x86_64-netboot-compute.20261218-1", "packed-again"},
-		{"its files have no name", false, false, "rocky9.6-x86_64-netboot-compute.20261218-1", "packed-again"},
+		{"it was started the way that is assigned", false, false, images.Last, "packed-again"},
+		{"its files have no name", false, false, images.Last, "packed-again"},
 	} {
 		src := odd{Cluster: demo.New(time.Now(), 40),
 			image: func(i *cluster.Image) {
 				switch i.Name {
-				case "rocky9.6-x86_64-netboot-compute.20261218-1":
+				case images.Last:
 					i.RootImgDir = dir
-				case "rocky9.6-x86_64-netboot-gpu.20261201-1":
+				case images.GPUBefore:
 					i.Name, i.Provmethod, i.RootFS, i.RootImgDir = "the-statelite", "statelite", "ramdisk", dir
-				case "rocky9.6-x86_64-netboot-gpu.20261222-1":
+				case images.GPU:
 					if c.third {
 						i.Name, i.Provmethod, i.RootImgDir = "a-third", "statelite", dir
 					}

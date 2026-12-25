@@ -48,17 +48,15 @@ func (c *Cluster) Records(clock func() time.Time) *Records {
 		return c.records
 	}
 	r := &Records{c: c, clock: clock, images: map[string]*image.Record{}}
-	day := 24 * time.Hour
-	last, before := compute+".20261218-1", compute+".20261120-2"
-	r.made("t38", before, 29*day, "", 612, 58)
-	r.made("t40", gpu+".20261201-1", 21*day, "", 731, 91)
-	r.made("t41", last, 3*day, "kernel update, and lustre-client 2.16", 615, 61)
-	r.moved("t42", task.Deploy, last, 26*time.Hour, c.with(last), "")
-	r.made("t43", gpu+".20261222-1", 52*time.Hour, "driver 580", 733, 94)
-	r.moved("t44", task.Assign, gpu+".20261222-1", 48*time.Hour, []string{"gpu08"}, "try the driver first")
-	r.moved("t45", task.Assign, gpu+".20261222-1", 20*time.Hour, []string{"gpu05", "gpu06", "gpu07"}, "")
+	r.made("t38", c.Before, "", 612, 58)
+	r.made("t40", c.GPUBefore, "", 731, 91)
+	r.made("t41", c.Last, "kernel update, and lustre-client 2.16", 615, 61)
+	r.made("t42", c.GPU, "driver 580", 733, 94)
+	r.moved("t43", task.Assign, c.GPU, 48*time.Hour, []string{"gpu08"}, "try the driver first")
+	r.moved("t44", task.Deploy, c.Last, 26*time.Hour, c.with(c.Last), "")
+	r.moved("t45", task.Assign, c.GPU, 20*time.Hour, []string{"gpu05", "gpu06", "gpu07"}, "")
 	r.broke("t46", 5*time.Hour)
-	r.rolls(last, before)
+	r.rolls(c.Last, c.Before)
 	c.records = r
 	return r
 }
@@ -96,22 +94,27 @@ func steps(at time.Time, all ...any) []task.Event {
 }
 
 // made is a build that went well, and the image that it made.
-func (r *Records) made(number, name string, ago time.Duration, note string, packages int, tens int64) {
-	at := r.c.now.Add(-ago)
+func (r *Records) made(number, name, note string, packages int, tens int64) {
+	at := r.c.made(name)
 	of := name[:strings.LastIndexByte(name, '.')]
 	events := steps(at, build.Define, 3*time.Second, build.Generate, 4*time.Minute+21*time.Second, build.Pack, 71*time.Second, build.Check, 9*time.Second)
 	end := events[len(events)-1].At
-	r.add(recorded{events: append(events, task.Event{At: end, What: task.Ended, Result: task.OK})}, number, task.Build, ago, note, name)
+	kernel := "5.14.0-570.62.1.el9_6.x86_64"
+	if name == r.c.Before || name == r.c.GPUBefore {
+		kernel = "5.14.0-570.17.1.el9_6.x86_64"
+	}
+	r.add(recorded{events: append(events, task.Event{At: end, What: task.Ended, Result: task.OK})}, number, task.Build, r.c.now.Sub(at), note, name)
 	r.images[name] = &image.Record{Format: 1, Name: name, Recipe: of, Kind: task.Build, Task: number, At: at, By: "kim", Note: note,
-		Folder: "/install/netboot/" + name, Whole: end, Checked: end, ID: id(name), Unpacked: tens * 100_000_000, Kernel: "5.14.0-570.62.1.el9_6.x86_64",
+		Folder: "/install/netboot/" + name, Whole: end, Checked: end, ID: id(name), Unpacked: tens * 100_000_000, Kernel: kernel,
 		Files: []image.File{{Name: "rootimg.cpio.gz", Size: 1_640_000_000, At: end}}, Packages: make([]string, packages)}
 }
 
 // broke is a build that did not go well.
 func (r *Records) broke(id string, ago time.Duration) {
-	name := compute + ".20261224-1"
-	events := steps(r.c.now.Add(-ago), build.Define, 3*time.Second)
-	at := events[len(events)-1].At
+	at := r.c.now.Add(-ago)
+	name := compute + at.Format(".20060102-") + "1"
+	events := steps(at, build.Define, 3*time.Second)
+	at = events[len(events)-1].At
 	events = append(events, task.Event{At: at, What: task.Begins, Step: build.Generate})
 	at = at.Add(48 * time.Second)
 	why := task.Event{At: at, Code: reason.Other, About: "genimage: Error: Unable to find a match: lustre-client-2.17"}

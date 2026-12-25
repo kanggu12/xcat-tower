@@ -142,8 +142,8 @@ func TestARolloutOnTheScreen(t *testing.T) {
 // Whatever is done from the screen is a command line that somebody could have typed. It is
 // first asked what it would do, and enter has it begin.
 func TestWhatTheKeysDo(t *testing.T) {
-	const compute, gpu = "rocky9.6-x86_64-netboot-compute", "rocky9.6-x86_64-netboot-gpu"
-	last := compute + ".20261218-1"
+	images := demo.Named(time.Now())
+	last := images.Last
 	for name, c := range map[string]struct {
 		late time.Duration
 		keys []string
@@ -151,7 +151,7 @@ func TestWhatTheKeysDo(t *testing.T) {
 	}{
 		"an image for those with the one before": {keys: []string{"i", "d", "enter"}, want: []string{"deploy " + last + " c189,c192,c194-c200 --dry-run", "deploy " + last + " c189,c192,c194-c200 --yes --detach"}},
 		"only assigned":                          {keys: []string{"i", "d", "down", "right"}, want: []string{"deploy " + last + " c189,c192,c194-c200 --dry-run", "assign " + last + " c189,c192,c194-c200 --dry-run"}},
-		"another image":                          {keys: []string{"n", "d", "up", "right"}, want: []string{"deploy " + last + " c017 --dry-run", "deploy " + compute + ".20261120-2 c017 --dry-run"}},
+		"another image":                          {keys: []string{"n", "d", "up", "right"}, want: []string{"deploy " + last + " c017 --dry-run", "deploy " + images.Before + " c017 --dry-run"}},
 		"jobs that are ended": {keys: []string{"n", "d", "down", "left", "enter"}, want: []string{"deploy " + last + " c017 --dry-run",
 			"deploy " + last + " c017 --dry-run --json", "deploy " + last + " c017 --now 8 --dry-run", "deploy " + last + " c017 --now 8 --yes --detach"}},
 		"some that go first": {keys: []string{"n", "d", "down", "down", "5", "down", "2", "down", "right", "right"}, want: []string{"deploy " + last + " c017 --dry-run",
@@ -166,7 +166,7 @@ func TestWhatTheKeysDo(t *testing.T) {
 		"a new build":         {keys: []string{"i", "b", "h", "i", "enter"}, want: []string{"build " + last + " --dry-run", "build " + last + " --note h --dry-run", "build " + last + " --note hi --dry-run", "build " + last + " --note hi --detach"}},
 		"a changed copy":      {keys: []string{"i", "e", "enter", "a", "enter"}, want: []string{"commit " + last + " --install a --dry-run", "commit " + last + " --install a --detach"}},
 		"with the one before": {keys: []string{"i", "v"}, want: []string{"diff " + last}},
-		"two images":          {keys: []string{"i", "space", "down", "space", "v"}, want: []string{"diff " + last + " " + gpu + ".20261222-1"}},
+		"two images":          {keys: []string{"i", "space", "down", "space", "v"}, want: []string{"diff " + last + " " + images.GPU}},
 		"deleted for a yes":   {keys: []string{"i", "x", "enter", "y", "e", "enter", "s", "enter"}, want: []string{"prune " + last + " --dry-run", "prune " + last + " --yes --detach"}},
 		"pause":               {keys: []string{"h", "p", "enter"}, want: []string{"pause t47 --detach"}},
 		"abort":               {keys: []string{"h", "enter", "a", "enter"}, want: []string{"abort t47 --detach"}},

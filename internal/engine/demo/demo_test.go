@@ -2,6 +2,7 @@ package demo
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -27,6 +28,26 @@ func TestTheRangesOfTheDemo(t *testing.T) {
 	for _, wrong := range []string{"c900", "nobody", "c001-gpu02", "c900-c910", ""} {
 		if got, err := c.Range(t.Context(), wrong); err == nil {
 			t.Errorf("%q is %v", wrong, got)
+		}
+	}
+}
+
+// A name has the day on which the image was made, whatever day it is. Somebody who looks at
+// the demo sees both side by side.
+func TestTheNamesFitTheDays(t *testing.T) {
+	now := time.Date(2027, 3, 2, 9, 0, 0, 0, time.Local)
+	c := New(now, 200)
+	known, err := c.Records(func() time.Time { return now }).Images()
+	if err != nil || len(known) != 4 {
+		t.Fatalf("%d images are known, %v", len(known), err)
+	}
+	for _, i := range c.images {
+		if i.Provmethod != "netboot" {
+			continue
+		}
+		at := c.Packed(i).At
+		if day := at.Format("20060102"); !strings.Contains(i.Name, "."+day+"-") || !known[i.Name].At.Equal(at) {
+			t.Errorf("%s was packed on %s, and is known to be made on %s", i.Name, day, known[i.Name].At)
 		}
 	}
 }

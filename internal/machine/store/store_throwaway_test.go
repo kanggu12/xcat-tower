@@ -160,6 +160,14 @@ func TestATaskWithoutAPlanWasNeverAskedFor(t *testing.T) {
 	if id := begin(t, s); id != "t3" { // Its number is not given to another.
 		t.Errorf("got %s", id)
 	}
+	id, lock := ask(t, s, nodes(true, "n1"))
+	lock.Release()
+	if err := os.Remove(s.path("tasks", id, "plan.json")); err != nil { // Its nodes are written down first.
+		t.Fatal(err)
+	}
+	if got, err := s.Touched([]string{"n1"}); err != nil || len(got) != 0 {
+		t.Errorf("%v, %v", err, got)
+	}
 }
 
 func TestRequestsComeInOrderAndOnce(t *testing.T) {
@@ -280,5 +288,33 @@ func TestAudit(t *testing.T) {
 	all.Wait()
 	if got, err := s.Entries(); err != nil || len(got) != 20 || got[7].By != "kim" {
 		t.Errorf("%v, %d entries", err, len(got))
+	}
+}
+
+// Somebody can set the clock back while a task goes on. The times that its process works with
+// have to tell all the same how long ago something was.
+func TestTimesOutliveTheClock(t *testing.T) {
+	s := open(t)
+	id, lock := ask(t, s, nodes(true, "n1"))
+	lock.Release()
+	for range 2 { // The second process has what the first one wrote down.
+		r, err := s.Take(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := r.Put(task.Event{What: task.Turns, To: "window"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		all, err := r.Events()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range append(all[:len(all)-1], e) {
+			if !strings.Contains(e.At.String(), " m=") { // How time shows that it has a reading that no clock changes.
+				t.Errorf("%s has only what the clock said: %s", e.What, e.At)
+			}
+		}
+		r.Close()
 	}
 }

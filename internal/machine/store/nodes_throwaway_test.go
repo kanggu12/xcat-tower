@@ -296,11 +296,17 @@ func TestWhatNodesHadBefore(t *testing.T) {
 	do(nodes(false, "n1"), goes(rollout.Ready, "n1"), over)    // It has only restarted it.
 	do(nodes(true, "n2"), goes(rollout.Assigning, "n2"), over) // It was cut off.
 	do(nodes(true, "n1", "n2"), goes(rollout.Assigning, "n1")) // And this one goes on.
+	// New ones, of which one came up with its image and the other did not.
+	do(nodes(true, "n4", "n5"), goes(rollout.Checking, "n4", "n5"), task.Event{What: task.Did, Verb: string(rollout.Prepare), Nodes: []string{"n4"}},
+		goes(rollout.Failed, "n4", "n5"), over)
+	// One that was only given its services back has not been looked at.
+	do(nodes(true, "n6"), goes(rollout.Leaving, "n6"), goes(rollout.Mending, "n6"), task.Event{What: task.Did, Verb: string(rollout.Prepare), Nodes: []string{"n6"}},
+		goes(rollout.Failed, "n6"), over)
 	got, err := s.Past()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for n, want := range map[string]Past{"n1": {true, "t1", "t1", "a.0", "a.9", "id-9"}, "n2": {true, "t2", "t2", "a.1", "a.1", ""}, "n3": {}} {
+	for n, want := range map[string]Past{"n1": {true, "t1", "t1", "a.0", "a.9", "id-9"}, "n2": {true, "t2", "t2", "a.1", "a.1", ""}, "n3": {}, "n4": {true, "t6", "t6", "a.0", "", ""}, "n5": {false, "", "t6", "a.0", "", ""}, "n6": {false, "", "t7", "a.0", "", ""}} {
 		if got[n] != want {
 			t.Errorf("%s: got %+v, want %+v", n, got[n], want)
 		}

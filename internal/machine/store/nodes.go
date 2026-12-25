@@ -124,7 +124,8 @@ func (s *Store) Past() (map[string]Past, error) {
 		for i := range p.Nodes {
 			n := &p.Nodes[i]
 			b := all[n.Name]
-			if !b.Seen && n.Ran != "" && !n.Disk {
+			// A new one ran nothing before, and has its image since.
+			if !b.Seen && !n.Disk && (n.Ran != "" || n.To != "" && r.Nodes[n.Name].Right) {
 				b.Seen, b.By = true, id
 			}
 			at := r.Nodes[n.Name].State
@@ -256,6 +257,9 @@ func (s *Store) Touched(names []string) (map[string]Touch, error) {
 			continue
 		}
 		t, err := s.Task(id)
+		if errors.Is(err, fs.ErrNotExist) { // It never got its plan.
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

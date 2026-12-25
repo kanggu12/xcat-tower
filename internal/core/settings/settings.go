@@ -60,7 +60,7 @@ type Protect struct {
 // Hook is a command to run on this machine at a certain time.
 type Hook struct {
 	On       string   `toml:"on"`
-	Tasks    []string `toml:"tasks"` // None: every one but rollback and abort.
+	Tasks    []string `toml:"tasks"` // None: every one but rollback.
 	Run      []string `toml:"run"`
 	Timeout  Duration `toml:"timeout"`
 	MustPass *bool    `toml:"must_pass"`
@@ -99,6 +99,7 @@ type Rollout struct {
 	StopAfterFailures int      `toml:"stop_after_failures"` // 0 is 5 nodes or a tenth, whichever is less.
 	BootTimeout       Duration `toml:"boot_timeout"`
 	PostTimeout       Duration `toml:"post_timeout"`
+	AnyPostscripts    bool     `toml:"ignore_postscripts"` // A node goes on although some have failed.
 }
 
 // Diagnose is where to look for the cause of a failure.

@@ -45,14 +45,21 @@ func TestOutAndBack(t *testing.T) {
 	if got := s.Back(t.Context(), []string{"cn1"}); len(got) != 0 {
 		t.Errorf("got %v", got)
 	}
+	for _, was := range []string{"xcat-tower t40: deploy", "Not responding"} {
+		if got := s.Restore(t.Context(), []string{"cn2"}, was); len(got) != 0 {
+			t.Errorf("got %v", got)
+		}
+	}
 	want := []string{
 		"scontrol --local update NodeName=cn1,cn2 State=DRAIN Reason=xcat-tower t47: new image",
 		"scontrol --local update NodeName=cn1 State=RESUME",
+		"scontrol --local update NodeName=cn2 State=DRAIN Reason=xcat-tower t40: deploy",
+		"scontrol --local update NodeName=cn2 State=UNDRAIN Reason=Not responding",
 	}
 	for i := range d.calls { // It can be anywhere on the machine of the test.
 		d.calls[i] = d.calls[i][strings.Index(d.calls[i], "scontrol"):]
 	}
-	if !slices.Equal(d.calls, want) || d.kept != 2 {
+	if !slices.Equal(d.calls, want) || d.kept != 4 {
 		t.Errorf("called %q, %d with the lock", d.calls, d.kept)
 	}
 }

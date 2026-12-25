@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -96,6 +97,8 @@ type Planner struct {
 	Seen func() (map[string]bool, error)
 	// Taken are the nodes that a task has for itself, and which one that is.
 	Taken func() (map[string]string, error)
+	// Ready reports whether a task that has a node out got it ready. It may be nil.
+	Ready func(task, node string) bool
 }
 
 // kind is what a kind of task does.
@@ -144,6 +147,7 @@ func (p *Planner) Make(ctx context.Context, v *look.View, w Want) (*Plan, error)
 	}
 	r.ServerFanout = set.Rollout.ServerFanout
 	r.PerCall, r.DrainWait, r.BootTimeout, r.PostTimeout = set.XCAT.NodesPerCall, set.Scheduler.DrainWait.Duration, set.Rollout.BootTimeout.Duration, set.Rollout.PostTimeout.Duration
+	r.AnyPosts, r.Roots = set.Rollout.AnyPostscripts, map[string]string{}
 	r.NoStatus = strings.HasPrefix(strings.ToLower(site["nodestatus"]), "n") || site["nodestatus"] == "0"
 	m.plan.Plan = &r
 
@@ -448,6 +452,7 @@ func (m *making) given(ctx context.Context, n look.Node, r *rollout.Node, profil
 		return err
 	}
 	r.ToID = m.ids[r.To]
+	m.root(r.To)
 	if len(r.Servers) > 0 && !xcat.SharedTFTP(m.site) {
 		if err := m.served(ctx, r); err != nil {
 			return err
@@ -467,8 +472,11 @@ func (m *making) given(ctx context.Context, n look.Node, r *rollout.Node, profil
 	set := n.Assigned == r.To && fact.Is(n.Starts, true)
 	runs := up && (r.ToID != "" && live.ID == r.ToID || r.ToID == "" && n.Runs == r.To)
 	if m.w.Kind == task.Assign || !m.k.make.Boot {
-		if set {
+		switch {
+		case set && runs:
 			return reason.New(reason.Already, "")
+		case set: // It runs something else, or nobody knows what.
+			return reason.New(reason.HasIt, "")
 		}
 		return nil
 	}
@@ -476,7 +484,7 @@ func (m *making) given(ctx context.Context, n look.Node, r *rollout.Node, profil
 	switch {
 	// Another task has given up on one that it has left out of the scheduler. What it runs
 	// is right, and it still does not work.
-	case m.w.Again, n.State == state.Settings, runs && set && q.Marked() != "":
+	case m.w.Again, n.State == state.Settings, runs && set && q.Marked() != "" && (m.p.Ready == nil || !m.p.Ready(q.Marked(), n.Name)):
 		r.Again = true // It has to restart although the build is the same.
 	case runs && set:
 		return reason.New(reason.Already, "")
@@ -506,6 +514,7 @@ func (m *making) started(n look.Node, r *rollout.Node, profile settings.Profile)
 	r.Disk = !loads || up && live.Disk || !up && !m.seen[n.Name]
 	r.Again = true
 	if !r.Disk {
+		m.root(i.Name)
 		if r.To = i.Name; i.Packs() {
 			is := m.p.Machine.Packed(i.Image)
 			r.ToID, _ = is.ID.Get()
@@ -513,6 +522,13 @@ func (m *making) started(n look.Node, r *rollout.Node, profile settings.Profile)
 		}
 	}
 	return nil
+}
+
+// root notes where nodes have an osimage from.
+func (m *making) root(name string) {
+	if folder := m.v.Images[name].RootImgDir; folder != "" {
+		m.plan.Roots[name] = path.Clean(folder)
+	}
 }
 
 // fit decides about a node that is only to be made ready to work.
@@ -537,6 +553,8 @@ func (m *making) fit(n look.Node, r *rollout.Node, profile settings.Profile) err
 		return reason.New(reason.InTask, id)
 	case !ok:
 		return reason.New(reason.Unscheduled, "")
+	case q.Marked() != "" && n.State == state.Different:
+		return n.Why // It has come up with the wrong image, and was left out for that. It needs a restart.
 	case q.Marked() != "", q.Down() && !q.Drain() && !q.ByHand():
 		return nil
 	case q.Drain(), q.Down():

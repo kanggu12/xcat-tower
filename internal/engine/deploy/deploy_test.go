@@ -64,7 +64,8 @@ type fake struct {
 	// The service nodes, each with the osimages that it has. nil: it does not answer.
 	servers map[string]map[string]bool
 	carried []string
-	slow    bool // A copy takes until it is stopped.
+	slow    bool          // A copy takes until it is stopped.
+	sicken  time.Duration // How much longer the steps take on a node that does not get through.
 	// before is called before a node is restarted.
 	kept *os.File
 }
@@ -170,6 +171,14 @@ func (c *fake) Back(_ context.Context, nodes []*rollout.Node) map[string]error {
 	return nil
 }
 
+func (c *fake) Restore(_ context.Context, nodes []*rollout.Node, words string) map[string]error {
+	defer c.lock("restore")()
+	for _, n := range nodes {
+		c.boxes[n.Name].drain, c.boxes[n.Name].reason = queue.Ours(words), words
+	}
+	return nil
+}
+
 func (c *fake) Assign(_ context.Context, nodes []*rollout.Node, image string, fresh bool) map[string]error {
 	pass(2 * time.Second)
 	defer c.lock("assign")()
@@ -219,19 +228,29 @@ func (c *fake) Halt(_ context.Context, nodes []Start) map[string]error {
 	return failed
 }
 
-func (c *fake) Leave(context.Context, []*rollout.Node) map[string]error { return nil }
+func (c *fake) Leave(_ context.Context, nodes []*rollout.Node, came func([]string, error)) {
+	came(names(nodes), nil)
+}
 
-func (c *fake) Prepare(_ context.Context, nodes []*rollout.Node) map[string]error {
+func (c *fake) Prepare(_ context.Context, nodes []*rollout.Node, came func([]string, error)) {
 	pass(10 * time.Second)
-	defer c.lock("prepare")()
-	failed := map[string]error{}
+	unlock := c.lock("prepare")
+	var well, sick []string
 	for _, n := range nodes {
-		c.boxes[n.Name].readied++
-		if c.boxes[n.Name].sick {
-			failed[n.Name] = reason.New(reason.NotReady, "gpfs: no license")
+		if c.boxes[n.Name].readied++; c.boxes[n.Name].sick {
+			sick = append(sick, n.Name)
+		} else {
+			well = append(well, n.Name)
 		}
 	}
-	return failed
+	unlock()
+	if len(well) > 0 {
+		came(well, nil)
+	}
+	if len(sick) > 0 {
+		pass(c.sicken)
+		came(sick, reason.New(reason.NotReady, "gpfs: no license"))
+	}
 }
 
 func (c *fake) Hook(_ context.Context, call Call) error {
@@ -718,6 +737,56 @@ func TestTheLastLook(t *testing.T) {
 	c.mute = true
 	if got := last(t.Context(), c, nodes, e.sure(nodes), 0, c.Start); len(got) != 4 || c.boxes["n03"].restarts != 1 {
 		t.Errorf("got %v", got)
+	}
+}
+
+// Between the last look and a command a person can have taken a node out. Theirs is the reason
+// that stays, and what was out before is so again.
+func TestOutAndBack(t *testing.T) {
+	c := newFake(t, "n01", "n02", "n03", "n04")
+	c.boxes["n02"].drain, c.boxes["n02"].reason = true, "bad fan [ann@now]"
+	p := plan("n01", "n02", "n03", "n04")
+	p.Task = "t7"
+	e := &Engine{Plan: p, Cluster: c, Why: "deploy", run: rollout.Fold(p, nil)}
+	nodes := []*rollout.Node{&p.Nodes[0], &p.Nodes[1], &p.Nodes[2], &p.Nodes[3]}
+	if got := e.out(t.Context(), nodes); len(got) != 0 {
+		t.Errorf("got %v", got)
+	}
+	e.run.Nodes["n03"].Was, e.run.Nodes["n04"].Was = "xcat-tower t3: deploy", "Not responding"
+	if got := e.back(t.Context(), nodes, e.was(nodes)); len(got) != 0 {
+		t.Errorf("got %v", got)
+	}
+	for n, want := range map[string]string{"n01": "", "n02": "bad fan [ann@now]", "n03": "xcat-tower t3: deploy", "n04": "Not responding"} {
+		if b := c.boxes[n]; b.reason != want || b.drain != (n == "n02" || n == "n03") {
+			t.Errorf("%s is out: %v, for %q", n, b.drain, b.reason)
+		}
+	}
+}
+
+// One node on which a step takes long does not keep the others from work.
+func TestAStepThatHangs(t *testing.T) {
+	names := some(4)
+	c := newFake(t, names...)
+	c.boxes["n03"].sick, c.sicken = true, 20*time.Minute
+	p := plan(names...)
+	p.Canary = 0
+	j := begin(t, c, p)
+	if err := j.run(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	j.want("failed, failed 1, ready 3")
+	events, _ := j.s.Events(j.p.Task)
+	var last, bad time.Time
+	for _, e := range events {
+		switch {
+		case e.What == task.Goes && e.To == string(rollout.Ready):
+			last = e.At
+		case e.What == task.Goes && e.To == string(rollout.Failed):
+			bad = e.At
+		}
+	}
+	if bad.Sub(last) < 10*time.Minute {
+		t.Errorf("the others were ready %s before", bad.Sub(last))
 	}
 }
 

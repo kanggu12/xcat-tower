@@ -79,7 +79,7 @@ func (p *Plan) Weight(l Left) Weight {
 		return Unread
 	}
 	switch r.Code {
-	case reason.Already, reason.IsOn, reason.Works:
+	case reason.Already, reason.HasIt, reason.IsOn, reason.Works:
 		return Fine
 	case reason.IsOff:
 		if p.Kind == task.PowerOff {

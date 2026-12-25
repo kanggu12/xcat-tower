@@ -109,6 +109,7 @@ func TestCommands(t *testing.T) {
 	set.Profile = map[string]settings.Profile{
 		"gpu": {Leave: []string{"fs-off"}, Steps: []string{"fs", "far"}},
 		"pdu": {Power: settings.Power{On: []string{"pdu", "on", "{nodes}"}, Off: []string{"pdu", "off", "{nodes}"}}},
+		"own": {Power: settings.Power{Reboot: []string{"cycle", "{nodes}"}}},
 	}
 	set.Step = map[string]settings.Step{"fs-off": {Run: "umount /data"}, "fs": {Check: "mountpoint /data", Script: "/etc/fs.sh"}, "far": {Here: []string{"add", "{nodes}"}}}
 	some := []rollout.Node{
@@ -138,4 +139,5 @@ func TestCommands(t *testing.T) {
 	is(t, lines(rollout.Plan{Assign: true}, task.Assign, some[3:]...), "nodeset n4-n9 osimage=b")
 	is(t, lines(rollout.Plan{Off: true}, task.PowerOff, some[0], some[2], some[7]), "fs-off: n1$ umount /data", "n1$ systemctl poweroff", "rpower n3 off", "pdu off n8")
 	is(t, lines(rollout.Plan{Boot: true}, task.PowerOn, rollout.Node{Name: "n1", Mgt: "ipmi", Disk: true}, rollout.Node{Name: "n2", Mgt: "fsp", Disk: true}), "rpower n1,n2 boot")
+	is(t, lines(rollout.Plan{Boot: true}, task.Reboot, rollout.Node{Name: "n1", Mgt: "ipmi", Well: true, Profile: "own"}), "rsetboot n1 net", "cycle n1")
 }

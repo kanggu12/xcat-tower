@@ -154,7 +154,9 @@ what each means.
 | `long-start` | it has been starting for more than an hour |
 | `kept-out`, `down-by-hand` | somebody has it out of the scheduler, with this reason |
 | `not-restarted`, `not-back`, `not-ready` | it did not restart, did not come back, or a step did not pass |
-| `already`, `protected`, `on-disk`, `management-node`, `service-node` | why it is left as it is |
+| `boot-failed`, `posts-late` | a postscript of xCAT's has failed, or they do not end |
+| `was-out` | it was out of the scheduler before a task took it, for this reason |
+| `already`, `has-it`, `protected`, `on-disk`, `management-node`, `service-node` | why it is left as it is |
 
 | Code | Of a command or a task |
 |:---|:---|

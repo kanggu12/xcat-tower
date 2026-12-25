@@ -86,6 +86,8 @@ const (
 	UnitsUnknown    = "units-unknown"    // About: why a node does not say which of its services have failed.
 	LeftOut         = "left-out"         // About: the task that has left a node out of the scheduler, and has ended.
 	SlurmOut        = "slurm-out"        // About: why Slurm gives a node no jobs, when nobody has told it to.
+	WasOut          = "was-out"          // About: why the scheduler gave a node no jobs before a task took it.
+	PostsLate       = "posts-late"       // About: how far xCAT's scripts have come on a node.
 	LongStart       = "long-start"       // A node has been starting for longer than any should take.
 	NotRoot         = "not-root"         // It takes root.
 	Incomplete      = "incomplete"       // About: the file that an image lacks.
@@ -157,6 +159,7 @@ const (
 	TooSlow         = "too-slow"         // About: the command that did not end in time.
 	Changed         = "image-changed"    // About: the osimage that is not what it was when the task began.
 	Already         = "already"          // It is as it should be, and nothing has to be done to it.
+	HasIt           = "has-it"           // The node is assigned the osimage already.
 	Protected       = "protected"        // About: the reason that the settings give.
 	Manages         = "management-node"  // It is the management node.
 	Serves          = "service-node"     // It is a service node.

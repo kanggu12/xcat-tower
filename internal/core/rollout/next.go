@@ -43,7 +43,8 @@ func (p Placed) lacks(image string) task.Why {
 	return task.Why{Code: reason.OldKernel, About: image} // nodeset says that it has copied it.
 }
 
-// Seen is what was read about a node, and when each reading began.
+// Seen is what was read about a node, and when each reading began. The times with Came are
+// those of the answers, where one was not there at once.
 type Seen struct {
 	Queue    fact.Of[queue.Node]
 	QueueAt  time.Time
@@ -58,11 +59,14 @@ type Seen struct {
 	PowerAt             time.Time
 	Status              string // What xCAT last heard: "booted", ...
 	StatusAt            string // When, in its own words.
+
+	QueueCame, LiveCame, PlacedCame, PowerCame time.Time
 }
 
 // Server is what was read about a service node.
 type Server struct {
 	At   time.Time
+	Came time.Time // As for a node.
 	Why  error     // Why it does not answer, or nil,
 	Off  time.Time // and since when, or zero.
 	Back time.Time // When it last answered again after that.
@@ -290,11 +294,12 @@ func (j *judge) turns(to Phase, why task.Why) {
 	j.events = append(j.events, task.Event{What: task.Turns, To: string(to), Code: why.Code, About: why.About})
 }
 
-// known reports whether something that was read at a time can be used: it is not older
-// than after, nor than what is recent. What is not, or was read longer than every ago,
-// is asked for.
-func (j *judge) known(what What, n *Node, at, after time.Time, every time.Duration) bool {
-	old := j.now.Sub(at)
+// known reports whether something can be used that was asked at a time: that was not before
+// after, and the answer that came is recent. What cannot, or came longer than every ago, is
+// asked for. One node that hangs can hold up the answers of others for longer than they are
+// recent, so it is not the question that counts for that.
+func (j *judge) known(what What, n *Node, at, came, after time.Time, every time.Duration) bool {
+	old := j.now.Sub(latest(at, came))
 	limit := recent
 	if every > recent { // Nothing is about to happen to the node.
 		limit = every + recent
@@ -309,17 +314,24 @@ func (j *judge) known(what What, n *Node, at, after time.Time, every time.Durati
 // queue is what the scheduler says about a node. ok is false until that is known.
 func (j *judge) queue(n *Node, after time.Time) (queue.Node, bool) {
 	s := j.w.Nodes[n.Name]
-	if !j.known(Queue, n, s.QueueAt, after, often) {
+	if !j.known(Queue, n, s.QueueAt, s.QueueCame, after, often) {
 		return queue.Node{}, false
 	}
 	return s.Queue.Get()
+}
+
+// deaf reports whether the scheduler was asked about a node for so long and has not told all
+// about it. That it was not asked yet, or not since something that took long, says nothing.
+func (j *judge) deaf(n *Node, long time.Duration) bool {
+	since := func(at time.Time) bool { return !at.IsZero() && j.now.Sub(at) >= long }
+	return since(j.w.Nodes[n.Name].QueueOff) || since(j.w.Mute)
 }
 
 // live is what a node says itself. read is false until it was asked, and ok is false when
 // it did not answer.
 func (j *judge) live(n *Node, after time.Time, every time.Duration) (r state.Running, ok, read bool) {
 	s := j.w.Nodes[n.Name]
-	if !j.known(Live, n, s.LiveAt, after, every) {
+	if !j.known(Live, n, s.LiveAt, s.LiveCame, after, every) {
 		return state.Running{}, false, false
 	}
 	r, ok = s.Live.Get()
@@ -329,7 +341,7 @@ func (j *judge) live(n *Node, after time.Time, every time.Duration) (r state.Run
 // placed is what a node gets at its next boot. ok is false until all of that is known.
 func (j *judge) placed(n *Node, after time.Time) (Placed, bool) {
 	s := j.w.Nodes[n.Name]
-	if !j.known(Placing, n, s.PlacedAt, after, often) {
+	if !j.known(Placing, n, s.PlacedAt, s.PlacedCame, after, often) {
 		return Placed{}, false
 	}
 	return s.Placed, s.Placed.Assigned.Known() && s.Placed.Boots.Known() && s.Placed.Loads.Known()
@@ -469,9 +481,12 @@ func (j *judge) draining(n *Node, at *At) {
 	q, ok := j.queue(n, latest(at.Since, did.At))
 	switch {
 	case !ok:
-		if j.now.Sub(at.Since) > j.p.DrainWait {
+		if j.now.Sub(at.Since) > j.p.DrainWait && j.deaf(n, 0) {
 			j.goes(n, Returning, Skipped, task.Why{Code: reason.QueueSilent})
 		}
+		return
+	case q.Down() && !q.Drain() && q.ByHand():
+		j.goes(n, Returning, Skipped, task.Why{Code: reason.DownByHand, About: q.Words()})
 		return
 	// A node that another task of this program has left like that is taken over: with the
 	// number of this one on it, it is given back in the end.
@@ -617,6 +632,32 @@ func (j *judge) loads(image string) bool {
 	return false
 }
 
+// other returns why a node does not run what it should, or nil.
+func (j *judge) other(n *Node, live state.Running) *task.Why {
+	root := j.p.Roots[n.To]
+	switch {
+	case n.ToID != "":
+		if live.ID == n.ToID {
+			return nil
+		}
+	case n.To == "" || n.Disk || !j.p.Assign && !j.p.Boot: // It is to start from its disk, or goes on with what it runs.
+		return nil
+	case live.Disk:
+	// Without a build it is known by its folder, and by the name in there where a node does
+	// not say which one it was started from.
+	case root != "" && live.Root.Folder != "":
+		if live.Root.Folder == root {
+			return nil
+		}
+	case live.Image == n.To:
+		return nil
+	}
+	if live.Disk {
+		return &task.Why{Code: reason.OnDisk}
+	}
+	return &task.Why{Code: reason.Runs, About: cmp.Or(live.Image, live.Root.Folder)}
+}
+
 // down takes a node that has its image to its restart. It is where nothing may be left
 // to chance: from here on, whatever runs on it ends.
 func (j *judge) down(n *Node, at *At, live state.Running) {
@@ -626,8 +667,8 @@ func (j *judge) down(n *Node, at *At, live state.Running) {
 		case !read:
 		case !up:
 			j.goes(n, Failed, "", task.Why{Code: reason.Silent})
-		case n.ToID != "" && live.ID != n.ToID:
-			j.goes(n, Failed, "", task.Why{Code: reason.Runs, About: live.Image})
+		case j.other(n, live) != nil:
+			j.goes(n, Failed, "", *j.other(n, live))
 		default:
 			j.goes(n, Ready, "", task.Why{})
 		}
@@ -648,7 +689,7 @@ func (j *judge) down(n *Node, at *At, live state.Running) {
 		return
 	}
 	s := j.w.Nodes[n.Name]
-	if !j.known(Power, n, s.PowerAt, at.Since.Add(-seldom), seldom) {
+	if !j.known(Power, n, s.PowerAt, s.PowerCame, at.Since.Add(-seldom), seldom) {
 		return
 	}
 	restarted := up && at.Boots != "" && live.BootID != at.Boots
@@ -866,6 +907,9 @@ func (j *judge) booting(n *Node, at *At) {
 		return
 	}
 	since := latest(at.Since, did.At)
+	if did.Times == 0 { // The time in which nobody was there to tell it does not count.
+		since = j.began(at)
+	}
 	live, up, read := j.live(n, latest(j.began(at), did.At), often)
 	late := j.now.Sub(since) > j.p.BootTimeout
 	back := j.back(n)
@@ -905,7 +949,7 @@ func (j *judge) booting(n *Node, at *At) {
 // power is what the BMC of a node says.
 func (j *judge) power(n *Node, after time.Time) fact.Of[bool] {
 	s := j.w.Nodes[n.Name]
-	if !j.known(Power, n, s.PowerAt, after, seldom) {
+	if !j.known(Power, n, s.PowerAt, s.PowerCame, after, seldom) {
 		return fact.Unknown[bool](nil)
 	}
 	return s.Power
@@ -915,6 +959,9 @@ func (j *judge) power(n *Node, after time.Time) fact.Of[bool] {
 var under = map[string]bool{"powering-on": true, "powering-off": true, "netbooting": true, "booting": true,
 	"postbooting": true, "configuring": true, "installing": true, "": true}
 
+// told are those that come from the node itself: it has begun, and will say when it is done.
+var told = map[string]bool{"netbooting": true, "booting": true, "postbooting": true, "configuring": true, "installing": true}
+
 // checking makes a node ready that is back.
 func (j *judge) checking(n *Node, at *At) {
 	live, up, read := j.live(n, at.Since, often)
@@ -922,13 +969,13 @@ func (j *judge) checking(n *Node, at *At) {
 	switch {
 	case !read:
 		return
-	case !up:
-		if waited > j.p.PostTimeout {
+	case !up: // One answer can be lost, and before that something else can have taken long.
+		if j.now.Sub(latest(j.began(at), at.Did[Prepare].At)) > j.p.PostTimeout {
 			j.goes(n, Failed, "", task.Why{Code: reason.Silent})
 		}
 		return
-	case n.ToID != "" && live.ID != n.ToID:
-		j.goes(n, Failed, "", task.Why{Code: reason.Runs, About: live.Image})
+	case j.other(n, live) != nil:
+		j.goes(n, Failed, "", *j.other(n, live))
 		return
 	case live.BootID != at.Boots: // It has restarted by itself, and what was done to it is gone.
 		j.recheck(n, at, live.BootID)
@@ -937,7 +984,7 @@ func (j *judge) checking(n *Node, at *At) {
 	if j.p.scheduled(n) { // Nobody took a node out that was switched on by hand.
 		q, ok := j.queue(n, latest(at.Since, at.Did[Out].At))
 		if !ok {
-			if waited > mute {
+			if j.deaf(n, mute) {
 				j.goes(n, Failed, "", task.Why{Code: reason.QueueSilent})
 			}
 			return
@@ -954,8 +1001,18 @@ func (j *judge) checking(n *Node, at *At) {
 	}
 	// xCAT's own scripts come first: ssh answers long before they have ended.
 	s := j.w.Nodes[n.Name]
-	if at.Back && !j.p.NoStatus && (under[s.Status] || s.StatusAt == n.StatusAt) && waited <= j.p.PostTimeout {
-		return
+	if at.Back && !j.p.NoStatus {
+		switch heard := s.StatusAt != n.StatusAt; {
+		case heard && s.Status == "failed" && !j.p.AnyPosts:
+			j.goes(n, Failed, "", task.Why{Code: reason.BootFailed})
+			return
+		case heard && !under[s.Status]:
+		case waited <= j.p.PostTimeout:
+			return
+		case heard && told[s.Status] && !j.p.AnyPosts: // Of the others nothing was heard, which says nothing about them.
+			j.goes(n, Failed, "", task.Why{Code: reason.PostsLate, About: s.Status})
+			return
+		}
 	}
 	switch did := at.Did[Prepare]; {
 	case did.Times == 0:
@@ -979,6 +1036,10 @@ func (j *judge) recheck(n *Node, at *At, boot string) {
 	j.from(n, Checking, boot)
 }
 
+// Bad reports whether a node goes back as something that did not work before, and that
+// nothing was done about.
+func (at *At) Bad() bool { return at.Was != "" && at.Then != Ready }
+
 // returning gives a node back to the scheduler and looks whether that has it.
 func (j *judge) returning(n *Node, at *At) {
 	then := func() { j.goes(n, at.Then, "", at.Why) }
@@ -1000,12 +1061,12 @@ func (j *judge) returning(n *Node, at *At) {
 	q, ok := j.queue(n, latest(j.began(at), did.At))
 	switch {
 	case !ok:
-		if waited > mute {
+		if j.deaf(n, mute) {
 			j.goes(n, Failed, "", task.Why{Code: reason.QueueSilent})
 		}
 	case q.Marked() == j.p.Task && at.Then == Ready && !j.p.Back:
 		then() // The site gives its nodes back by itself.
-	case q.Marked() == j.p.Task && q.Unfit():
+	case q.Marked() == j.p.Task && q.Unfit() && !at.Bad():
 		j.goes(n, Failed, "", task.Why{Code: reason.LowReg, About: q.State})
 	case q.Marked() == j.p.Task:
 		switch now, _ := j.again(did); {
@@ -1180,7 +1241,7 @@ func (j *judge) served(n *Node) bool {
 	answers, whole := len(all) == 0, true
 	for _, name := range all {
 		s, did := j.w.Servers[name], j.r.Copied[copyKey(name, n.To)]
-		old := j.now.Sub(s.At)
+		old := j.now.Sub(latest(s.At, s.Came))
 		ok := !s.At.IsZero() && s.At.After(did.At) && old <= seldom+recent
 		if (!ok || old >= seldom) && !slices.Contains(j.reads[Serving], name) {
 			j.reads[Serving] = append(j.reads[Serving], name)
@@ -1309,7 +1370,15 @@ func (j *judge) take(n *Node) bool {
 		j.goes(n, Skipped, "", task.Why{Code: reason.DownByHand, About: q.Words()})
 		return false
 	}
-	j.goes(n, Draining, "", task.Why{})
+	var why task.Why
+	was := q.Was()
+	if q.Marked() == j.p.Task { // It is what it was when this one took it.
+		was = j.r.Nodes[n.Name].Was
+	}
+	if was != "" {
+		why = task.Why{Code: reason.WasOut, About: was}
+	}
+	j.goes(n, Draining, "", why)
 	return true
 }
 
@@ -1348,12 +1417,24 @@ func (j *judge) batch(nodes []*Node, most int) {
 	}
 }
 
+// hand reports whether only nodes are left that keep working. Then some of those go first:
+// no other can say anything about the image.
+func (j *judge) hand() bool {
+	for i := range j.p.Nodes {
+		n := &j.p.Nodes[i]
+		if !j.p.works(n) && !slices.Contains([]State{Skipped, Failed, Held}, j.r.Nodes[n.Name].State) {
+			return false
+		}
+	}
+	return len(j.p.Nodes) > 0
+}
+
 // canaries has the first nodes go, and others in the place of those that cannot.
 func (j *judge) canaries() {
 	var ready, active, left int
 	open := map[string]bool{} // The kinds of nodes of which none is on its way or ready.
 	had := map[string]bool{}
-	hand := j.p.allWork()
+	hand := j.hand()
 	for i := range j.p.Nodes {
 		n := &j.p.Nodes[i]
 		if j.p.works(n) && !hand {
@@ -1566,7 +1647,7 @@ func (j *judge) phase() {
 		j.end(Done, e)
 	case j.r.Phase == Stopping:
 		j.end(Stopped, task.Event{What: task.Turns, To: string(Paused), Code: j.r.Why.Code, About: j.r.Why.About})
-	case held > 0 && (waiting == 0 || j.r.Phase == Canary && j.p.allWork()):
+	case held > 0 && (waiting == 0 || j.r.Phase == Canary && j.hand()):
 		j.end(Stopped, task.Event{What: task.Turns, To: string(Resting)})
 	}
 }

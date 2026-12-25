@@ -27,12 +27,13 @@ Each node goes through these by itself, and the next one takes its place as soon
 | `assigning` | `nodeset` | the tables of xCAT, the boot file, and the kernel that the node will load |
 | `leaving` | the [steps](settings.md#steps) that your site has for a node before it goes down | |
 | `booting` | the BMC is told to start it from the network | the node says that it is in another boot |
-| `checking` | it is asked what it runs, then the steps of its profile | the `IMAGEUUID` of the image, xCAT's status, each step |
+| `checking` | it is asked what it runs, then the steps of its profile | the `IMAGEUUID` of the image, that xCAT's postscripts have ended well, each step |
 | `returning` | it is given back to Slurm | Slurm takes it, and `slurmd` runs on it |
 | `ready` | | |
 
-A node that comes back with the old image, or without its filesystem, is no success: it stays out of Slurm and is shown
-as failed, with the step and the last words of it.
+A node that comes back with the old image, from its disk, or without its filesystem is no success: it stays out of Slurm
+and is shown as failed, with the step and the last words of it. The same holds for one on which a postscript of xCAT's
+has failed, unless you set [`ignore_postscripts`](settings.md#rollout).
 
 Nodes that run the image already are left alone, so giving a whole group its image again changes only those that have
 strayed. `--again` restarts them, too.
@@ -83,6 +84,8 @@ seen to the end. Nodes that did not answer before it began come last, and do not
 
 - A node is taken out of Slurm and gets no new jobs. Those on it are waited for, a day at the most
   ([`drain_wait`](settings.md#scheduler)). When they last longer, the node goes back to Slurm as it was.
+- A node that Slurm had down, or that an earlier task has left out, is taken as well: a restart is what it may need. If
+  it goes back without one, after `pause` or `abort` for example, it is out again for the reason that it had.
 - Right before a node is restarted, Slurm is asked once more. If there is a job on it, or somebody has given it back,
   it is not restarted.
 - `--now 16` ends the jobs in place of waiting for them. It has to be the number of nodes that have some, so that a
@@ -140,7 +143,8 @@ Whatever takes a while is a task with a number. It goes on when you close the te
 | `xcat-tower locks` | the nodes that tasks have for themselves |
 
 Two tasks never have the same node. The second one ends with exit status 5 and says who has it, or waits with
-`--lock-wait 10m`.
+`--lock-wait 10m`. When it is its turn, it looks at the nodes once more: the first task can have given them the same image,
+and `--now` has to be right for the jobs that there are by then. What has changed in the plan is shown.
 
 If the first nodes have failed, `resume` tries another one first. `resume --skip-canary` has all the others follow.
 
@@ -158,7 +162,8 @@ xcat-tower recover                      # nodes that have restarted by themselve
   terminal you type how many there are, and `--expect 40` is that number in a script.
 - **on** makes them ready again and gives them back to Slurm, also when somebody else has switched them on meanwhile.
 - **recover** is for nodes that a power cut or a crash has restarted. Slurm has them down with a reason of its own. It
-  takes them through the steps and gives them back. Nodes that somebody keeps out stay out.
+  takes them through the steps and gives them back. Nodes that somebody keeps out stay out, and so do those that came up
+  with the wrong image: `retry` or `power reboot` is for them.
 - `xcat-tower ready NODES` takes nodes through their steps and tells Slurm nothing.
 
 ## Nodes that somebody has to switch on

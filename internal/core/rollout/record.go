@@ -69,6 +69,7 @@ type At struct {
 	Back   bool   // It has been restarted since the task began, by whomever.
 	Tries  int    // How often somebody gave it back to the scheduler on its way.
 	Checks int    // How often it began to be made ready since it was told to restart.
+	Was    string // Why the scheduler gave it no jobs before the task took it, or "". It goes back like that.
 }
 
 // Run is where a task is, by what is written down.
@@ -239,6 +240,10 @@ func (r *Run) goes(n *Node, at *At, e task.Event) {
 	case Waiting:
 		if at.In, at.Left = false, false; e.Code == reason.GivenBack {
 			at.Tries++
+		}
+	case Draining:
+		if at.Was = ""; e.Code == reason.WasOut {
+			at.Was = e.About
 		}
 	case Assigning:
 		at.In, at.Had = true, e.Had[n.Name]

@@ -438,6 +438,11 @@ func (s *Site) Back(ctx context.Context, nodes []*rollout.Node) map[string]error
 	return s.renamed(nodes, func(all []string) map[string]error { return s.On.Slurm.Back(ctx, all) })
 }
 
+// Restore has them out again as they were.
+func (s *Site) Restore(ctx context.Context, nodes []*rollout.Node, words string) map[string]error {
+	return s.renamed(nodes, func(all []string) map[string]error { return s.On.Slurm.Restore(ctx, all, words) })
+}
+
 // Assign gives nodes an osimage, when that is still the one that it was.
 func (s *Site) Assign(ctx context.Context, nodes []*rollout.Node, image string, fresh bool) map[string]error {
 	images, err := s.images(ctx)
@@ -592,6 +597,14 @@ func (s *Site) custom(ctx context.Context, nodes []Start, p settings.Power) map[
 		for n, err := range failed { // They were not told to restart, for certain.
 			failed[n] = reason.New(reason.Refused, err.Error())
 		}
+	} else {
+		var some []xcat.Target
+		for _, n := range nodes {
+			if !n.Disk && xcat.Told(n.Mgt) {
+				some = append(some, xcat.Target{Name: n.Name, Mgt: n.Mgt, UEFI: n.UEFI})
+			}
+		}
+		maps.Copy(failed, s.On.XCAT.FromNet(ctx, some))
 	}
 	order(p.Reboot, func(n Start) bool { return fact.Is(n.On, true) })
 	order(p.On, func(n Start) bool { return !fact.Is(n.On, true) })
@@ -599,33 +612,26 @@ func (s *Site) custom(ctx context.Context, nodes []Start, p settings.Power) map[
 }
 
 // Leave makes nodes ready to go down.
-func (s *Site) Leave(ctx context.Context, nodes []*rollout.Node) map[string]error {
-	return s.walk(ctx, nodes, func(p settings.Profile) []string { return p.Leave })
+func (s *Site) Leave(ctx context.Context, nodes []*rollout.Node, came func([]string, error)) {
+	s.walk(ctx, nodes, func(p settings.Profile) []string { return p.Leave }, came)
 }
 
 // Prepare makes nodes ready to work.
-func (s *Site) Prepare(ctx context.Context, nodes []*rollout.Node) map[string]error {
-	return s.walk(ctx, nodes, func(p settings.Profile) []string { return p.Steps })
+func (s *Site) Prepare(ctx context.Context, nodes []*rollout.Node, came func([]string, error)) {
+	s.walk(ctx, nodes, func(p settings.Profile) []string { return p.Steps }, came)
 }
 
-func (s *Site) walk(ctx context.Context, nodes []*rollout.Node, steps func(settings.Profile) []string) map[string]error {
+func (s *Site) walk(ctx context.Context, nodes []*rollout.Node, steps func(settings.Profile) []string, came func([]string, error)) {
 	of := map[string][]string{}
 	for _, n := range nodes {
 		of[n.Profile] = append(of[n.Profile], n.Name)
 	}
-	failed := map[string]error{}
-	var mu sync.Mutex
+	crew := s.steps()
 	var wg sync.WaitGroup
 	for profile, some := range of {
-		wg.Go(func() {
-			got := s.steps().Do(ctx, some, steps(s.On.Files.Profile[profile]))
-			mu.Lock()
-			defer mu.Unlock()
-			maps.Copy(failed, got)
-		})
+		wg.Go(func() { crew.Do(ctx, some, steps(s.On.Files.Profile[profile]), came) })
 	}
 	wg.Wait()
-	return failed
 }
 
 // Hook runs the hooks for a time. An error is one that has to be known: where a hook

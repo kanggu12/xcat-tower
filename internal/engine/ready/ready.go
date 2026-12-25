@@ -59,33 +59,30 @@ type Crew struct {
 	log   sync.Mutex
 }
 
-// Do takes nodes through steps, each at its own pace: one that hangs holds up no other. It
-// returns where and why those stopped that did not come through.
-func (c *Crew) Do(ctx context.Context, nodes, steps []string) map[string]error {
-	w := &walk{Crew: c, ctx: ctx, steps: steps, failed: map[string]error{}}
+// Do takes nodes through steps, each at its own pace: one that hangs holds up no other. came
+// is given each node once, as soon as it has come through, or with where and why it stopped.
+// It can be called from several sides at the same time.
+func (c *Crew) Do(ctx context.Context, nodes, steps []string, came func(nodes []string, why error)) {
+	w := &walk{Crew: c, ctx: ctx, steps: steps, came: came}
 	w.from(nodes, 0)
 	w.wg.Wait()
-	return w.failed
 }
 
 type walk struct {
 	*Crew
-	ctx    context.Context
-	steps  []string
-	wg     sync.WaitGroup
-	fails  sync.Mutex
-	failed map[string]error
-}
-
-func (w *walk) fail(node string, why error) {
-	w.fails.Lock()
-	defer w.fails.Unlock()
-	w.failed[node] = why
+	ctx   context.Context
+	steps []string
+	came  func(nodes []string, why error)
+	wg    sync.WaitGroup
 }
 
 // from has nodes go on with a step.
 func (w *walk) from(nodes []string, i int) {
-	if i == len(w.steps) || len(nodes) == 0 {
+	if len(nodes) == 0 {
+		return
+	}
+	if i == len(w.steps) {
+		w.came(nodes, nil)
 		return
 	}
 	name := w.steps[i]
@@ -100,7 +97,7 @@ func (w *walk) from(nodes []string, i int) {
 				w.from(passed, i+1)
 			}, func(node string, why error) {
 				d.out(1)
-				w.fail(node, why)
+				w.came([]string{node}, why)
 			})
 		})
 	}

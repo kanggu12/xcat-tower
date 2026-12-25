@@ -136,7 +136,7 @@ func TestStart(t *testing.T) {
 		"rsetboot cn1,cn3,cn4,o1 net":  {"cn1: Network\no1: Network\ncn4: BIOS default\n", "cn3: [mn01]: Error: timeout\n", 1},
 		"rsetboot cn2 net -u":          {"cn2: Network\n", "", 0},
 		"rnetboot h1":                  {"h1: Success\n", "", 0},
-		"rpower cn1,o1,cn2,k1,d1 boot": {"cn1: reset\no1: reset\nk1: on\nd1: reset\n", "cn2: [mn01]: Error: timeout\n", 1},
+		"rpower cn1,cn2,o1,k1,d1 boot": {"cn1: reset\no1: reset\nk1: on\nd1: reset\n", "cn2: [mn01]: Error: timeout\n", 1},
 	}}
 	x := &XCAT{Root: "/opt/xcat", Run: d}
 	got := x.Start(t.Context(), []Target{{"cn1", "ipmi", false, false}, {"cn2", "ipmi", true, false}, {"cn3", "ipmi", false, false}, {"cn4", "ipmi", false, false},

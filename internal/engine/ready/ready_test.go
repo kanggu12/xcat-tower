@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -90,9 +91,30 @@ func crew(up ...string) (*Crew, *cluster) {
 	return &Crew{Nodes: c, Steps: steps, Pace: 5 * time.Millisecond}, c
 }
 
+// through takes nodes through steps, and returns why those stopped that did not come through.
+func through(c *Crew, ctx context.Context, nodes, steps []string) map[string]error {
+	var mu sync.Mutex
+	came, failed := map[string]int{}, map[string]error{}
+	c.Do(ctx, nodes, steps, func(some []string, why error) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, n := range some {
+			if came[n]++; why != nil {
+				failed[n] = why
+			}
+		}
+	})
+	for _, n := range nodes {
+		if came[n] != 1 {
+			failed[n] = fmt.Errorf("told %d times", came[n])
+		}
+	}
+	return failed
+}
+
 func TestAStepIsTakenWhereItIsNeeded(t *testing.T) {
 	w, c := crew("n1 gpfs", "n1 slurmd", "n2 slurmd")
-	if got := w.Do(t.Context(), []string{"n1", "n2", "n3"}, []string{"gpfs", "slurmd"}); len(got) != 0 {
+	if got := through(w, t.Context(), []string{"n1", "n2", "n3"}, []string{"gpfs", "slurmd"}); len(got) != 0 {
 		t.Errorf("got %v", got)
 	}
 	for line, want := range map[string]int{"n1 start gpfs": 0, "n1 start slurmd": 0, "n2 start gpfs": 1, "n2 start slurmd": 0, "n3 start gpfs": 1, "n3 start slurmd": 1, "n2 check gpfs": 2} {
@@ -111,7 +133,7 @@ func TestWhatACommandSaysDoesNotCount(t *testing.T) {
 	c.odd = func(node, line string) (fact.Of[xcat.Answer], bool) {
 		return fact.Some(xcat.Answer{}), node == "n1" && line == "start gpfs"
 	}
-	got := w.Do(t.Context(), []string{"n1", "n2"}, []string{"gpfs", "slurmd"})
+	got := through(w, t.Context(), []string{"n1", "n2"}, []string{"gpfs", "slurmd"})
 	var r *reason.Reason
 	if len(got) != 1 || !errors.As(got["n1"], &r) || r.Code != reason.NotReady || r.About != "gpfs: gpfs is down" {
 		t.Errorf("got %v", got)
@@ -126,7 +148,7 @@ func TestACommandThatFails(t *testing.T) {
 	c.odd = func(_, line string) (fact.Of[xcat.Answer], bool) {
 		return fact.Some(xcat.Answer{Exit: 1, Said: []string{"mmstartup: no license", ""}}), line == "start gpfs"
 	}
-	if got := w.Do(t.Context(), []string{"n1"}, []string{"gpfs"}); len(got) != 1 || got["n1"].Error() != "not-ready: gpfs: mmstartup: no license" {
+	if got := through(w, t.Context(), []string{"n1"}, []string{"gpfs"}); len(got) != 1 || got["n1"].Error() != "not-ready: gpfs: mmstartup: no license" {
 		t.Errorf("got %v", got)
 	}
 	if c.count("n1 start gpfs") != 3 {
@@ -144,11 +166,11 @@ func TestACheckWithoutAnAnswer(t *testing.T) {
 			asked++
 			return a, asked < 4
 		}
-		if got := w.Do(t.Context(), []string{"n1"}, []string{"gpfs"}); len(got) != 0 || c.count("n1 start gpfs") != 0 || asked != 4 {
+		if got := through(w, t.Context(), []string{"n1"}, []string{"gpfs"}); len(got) != 0 || c.count("n1 start gpfs") != 0 || asked != 4 {
 			t.Errorf("%s: got %v after %q", name, got, c.calls)
 		}
 		c.odd = func(string, string) (fact.Of[xcat.Answer], bool) { return a, true }
-		if got := w.Do(t.Context(), []string{"n1"}, []string{"gpfs"}); len(got) != 1 || c.count("n1 start gpfs") != 0 {
+		if got := through(w, t.Context(), []string{"n1"}, []string{"gpfs"}); len(got) != 1 || c.count("n1 start gpfs") != 0 {
 			t.Errorf("%s: got %v after %q", name, got, c.calls)
 		}
 	}
@@ -162,7 +184,7 @@ func TestEachAtItsOwnPace(t *testing.T) {
 	w.Steps["gpfs"] = s
 	done := make(chan map[string]error)
 	began := time.Now()
-	go func() { done <- w.Do(t.Context(), []string{"n1", "n2", "n3"}, []string{"gpfs", "slurmd"}) }()
+	go func() { done <- through(w, t.Context(), []string{"n1", "n2", "n3"}, []string{"gpfs", "slurmd"}) }()
 	for c.count("n3 check slurmd") < 2 {
 		if time.Since(began) > 200*time.Millisecond {
 			t.Fatal("n3 waits for n1")
@@ -187,7 +209,7 @@ func TestOnlySoManyAtATime(t *testing.T) {
 			for i := range 10 {
 				names = append(names, group+string(rune('0'+i)))
 			}
-			if got := w.Do(t.Context(), names, []string{"gpfs", "slurmd"}); len(got) != 0 {
+			if got := through(w, t.Context(), names, []string{"gpfs", "slurmd"}); len(got) != 0 {
 				t.Errorf("got %v", got)
 			}
 		})
@@ -222,7 +244,7 @@ func TestACommandHere(t *testing.T) {
 	s := w.Steps["gpfs"]
 	s.Run, s.Here = "", []string{"license", "--ssh={ssh_options}", "{ssh_options}", "{nodes}"}
 	w.Steps["gpfs"] = s
-	if got := w.Do(t.Context(), []string{"n1", "n2", "n3"}, []string{"gpfs"}); len(got) != 0 {
+	if got := through(w, t.Context(), []string{"n1", "n2", "n3"}, []string{"gpfs"}); len(got) != 0 {
 		t.Errorf("got %v", got)
 	}
 	if len(h.args) != 1 || !slices.Equal(h.args[0], []string{"license", "--ssh=-F /etc/ssh/nodes", "-F", "/etc/ssh/nodes", "n2,n3"}) {
@@ -240,7 +262,7 @@ func TestStopped(t *testing.T) {
 	w.Steps["gpfs"] = s
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 	defer cancel()
-	if got := w.Do(ctx, []string{"n1", "n2"}, []string{"gpfs"}); len(got) != 2 || got["n1"].Error() != "stopped" {
+	if got := through(w, ctx, []string{"n1", "n2"}, []string{"gpfs"}); len(got) != 2 || got["n1"].Error() != "stopped" {
 		t.Errorf("got %v after %q", got, c.calls)
 	}
 }

@@ -81,25 +81,49 @@ func Starts(mgt string) bool { return starts[mgt] != never }
 func (x *XCAT) Start(ctx context.Context, nodes []Target) map[string]error {
 	failed := map[string]error{}
 	kinds := map[start][]string{}
+	var told []Target
+	for _, n := range nodes {
+		switch how := starts[n.Mgt]; {
+		case how == never:
+			failed[n.Name] = fmt.Errorf("xCAT has no way to start a node with mgt=%s from the network", n.Mgt)
+		case n.Disk:
+			kinds[always] = append(kinds[always], n.Name)
+		case how == byBMC:
+			told = append(told, n)
+		default:
+			kinds[how] = append(kinds[how], n.Name)
+		}
+	}
+	maps.Copy(failed, x.FromNet(ctx, told))
+	for _, n := range told {
+		if failed[n.Name] == nil {
+			kinds[byBMC] = append(kinds[byBMC], n.Name)
+		}
+	}
+	if names := kinds[byHMC]; len(names) > 0 {
+		_, bad := x.change(ctx, assigning, names, "rnetboot")
+		maps.Copy(failed, open(bad, "rnetboot"))
+	}
+	if names := slices.Concat(kinds[byBMC], kinds[always]); len(names) > 0 {
+		_, bad := x.change(ctx, powering, names, "rpower", "boot")
+		maps.Copy(failed, open(bad, "rpower"))
+	}
+	return failed
+}
+
+// Told reports whether the BMC of a node with this mgt has to be told to start it from the
+// network.
+func Told(mgt string) bool { return starts[mgt] == byBMC }
+
+// FromNet has the BMCs of nodes start them from the network the next time. It returns why it
+// did not work, for those nodes: they would start from their disk, or from what their BIOS
+// has first.
+func (x *XCAT) FromNet(ctx context.Context, nodes []Target) map[string]error {
+	failed := map[string]error{}
 	for _, uefi := range []bool{false, true} {
 		var names []string
 		for _, n := range nodes {
-			how := starts[n.Mgt]
-			switch {
-			case how == never:
-				if !uefi {
-					failed[n.Name] = fmt.Errorf("xCAT has no way to start a node with mgt=%s from the network", n.Mgt)
-				}
-			case n.Disk:
-				if !uefi {
-					kinds[always] = append(kinds[always], n.Name)
-				}
-			case how != byBMC:
-				if !uefi {
-					kinds[how] = append(kinds[how], n.Name)
-				}
-			// OpenBMC has no such option.
-			case uefi == (n.UEFI && n.Mgt == "ipmi"):
+			if uefi == (n.UEFI && n.Mgt == "ipmi") { // OpenBMC has no such option.
 				names = append(names, n.Name)
 			}
 		}
@@ -112,8 +136,6 @@ func (x *XCAT) Start(ctx context.Context, nodes []Target) map[string]error {
 		}
 		said, bad := x.change(ctx, powering, names, "rsetboot", args...)
 		for _, n := range names {
-			// A node that was not set would start from its disk, or from what its BIOS
-			// has first.
 			var late *reason.Reason
 			switch {
 			case errors.As(bad[n], &late) && late.Code == reason.TooSlow: // It was not told to restart, for certain.
@@ -122,18 +144,8 @@ func (x *XCAT) Start(ctx context.Context, nodes []Target) map[string]error {
 				failed[n] = bad[n]
 			case !slices.Contains(said[n], "Network"):
 				failed[n] = reason.New(reason.Refused, fmt.Sprintf("rsetboot says %q", strings.Join(said[n], " ")))
-			default:
-				kinds[byBMC] = append(kinds[byBMC], n)
 			}
 		}
-	}
-	if names := kinds[byHMC]; len(names) > 0 {
-		_, bad := x.change(ctx, assigning, names, "rnetboot")
-		maps.Copy(failed, open(bad, "rnetboot"))
-	}
-	if names := slices.Concat(kinds[byBMC], kinds[always]); len(names) > 0 {
-		_, bad := x.change(ctx, powering, names, "rpower", "boot")
-		maps.Copy(failed, open(bad, "rpower"))
 	}
 	return failed
 }

@@ -278,6 +278,20 @@ func TestWhoIsDeployed(t *testing.T) {
 	_, got, _ = s.make(t, want(task.Assign, "new"))
 	is(t, got[:6], "n01 to=new outside", "n03 to=new outside", "n04 to=new by-hand outside", "n05 to=new by-hand outside", "n07 to=new outside", "n08 to=new outside")
 	is(t, got[7:9], "n02: already", "n06: already")
+	// One that a task has left out runs the right image and does not work. Where nodes stay
+	// out until the site gives them back, that is another matter.
+	s = newScene()
+	marked := func(n *look.Node) {
+		n.Queue = fact.Some(queue.Node{State: "IDLE+DRAIN", Reason: "xcat-tower t3: deploy [root@now]", Jobs: fact.Some(0)})
+	}
+	s.add("n01", "new", "new", marked)
+	s.add("n02", "new", "new", marked)
+	s.add("n03", "old", "new", nil)
+	s.p.Ready = func(task, node string) bool { return task == "t3" && node == "n02" }
+	_, got, _ = s.make(t, want(task.Deploy, "new"))
+	is(t, got, "n01 to=new again", "n03 to=new", "n02: already")
+	_, got, _ = s.make(t, want(task.Assign, "new"))
+	is(t, got, "n01: already", "n02: already", "n03: has-it")
 }
 
 func TestImagesThatCannotBeUsed(t *testing.T) {
@@ -375,11 +389,15 @@ func TestWhoIsRecovered(t *testing.T) {
 	s.add("n5", "old", "old", in("DOWN", "bad fan [ann@now]"))
 	s.add("n6", "old", "old", in("IDLE+DRAIN", "xcat-tower t9: deploy [root@now]"))
 	s.add("n7", "", "old", in("DOWN", "Not responding"))
+	s.add("n8", "old", "new", func(n *look.Node) { // Steps do not make it run its image.
+		in("IDLE+DRAIN", "xcat-tower t3: deploy [root@now]")(n)
+		n.State, n.Why = state.Different, reason.New(reason.Runs, "old")
+	})
 	p, got, err := s.make(t, want(task.Recover, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
-	is(t, got, "n2 to=old", "n3 to=old", "n1: works", "n4: kept-out: bad fan", "n5: kept-out: bad fan", "n6: in-task: t9", "n7: is-off")
+	is(t, got, "n2 to=old", "n3 to=old", "n1: works", "n4: kept-out: bad fan", "n5: kept-out: bad fan", "n6: in-task: t9", "n7: is-off", "n8: runs: old")
 	if p.Assign || p.Boot || p.Off || !p.Drain || !p.Back {
 		t.Errorf("got %+v", p.Plan)
 	}

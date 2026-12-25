@@ -69,7 +69,8 @@ type server struct {
 // event is something that comes to its end at a time.
 type event struct {
 	at    time.Time
-	owner int // The process that has begun it. Its result is written down only by that one.
+	begun time.Time // When it was made to take longer.
+	owner int       // The process that has begun it. Its result is written down only by that one.
 	do    func() (note *task.Event)
 	work  *Work
 	read  *Read
@@ -112,6 +113,8 @@ type world struct {
 	// How rough it is: the chance of each, for a thousand steps.
 	chaos map[string]float64
 	// What is looked at on the way.
+	// slow has what is begun take longer: how long, or 0 for as long as it does.
+	slow     func(work *Work, read *Read) time.Duration
 	restarts map[string]int
 	cuts     map[string]bool // The nodes whose jobs somebody has said may be ended.
 	went     map[string]bool // The nodes that were taken, and not let go again.
@@ -291,12 +294,14 @@ func (w *world) before(e task.Event) {
 				break // Nobody can know that yet.
 			}
 			if w.plan.Off {
-				if m.up || m.power && m.bmc {
+				// Whether it is on is asked for less often than what it says itself.
+				if (m.up || m.power && m.bmc) && w.now.Sub(m.crashed) > seldom+recent+10*time.Second {
 					w.fail("%s is said to be off, and is not", name)
 				}
 				break
 			}
-			if m.runs != n.To && w.plan.Boot || !m.up || !m.mounted && (m.ours || !m.crashed.IsZero() && w.plan.Boot) {
+			// One that runs its image already is only assigned it. What it does otherwise is not looked after.
+			if m.runs != n.To && w.plan.Boot || !m.up || !m.mounted && (m.ours || !m.crashed.IsZero() && w.plan.Boot && !n.Stay) {
 				w.fail("%s is ready and runs %s, up %v, mounted %v", name, m.runs, m.up, m.mounted)
 			}
 			if w.plan.scheduled(n) && w.plan.Back && m.drain && strings.HasPrefix(m.reason, "xcat-tower t47") {
@@ -338,7 +343,11 @@ func (w *world) after(e task.Event) {
 		for i := range w.plan.Nodes {
 			if n := &w.plan.Nodes[i]; w.run.Nodes[n.Name].In && !w.plan.works(n) {
 				for _, s := range n.Servers {
-					if at[s]++; at[s] > w.plan.ServerFanout && w.run.Passed {
+					new := slices.ContainsFunc(e.Nodes, func(name string) bool {
+						n := w.run.plan[name]
+						return !w.plan.works(n) && slices.Contains(n.Servers, s)
+					})
+					if at[s]++; at[s] > w.plan.ServerFanout && w.run.Passed && new {
 						w.fail("%d nodes are on their way behind %s", at[s], s)
 					}
 				}
@@ -366,6 +375,14 @@ func (w *world) after(e task.Event) {
 func (w *world) step(d time.Duration) {
 	w.now = w.now.Add(d)
 	w.happen()
+	if w.slow != nil {
+		for _, e := range w.pending {
+			if d := w.slow(e.work, e.read); d > 0 && e.begun.IsZero() {
+				e.begun = w.now
+				e.at = w.now.Add(d)
+			}
+		}
+	}
 	// What ends now, in the order it was begun.
 	var later []*event
 	due := w.pending
@@ -669,6 +686,12 @@ func (w *world) done(k Work, name string, broken bool) task.Why {
 			return no(reason.Other)
 		}
 		if k.Verb == Return {
+			if at := w.run.Nodes[name]; at.Bad() {
+				if strings.HasPrefix(m.reason, "xcat-tower t47") {
+					m.drain, m.reason = queue.Ours(at.Was), at.Was+" [root@now]"
+				}
+				return task.Why{}
+			}
 			// The program looks right before it does this.
 			if m.unfit || !strings.HasPrefix(m.reason, "xcat-tower") {
 				return no(reason.LowReg)
@@ -807,13 +830,13 @@ func (w *world) read(r Read) {
 			s := w.seen[name]
 			switch r.What {
 			case Queue:
-				s.Queue, s.QueueAt, s.QueueOff = g.Queue, began, off(s.QueueOff, g.Queue.Known())
+				s.Queue, s.QueueAt, s.QueueCame, s.QueueOff = g.Queue, began, w.now, off(s.QueueOff, g.Queue.Known())
 			case Live:
-				s.Live, s.LiveAt, s.Status, s.StatusAt = g.Live, began, g.Status, g.StatusAt
+				s.Live, s.LiveAt, s.LiveCame, s.Status, s.StatusAt = g.Live, began, w.now, g.Status, g.StatusAt
 			case Placing:
-				s.Placed, s.PlacedAt, s.PlacedOff = g.Placed, began, off(s.PlacedOff, g.Placed.Assigned.Known())
+				s.Placed, s.PlacedAt, s.PlacedCame, s.PlacedOff = g.Placed, began, w.now, off(s.PlacedOff, g.Placed.Assigned.Known())
 			case Power:
-				s.Power, s.PowerAt = g.Power, began
+				s.Power, s.PowerAt, s.PowerCame = g.Power, began, w.now
 			}
 			w.seen[name] = s
 		}
@@ -844,6 +867,7 @@ func (w *world) serving(r Read) {
 	}
 	w.pending = append(w.pending, &event{at: w.now.Add(takes), owner: w.owner, read: &r, do: func() *task.Event {
 		for name, is := range got {
+			is.Came = w.now
 			was := w.known[name]
 			switch is.Back = was.Back; {
 			case is.Why == nil && !was.Off.IsZero():
@@ -929,7 +953,7 @@ func (w *world) rest() {
 			slices.ContainsFunc(w.starts(n), func(i string) bool { return i != n.Had }) {
 			w.fail("%s is %s, and would start %v", name, at.State, w.starts(n))
 		}
-		ours := m.drain && strings.HasPrefix(m.reason, "xcat-tower")
+		ours := m.drain && strings.HasPrefix(m.reason, "xcat-tower t47")
 		if ours && at.State != Failed && (at.State != Ready || w.plan.Back) {
 			w.fail("%s is %s and still out of the scheduler: %s", name, at.State, m.reason)
 		}

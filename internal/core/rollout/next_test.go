@@ -1,14 +1,18 @@
 package rollout
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/kanggu12/xcat-tower/internal/core/fact"
 	"github.com/kanggu12/xcat-tower/internal/core/reason"
+	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
 )
 
@@ -449,6 +453,166 @@ func TestAbortBeforeItWasTold(t *testing.T) {
 		}
 	}
 }
+
+// A node that did not work when the task took it is no better for having been taken. When
+// nothing is done to it, it is out again for the reason of before.
+func TestANodeGoesBackAsItWas(t *testing.T) {
+	for _, c := range []struct {
+		was  string
+		down bool
+	}{{"xcat-tower t40: deploy", false}, {"Node unexpectedly rebooted", true}} {
+		for _, ask := range []string{Pause, Abort} {
+			w := newWorld(t, 8, plan(3))
+			m := w.nodes["n001"]
+			m.mounted, m.drain, m.down, m.reason = false, !c.down, c.down, c.was+" [root@now]"
+			w.start("")
+			for !strings.Contains(m.reason, "t47") {
+				w.step(time.Second)
+			}
+			w.ask(ask)
+			w.till(time.Hour)
+			if at := w.run.Nodes["n001"]; at.State != Waiting || m.drain == c.down || m.down != c.down || m.reason != c.was+" [root@now]" || w.restarts["n001"] != 0 {
+				t.Fatalf("%s, %s: %s, out %v, down %v, for %q", c.was, ask, at.State, m.drain, m.down, m.reason)
+			}
+			if ask == Abort {
+				continue
+			}
+			w.start(Resume) // It is restarted and made ready, and then it is in service.
+			w.till(3 * time.Hour)
+			w.want(task.OK, Window, map[State]int{Ready: 3})
+			if m.drain || m.down || !m.mounted {
+				t.Errorf("%s: %+v", c.was, m)
+			}
+		}
+	}
+}
+
+// The only node that would restart cannot, and the others are only assigned the image.
+func TestOnlyThoseByHandAreLeft(t *testing.T) {
+	p := plan(6)
+	for i := range p.Nodes[1:] {
+		p.Nodes[i+1].ByHand = true
+	}
+	w := newWorld(t, 8, p)
+	w.nodes["n001"].down, w.nodes["n001"].reason = true, "smells [root@now]"
+	w.start("")
+	w.till(time.Hour)
+	w.want("", Resting, map[State]int{Skipped: 1, Held: 1, Waiting: 4}) // One goes first, as ever.
+}
+
+// The machine was down for hours, just after something was written down. What was not looked
+// at since says nothing about a node.
+func TestAGap(t *testing.T) {
+	for _, state := range []State{Booting, Checking, Returning} {
+		w := newWorld(t, 8, plan(1))
+		w.start("")
+		for w.run.Nodes["n001"].State != state {
+			w.step(time.Second)
+		}
+		w.kill()
+		w.pending = nil // It has not come to that.
+		for range 120 {
+			w.step(time.Second)
+		}
+		w.now = w.now.Add(2 * time.Hour)
+		w.start("")
+		w.till(3 * time.Hour)
+		if at, m := w.run.Nodes["n001"], w.nodes["n001"]; at.State != Ready || m.drain || m.runs != "new" || w.restarts["n001"] != 1 {
+			t.Errorf("%s: %s %+v, out %v, runs %s, restarted %d times", state, at.State, at.Why, m.drain, m.runs, w.restarts["n001"])
+		}
+	}
+}
+
+// Steps can take longer than anybody would wait for Slurm, and one node that hangs while it
+// is asked holds up the answers of the others.
+func TestWhatTakesLong(t *testing.T) {
+	w := newWorld(t, 8, plan(3))
+	w.slow = func(k *Work, _ *Read) time.Duration {
+		if k != nil && k.Verb == Prepare {
+			return 35 * time.Minute
+		}
+		return 0
+	}
+	w.start("")
+	w.till(5 * time.Hour)
+	w.want(task.OK, Window, map[State]int{Ready: 3})
+
+	w = newWorld(t, 8, plan(40))
+	w.slow = func(_ *Work, r *Read) time.Duration {
+		if m := w.nodes["n003"]; r != nil && r.What == Live && m.up && m.runs == "new" && slices.Contains(r.Nodes, "n003") {
+			return 45 * time.Second
+		}
+		return 0
+	}
+	w.start("")
+	w.till(12 * time.Hour)
+	w.want(task.OK, Window, map[State]int{Ready: 40})
+}
+
+// What a node says and what xCAT has heard decide whether it is ready.
+func TestWhetherItIsReady(t *testing.T) {
+	now := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
+	good := state.Running{Image: "new", ID: "id-new", BootID: "b2", Slurmd: true}
+	was := func(change func(r *state.Running)) state.Running {
+		r := good
+		change(&r)
+		return r
+	}
+	lite := func(folder string) state.Running {
+		return state.Running{Image: "x", BootID: "b2", Root: state.Root{Folder: folder, Statelite: true}}
+	}
+	disk := state.Running{BootID: "b2", Disk: true}
+	for name, c := range map[string]struct {
+		change func(p *Plan)
+		live   state.Running
+		status string
+		after  time.Duration
+		want   string // "" is that its steps come next, and "wait" that nothing does.
+	}{
+		"it is":                         {live: good, status: "booted"},
+		"its scripts run":               {live: good, status: "postbooting", want: "wait"},
+		"they do not end":               {live: good, status: "postbooting", after: 16 * time.Minute, want: "posts-late postbooting"},
+		"nothing was heard of them":     {live: good, status: "powering-on", after: 16 * time.Minute},
+		"one has failed":                {live: good, status: "failed", want: "boot-failed"},
+		"one has, and that is ignored":  {change: func(p *Plan) { p.AnyPosts = true }, live: good, status: "failed"},
+		"they do not end, and that is":  {change: func(p *Plan) { p.AnyPosts = true }, live: good, status: "postbooting", after: 16 * time.Minute},
+		"another build":                 {live: was(func(r *state.Running) { r.ID, r.Image = "id-old", "old" }), status: "booted", want: "runs old"},
+		"its disk":                      {live: disk, status: "booted", want: "on-disk"},
+		"no build, and the image":       {change: noID, live: lite("/install/new"), status: "booted"},
+		"no build, and another image":   {change: noID, live: lite("/install/old"), status: "booted", want: "runs x"},
+		"no build, and its disk":        {change: noID, live: disk, status: "booted", want: "on-disk"},
+		"no build, and only its name":   {change: noID, live: state.Running{Image: "new", BootID: "b2"}, status: "booted"},
+		"no build, and nobody can tell": {change: noID, live: state.Running{BootID: "b2"}, status: "booted", want: "runs"},
+		"it is to start from its disk":  {change: func(p *Plan) { p.Assign, p.Nodes[0].To, p.Nodes[0].ToID, p.Nodes[0].Disk = false, "", "", true }, live: disk, status: "booted"},
+	} {
+		p := plan(1)
+		p.Task, p.Drain = "t47", false
+		n := &p.Nodes[0]
+		n.To, n.ToID, n.Boot, n.Well, n.StatusAt = "new", "id-new", "b1", true, "before"
+		if c.change != nil {
+			c.change(p)
+		}
+		boots := func(b string) map[string]string { return map[string]string{"n001": b} }
+		r := Fold(p, []task.Event{{What: task.Started, Owner: 1, At: now}, {What: task.Goes, To: string(Booting), Nodes: []string{"n001"}, Boots: boots("b1"), At: now},
+			{What: task.Goes, To: string(Checking), Nodes: []string{"n001"}, Boots: boots("b2"), At: now}})
+		at := now.Add(cmp.Or(c.after, time.Minute))
+		seen := World{Nodes: map[string]Seen{"n001": {Live: fact.Some(c.live), LiveAt: at.Add(-time.Second), Status: c.status, StatusAt: "since"}}}
+		s := Next(p, r, nil, seen, at)
+		got := "wait"
+		switch {
+		case len(s.Events) > 0:
+			got = strings.TrimSpace(s.Events[0].Code + " " + s.Events[0].About)
+		case len(s.Do) > 0 && s.Do[0].Verb == Prepare:
+			got = ""
+		}
+		if got != c.want {
+			t.Errorf("%s: got %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// noID has the image be one that is not packed, and is known by its folder.
+func noID(p *Plan) { p.Nodes[0].ToID, p.Roots = "", map[string]string{"new": "/install/new"} }
 
 // Slurm is about to restart a node by itself, and that one is left alone.
 func TestANodeThatSlurmRestarts(t *testing.T) {

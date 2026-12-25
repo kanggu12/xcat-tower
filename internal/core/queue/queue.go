@@ -64,6 +64,18 @@ func (n Node) Restarts() bool {
 	return n.has("REBOOT", "REBOOT_REQUESTED", "REBOOT_ISSUED") || n.marked("@^")
 }
 
+// Was is why a node gets no jobs that a task may take all the same: another one has left it
+// out, or Slurm has it down. It is "" for one that is in service.
+func (n Node) Was() string {
+	switch {
+	case n.Marked() != "":
+		return n.Words()
+	case n.Down():
+		return cmp.Or(n.said(), own[0])
+	}
+	return ""
+}
+
 // Takes reports whether the scheduler can give the node jobs.
 func (n Node) Takes() bool { return !n.Drain() && !n.Down() && !n.Silent() && !n.Unfit() && !n.Out() }
 
@@ -82,6 +94,9 @@ const program = "xcat-tower "
 // Mark is the reason that a task gives for the nodes that it takes out. It is how they
 // are known again: only what this program took out is given back by it.
 func Mark(task, why string) string { return program + task + ": " + why }
+
+// Ours reports whether a reason is one that a task of this program gives.
+func Ours(reason string) bool { return strings.HasPrefix(reason, program) }
 
 // Marked is the task that took the node out, or "" when it was somebody else.
 func (n Node) Marked() string {

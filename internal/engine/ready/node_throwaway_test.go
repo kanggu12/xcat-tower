@@ -41,7 +41,7 @@ func one(t *testing.T, s settings.Step) (string, time.Duration, string) {
 		Script: func(string) ([]byte, error) { return []byte(s.Script), nil }}
 	began := time.Now()
 	why := ""
-	if got := c.Do(t.Context(), []string{"n1"}, []string{"s"}); got["n1"] != nil {
+	if got := through(c, t.Context(), []string{"n1"}, []string{"s"}); got["n1"] != nil {
 		why = got["n1"].Error()
 	}
 	return why, time.Since(began), log.String()

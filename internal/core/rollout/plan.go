@@ -74,6 +74,10 @@ type Plan struct {
 	BootTimeout time.Duration `json:"boot_timeout"`
 	PostTimeout time.Duration `json:"post_timeout"`
 	NoStatus    bool          `json:"no_status"` // xCAT does not write down how far nodes are.
+	// AnyPosts: a node goes on although postscripts of xCAT's have failed on it. Its steps decide.
+	AnyPosts bool `json:"any_postscripts,omitempty"`
+	// Roots are the folders of the osimages that nodes get. It is how one is known that has no build.
+	Roots map[string]string `json:"roots,omitempty"`
 }
 
 // Node is a node as it was when the task was asked for.
@@ -117,13 +121,3 @@ func (p *Plan) scheduled(n *Node) bool { return p.Drain && !n.Outside && !n.Stay
 // works reports whether a node keeps working while the task does what it can with it: it is
 // only assigned something, and nothing goes down.
 func (p *Plan) works(n *Node) bool { return n.Stay || n.ByHand && !p.Off }
-
-// allWork reports whether every node does.
-func (p *Plan) allWork() bool {
-	for i := range p.Nodes {
-		if !p.works(&p.Nodes[i]) {
-			return false
-		}
-	}
-	return len(p.Nodes) > 0
-}

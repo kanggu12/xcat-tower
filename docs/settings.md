@@ -82,7 +82,8 @@ run = ["/usr/local/sbin/tell-us"]
 | `server_fanout` | `0` | how many of those start from one service node. `0` is as many as `fanout` |
 | `stop_after_failures` | `0` | how many failures end it. `0` is five, or a tenth of the nodes, whichever is less |
 | `boot_timeout` | `"30m"` | how long a node may take until it answers after a restart |
-| `post_timeout` | `"15m"` | how long it may take from there until xCAT's postscripts are done |
+| `post_timeout` | `"15m"` | how long it may take from there until xCAT's postscripts are done. When a node says that they have begun, and not that they have ended, it has failed |
+| `ignore_postscripts` | `false` | `true` has a node go on although postscripts have failed or do not end. Its steps decide then |
 
 ## Scheduler
 
@@ -172,7 +173,7 @@ A `[profile.NAME]` is a kind of node. A node can be in one of them, or in none.
 |:---|:---|
 | `status` | write `NODE: on` or `NODE: off`, one to a line, as `rpower stat` does. Anything else is not known |
 | `on`, `off`, `reboot` | that |
-| `netboot` | have the next start come from the network. Where it fails, the node is not restarted |
+| `netboot` | have the next start come from the network. Where it fails, the node is not restarted. Without it, nodes with `mgt=ipmi` or `openbmc` get `rsetboot` before `on` and `reboot`, too |
 
 ```toml
 [profile.old-rack]

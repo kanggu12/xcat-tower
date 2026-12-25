@@ -124,7 +124,8 @@ func (p *Plan) Commands(set *settings.Settings, name func(node string) string) [
 				line = xcat("rsetboot", "net -u")
 			}
 			add(false, line, func(n *rollout.Node) bool {
-				return plain("ipmi", "openbmc")(n) && !n.Disk && (n.UEFI && n.Mgt == "ipmi") == uefi
+				told := goes(n) && slices.Contains([]string{"ipmi", "openbmc"}, n.Mgt) && len(set.Profile[n.Profile].Power.Netboot) == 0
+				return told && !n.Disk && (n.UEFI && n.Mgt == "ipmi") == uefi
 			})
 		}
 		add(false, xcat("rpower", "boot"), func(n *rollout.Node) bool {

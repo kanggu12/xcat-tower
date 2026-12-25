@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/kanggu12/xcat-tower/internal/core/queue"
 	"github.com/kanggu12/xcat-tower/internal/machine/run"
 )
 
@@ -21,6 +22,16 @@ func (s *Slurm) Out(ctx context.Context, nodes []string, reason string) map[stri
 // Back gives nodes back. Slurm refuses that for one that is not out.
 func (s *Slurm) Back(ctx context.Context, nodes []string) map[string]error {
 	return s.update(ctx, nodes, "State=RESUME")
+}
+
+// Restore has nodes that are drained as they were before, for the reason of then: drained by
+// a task, or down by Slurm itself, which takes some of those back when it hears from them.
+func (s *Slurm) Restore(ctx context.Context, nodes []string, reason string) map[string]error {
+	state := "State=UNDRAIN" // It leaves a node down that is.
+	if queue.Ours(reason) {
+		state = "State=DRAIN"
+	}
+	return s.update(ctx, nodes, state, "Reason="+reason)
 }
 
 // update changes nodes.

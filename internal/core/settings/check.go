@@ -38,7 +38,7 @@ var decides = map[string]bool{"build.done": true, "task.before": true, "canary.d
 
 var (
 	times = []string{"build.done", "task.before", "canary.done", "node.failed", "task.done", "task.stopped", "watch.changed"}
-	tasks = []string{"build", "commit", "import", "assign", "deploy", "rollback", "power on", "power off", "power reboot", "recover", "prune", "abort"}
+	tasks = []string{"build", "commit", "import", "assign", "deploy", "rollback", "power on", "power off", "power reboot", "recover", "prune"}
 )
 
 // Check returns everything that is wrong, in the order of the settings' names.

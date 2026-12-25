@@ -75,12 +75,15 @@ type Cluster interface {
 
 	Out(ctx context.Context, nodes []*rollout.Node, reason string) map[string]error
 	Back(ctx context.Context, nodes []*rollout.Node) map[string]error
+	// Restore has nodes out again as they were before a task took them, for that reason.
+	Restore(ctx context.Context, nodes []*rollout.Node, reason string) map[string]error
 	// Assign gives nodes an osimage. fresh has the kernel copied to where nodes load it.
 	Assign(ctx context.Context, nodes []*rollout.Node, image string, fresh bool) map[string]error
 	Start(ctx context.Context, nodes []Start) map[string]error
 	Halt(ctx context.Context, nodes []Start) map[string]error
-	Leave(ctx context.Context, nodes []*rollout.Node) map[string]error
-	Prepare(ctx context.Context, nodes []*rollout.Node) map[string]error
+	// Leave and Prepare tell of each node as soon as it is through, or why it is not.
+	Leave(ctx context.Context, nodes []*rollout.Node, came func(names []string, why error))
+	Prepare(ctx context.Context, nodes []*rollout.Node, came func(names []string, why error))
 	Hook(ctx context.Context, c Call) error
 	// Carry copies an osimage to a service node.
 	Carry(ctx context.Context, server, image string) error
@@ -404,6 +407,10 @@ func (e *Engine) nodes(names []string) []*rollout.Node {
 func (e *Engine) begin(ctx context.Context, w rollout.Work) {
 	work := &w
 	e.doing = append(e.doing, work)
+	if w.Verb == rollout.Leave || w.Verb == rollout.Prepare {
+		e.walk(ctx, work)
+		return
+	}
 	do := e.deed(ctx, w)
 	go func() {
 		note := do()
@@ -412,6 +419,33 @@ func (e *Engine) begin(ctx context.Context, w rollout.Work) {
 			return e.add(note)
 		}
 	}()
+}
+
+// walk has nodes taken through steps. How it went is written down for each as soon as it is
+// known: one that hangs holds up no other.
+func (e *Engine) walk(ctx context.Context, work *rollout.Work) {
+	do := e.Cluster.Prepare
+	if work.Verb == rollout.Leave {
+		do = e.Cluster.Leave
+	}
+	verb, nodes := work.Verb, e.nodes(work.Nodes)
+	work.Nodes = slices.Clone(work.Nodes) // It gets shorter.
+	go do(ctx, nodes, func(names []string, err error) {
+		v := task.Event{What: task.Did, Verb: string(verb), Nodes: names}
+		if err != nil {
+			v.Failed = map[string]task.Why{}
+			for _, n := range names {
+				v.Failed[n] = why(err)
+			}
+		}
+		e.ended <- func() error {
+			work.Nodes = slices.DeleteFunc(work.Nodes, func(n string) bool { return slices.Contains(names, n) })
+			if len(work.Nodes) == 0 {
+				e.doing = slices.DeleteFunc(e.doing, func(d *rollout.Work) bool { return d == work })
+			}
+			return e.add(v)
+		}
+	})
 }
 
 // deed is what a verb stands for. It is put together here, and may be done anywhere.
@@ -446,15 +480,12 @@ func (e *Engine) deed(ctx context.Context, w rollout.Work) func() task.Event {
 	}
 	switch w.Verb {
 	case rollout.Out:
-		return func() task.Event { return did(c.Out(whole, nodes, queue.Mark(e.Plan.Task, e.Why))) }
+		return func() task.Event { return did(e.out(whole, nodes)) }
 	case rollout.Return:
-		return func() task.Event { return did(e.back(whole, nodes)) }
+		was := e.was(nodes)
+		return func() task.Event { return did(e.back(whole, nodes, was)) }
 	case rollout.Give, rollout.Undo:
 		return func() task.Event { return did(c.Assign(whole, nodes, w.Image, w.Fresh)) }
-	case rollout.Leave:
-		return func() task.Event { return did(c.Leave(ctx, nodes)) }
-	case rollout.Prepare:
-		return func() task.Event { return did(c.Prepare(ctx, nodes)) }
 	case rollout.Restart, rollout.Halt:
 		starts, do := make([]Start, len(nodes)), c.Start
 		if w.Verb == rollout.Halt {
@@ -516,17 +547,57 @@ func (e *Engine) call(w rollout.Work) Call {
 	return c
 }
 
-// back gives those of some nodes back to the scheduler that this task has taken out. That
-// is looked at once more: somebody can have written another reason since.
-func (e *Engine) back(ctx context.Context, nodes []*rollout.Node) map[string]error {
+// out takes nodes out of the scheduler. It is looked once more whether somebody else has just
+// done that: their reason is the one that stays.
+func (e *Engine) out(ctx context.Context, nodes []*rollout.Node) map[string]error {
 	now, err := e.Cluster.Queue(ctx, nodes)
 	if err != nil {
 		return each(nodes, err)
 	}
-	return e.Cluster.Back(ctx, slices.DeleteFunc(slices.Clone(nodes), func(n *rollout.Node) bool {
+	return e.Cluster.Out(ctx, slices.DeleteFunc(slices.Clone(nodes), func(n *rollout.Node) bool {
 		q, _ := now[n.Name].Get()
-		return q.Marked() != e.Plan.Task
-	}))
+		return q.Drain() && q.Marked() == "" || q.Down() && q.ByHand()
+	}), queue.Mark(e.Plan.Task, e.Why))
+}
+
+// was returns why nodes were out before this task took them, for those that go back like that.
+func (e *Engine) was(nodes []*rollout.Node) map[string]string {
+	all := map[string]string{}
+	for _, n := range nodes {
+		if at := e.run.Nodes[n.Name]; at.Bad() {
+			all[n.Name] = at.Was
+		}
+	}
+	return all
+}
+
+// back gives those of some nodes back to the scheduler that this task has taken out. That
+// is looked at once more: somebody can have written another reason since. One that was out
+// before is so again: nothing was done about what it was out for.
+func (e *Engine) back(ctx context.Context, nodes []*rollout.Node, was map[string]string) map[string]error {
+	now, err := e.Cluster.Queue(ctx, nodes)
+	if err != nil {
+		return each(nodes, err)
+	}
+	well, failed := []*rollout.Node{}, map[string]error{}
+	bad := map[string][]*rollout.Node{}
+	for _, n := range nodes {
+		if q, _ := now[n.Name].Get(); q.Marked() != e.Plan.Task {
+			continue
+		}
+		if why := was[n.Name]; why != "" {
+			bad[why] = append(bad[why], n)
+		} else {
+			well = append(well, n)
+		}
+	}
+	if len(well) > 0 {
+		maps.Copy(failed, e.Cluster.Back(ctx, well))
+	}
+	for _, why := range slices.Sorted(maps.Keys(bad)) {
+		maps.Copy(failed, e.Cluster.Restore(ctx, bad[why], why))
+	}
+	return failed
 }
 
 // sure are the nodes among some that must have no jobs when they go down, and
@@ -613,7 +684,7 @@ func (e *Engine) close(broken error) error {
 		}
 	}
 	if len(out) > 0 {
-		e.back(context.Background(), out)
+		e.back(context.Background(), out, e.was(out))
 	}
 	return nil // The first error says it.
 }

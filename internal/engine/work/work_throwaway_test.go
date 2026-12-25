@@ -28,7 +28,7 @@ func TestMain(m *testing.M) {
 
 func worker(id string) int {
 	if os.Getenv("WORK") == "refuse" {
-		println("it cannot")
+		println("it has begun\nit goes on\nit cannot")
 		return 1
 	}
 	s, err := store.Open(os.Getenv("STORE"), false)

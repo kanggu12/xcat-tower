@@ -6,6 +6,7 @@
 package work
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -169,7 +170,7 @@ func last(text []byte) string {
 	for len(text) > 0 && text[len(text)-1] == '\n' {
 		text = text[:len(text)-1]
 	}
-	return string(text[slices.Index(text, '\n')+1:])
+	return string(text[bytes.LastIndexByte(text, '\n')+1:])
 }
 
 // Run does the steps of a task in this process, one after the other, and writes down

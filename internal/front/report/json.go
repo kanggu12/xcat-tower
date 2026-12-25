@@ -51,8 +51,8 @@ func whyOf(err error) *why {
 }
 
 type running struct {
-	Image  string    `json:"image"`
-	ID     string    `json:"id"`
+	Image  *string   `json:"image"` // null when it is none that is known here.
+	ID     *string   `json:"id"`
 	BootID string    `json:"boot_id"`
 	Since  time.Time `json:"since"`
 	Disk   bool      `json:"disk"`
@@ -94,7 +94,7 @@ func (l Lines) Nodes(v *look.View) {
 	for _, n := range v.Nodes {
 		o := node{Type: "node", Name: n.Name, State: n.State.String(), Why: whyOf(n.Why), Late: n.Late, Assigned: n.Assigned, On: pointer(n.Power), Status: n.Status, Servers: append([]string{}, n.Servers...)}
 		if r, ok := n.Running.Get(); ok {
-			o.Running = &running{n.Runs, r.ID, r.BootID, r.Since.UTC().Truncate(time.Second), r.Disk}
+			o.Running = &running{named(n.Runs), named(r.ID), r.BootID, r.Since.UTC().Truncate(time.Second), r.Disk}
 		}
 		if !n.StatusAt.IsZero() {
 			at := n.StatusAt.UTC()
@@ -124,6 +124,14 @@ func pointer[T any](o fact.Of[T]) *T {
 	return nil
 }
 
+// named is null for "".
+func named(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 type osimage struct {
 	Type     string         `json:"type"`
 	Name     string         `json:"name"` // "" for the nodes that are assigned none.
@@ -134,7 +142,7 @@ type osimage struct {
 	ID       *string        `json:"id"`
 	Why      *why           `json:"why"`
 	PackedAt *time.Time     `json:"packed_at"`
-	Size     int64          `json:"size"`
+	Size     *int64         `json:"size"` // null when it is not packed, or that is not known.
 	Folder   string         `json:"folder,omitempty"`
 }
 
@@ -148,7 +156,10 @@ func (l Lines) image(v *look.View, name string, counts map[string]map[state.Stat
 	if u := used[name]; u != nil {
 		o.Runs = len(u.Running)
 	}
-	o.ID, o.Size = pointer(i.Packed.ID), i.Packed.Size
+	o.ID = pointer(i.Packed.ID)
+	if i.Packed.Size > 0 {
+		o.Size = &i.Packed.Size
+	}
 	if i.Packs() && !i.Packed.ID.Known() {
 		o.Why = whyOf(i.Packed.ID.Why())
 	}

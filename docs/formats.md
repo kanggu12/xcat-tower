@@ -54,7 +54,7 @@ What hooks are given is in [Hooks](watch.md#what-a-hook-is-given), and what Prom
 | `late` | it has waited for its restart for more than a day |
 | `assigned`, `assigned_at` | the osimage in xCAT's tables, and when the boot file or the image was last changed |
 | `boot` | what it starts next, by its boot file: `image`, and in `why` what is wrong with it |
-| `running` | what the node says: `image`, `id` (the `IMAGEUUID`), `boot_id`, `since`, `disk` |
+| `running` | what the node says: `image`, `id` (the `IMAGEUUID`), `boot_id`, `since`, `disk`. The first two are `null` for one that runs from its disk, or an image that is not known here |
 | `on` | what its BMC says, when it was asked |
 | `scheduler` | its state and reason there, its `jobs`, and in `out` whether it gets none |
 | `service_nodes` | those that start it. `[]` is the management node |
@@ -63,6 +63,7 @@ What hooks are given is in [Hooks](watch.md#what-a-hook-is-given), and what Prom
 
 `images`, `show` and `status` have a line of type `image` for each osimage: `name`, `kind` (its provmethod), `nodes`
 (how many are assigned it), `runs` (how many run it), `states`, `id`, `why`, `packed_at`, `size` and `folder`.
+What is not packed has neither `id` nor `size`.
 
 `history` has a line of type `build` for each image that was made here:
 
@@ -150,6 +151,7 @@ what each means.
 | `ssh`, `silent`, `host-key` | it does not answer: what ssh says, nothing at all, or it has another host key |
 | `boots-other`, `boots-nothing`, `no-kernel`, `old-kernel` | what is wrong with its next boot |
 | `runs` | the osimage that it runs instead |
+| `long-start` | it has been starting for more than an hour |
 | `kept-out`, `down-by-hand` | somebody has it out of the scheduler, with this reason |
 | `not-restarted`, `not-back`, `not-ready` | it did not restart, did not come back, or a step did not pass |
 | `already`, `protected`, `on-disk`, `management-node`, `service-node` | why it is left as it is |

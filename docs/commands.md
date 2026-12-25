@@ -165,7 +165,7 @@ Color never stands alone: each state has a sign as well.
 | `?` | `?` | unknown | something about it could not be read |
 | `□` | `-` | off | it is switched off |
 
-A node that runs from its disk has none, and neither has one that is assigned nothing. Tasks have the same signs: `◐`
+A node that runs from its disk has none, whatever it is assigned, and neither has one that is assigned nothing. Tasks have the same signs: `◐`
 runs, `■` is done, `▲` has failed or was cut off, `○` is paused or waits for nodes to be switched on, and `□` was
 stopped.
 

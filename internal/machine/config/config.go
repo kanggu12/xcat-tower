@@ -212,8 +212,8 @@ func list(dir string) (names, odd []string, err error) {
 	}
 	// An editor's backup, "a.toml~" or ".a.toml.swp", is not one of them.
 	is := func(name string) bool { return strings.HasSuffix(name, ".toml") && !strings.HasPrefix(name, ".") }
-	beside, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	beside, err := folder(dir)
+	if err != nil {
 		return nil, nil, err
 	}
 	for _, e := range beside {
@@ -221,11 +221,9 @@ func list(dir string) (names, odd []string, err error) {
 			odd = append(odd, filepath.Join(dir, name))
 		}
 	}
-	more, err := os.ReadDir(filepath.Join(dir, "conf.d"))
+	more, err := folder(filepath.Join(dir, "conf.d"))
 	if err != nil {
-		if _, there := os.Lstat(filepath.Join(dir, "conf.d")); there == nil || !errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, err
-		}
+		return nil, nil, err
 	}
 	for _, e := range more { // Sorted by name.
 		if is(e.Name()) {
@@ -233,6 +231,22 @@ func list(dir string) (names, odd []string, err error) {
 		}
 	}
 	return names, odd, nil
+}
+
+// folder lists what is in a folder, sorted by name. One that is not there has nothing in it, and
+// a link that leads nowhere is an error: two management nodes can have the settings on a disk
+// that goes with the one at work, and this one must not go on with none of them.
+func folder(name string) ([]fs.DirEntry, error) {
+	all, err := os.ReadDir(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, there := os.Lstat(name); errors.Is(there, fs.ErrNotExist) {
+			return nil, nil
+		}
+		if to, bad := os.Readlink(name); bad == nil { // The name is there for whoever looks.
+			return nil, fmt.Errorf("%s leads to %s, which is not there", name, to)
+		}
+	}
+	return all, err
 }
 
 // guarded finds the file that a name leads to, and reports whether only root or the

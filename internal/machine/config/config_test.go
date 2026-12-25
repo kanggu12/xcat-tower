@@ -265,6 +265,16 @@ func TestALinkThatLeadsNowhereIsAnError(t *testing.T) {
 			t.Errorf("%s: got %+v", name, f)
 		}
 	}
+	at := filepath.Join(t.TempDir(), "etc")
+	if f, err := Read(at); err != nil || len(f.Names) != 0 {
+		t.Errorf("without a folder: got %+v, %v", f, err)
+	}
+	if err := os.Symlink("/no/such/place", at); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := Read(at); err == nil {
+		t.Errorf("the folder itself: got %+v", f)
+	}
 }
 
 // The commands in the files run as root, so nobody else may write to them.

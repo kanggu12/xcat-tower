@@ -18,6 +18,13 @@
 xcat-tower deploy rocky9.6-x86_64-netboot-compute.20261218-1 compute
 ```
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/rollout-dark.svg">
+    <img alt="A rollout, node by node. One node goes through five stages, and each is verified: it is drained until no job is left, is assigned the image, which is checked in xCAT's tables, its boot file and its kernel, boots, is checked for the image's IMAGEUUID and the steps of your site, and returns to Slurm. Below that are fourteen nodes over time. A canary goes first while all others stay on the previous image and take jobs. Once it is ready, a few more start, and then the rest, each as soon as another one is done. Nodes with long jobs take longer and hold up nobody. One node fails and stays out of Slurm. Too many of these would stop the rollout." src="assets/rollout-light.svg">
+  </picture>
+</p>
+
 Every node goes through these states on its own. As soon as one is done, the next one takes its place:
 
 | State | What happens | What is verified |

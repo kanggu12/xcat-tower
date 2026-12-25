@@ -1,13 +1,14 @@
 # Internals
 
 - [Principles](#principles)
+- [The processes](#the-processes)
 - [The layers](#the-layers)
 - [What a node runs](#what-a-node-runs)
 - [How a rollout is decided](#how-a-rollout-is-decided)
 - [The records](#the-records)
 - [How an image is built](#how-an-image-is-built)
 - [How an image is deleted](#how-an-image-is-deleted)
-- [What it asks of xCAT](#what-it-asks-of-xcat)
+- [What it asks of xCAT and Slurm](#what-it-asks-of-xcat-and-slurm)
 - [The tests](#the-tests)
 - [What it was tried with](#what-it-was-tried-with)
 
@@ -19,6 +20,30 @@
    xCAT does not store.
 3. **Differences between sites are settings.** The code contains no name of a product, a folder or a node.
 4. **Record first, then act.** Whatever is interrupted can be continued or rolled back.
+
+## The processes
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/pieces-dark.svg">
+    <img alt="How xcat-tower fits together. On the left is how you use it: the screen, a command, a script, or a timer. In the middle is the management node. There xcat-tower goes through four steps over and over: it looks at what each node runs, decides what is next or whether to stop, records that on disk, and then acts on a few nodes. It does so through the commands of xCAT and Slurm. genimage, packimage and nodeset give a node its network boot, rsetboot and rpower restart it through its BMC, xdsh asks it over ssh which image it runs, and scontrol and squeue drain it and tell which jobs its slurmd runs. The records are plain files in one folder. Nothing is installed on the nodes. Service nodes, if there are any, get the image before their nodes." src="assets/pieces-light.svg">
+  </picture>
+</p>
+
+There is no daemon. Every process is an `xcat-tower` that somebody or a timer has started:
+
+| Process | What it does | When it ends |
+|:---|:---|:---|
+| the screen, and commands that only show something | reads, and locks nothing | when you quit, or when it has shown it |
+| a command that changes something | makes the plan, asks, locks the nodes, writes the plan down, starts the task, and follows it | with the task. `Ctrl-C` only ends the following |
+| a task | goes through look, decide, record and act until every node is done | when it is done, paused or stopped |
+| `watch` | compares the cluster with its last look, runs the hooks and writes the metrics | right away with `--once` |
+
+A task has a session of its own and no terminal, so it does not notice when you log out. The processes share nothing but
+the [records](#the-records). A task appends what it does to its events, and whoever follows it reads them there. `pause`
+and `abort` leave a request in the task's folder, and it reads that at its next look. Locks (`flock`) make sure that a
+task has one process and a node one task, also across two management nodes with a shared folder. A lock ends with its
+process, so nothing has to be cleaned up after a crash.
 
 ## The layers
 
@@ -136,7 +161,20 @@ Only xCAT's `rmimage` deletes files. xcat-tower itself removes only the empty fo
 `rmimage` runs only if its code has one of two known SHA-256 sums. xCAT has had two versions of it from 2.14 to 2.20, and
 both have been reviewed. With any other version nothing is deleted until it has been reviewed as well.
 
-## What it asks of xCAT
+## What it asks of xCAT and Slurm
+
+| | Commands | What for |
+|:---|:---|:---|
+| xCAT's tables | `lsdef`, `nodels`, `tabdump`, `lsxcatd` | the nodes, osimages, groups and site table, read again every time |
+| Images | `mkdef`, `genimage`, `packimage`, `rmimage`, `rmdef` | building and deleting |
+| Assignment | `nodeset` | the tables, the boot file and the kernel of a node |
+| Power | `rsetboot`, `rpower`, `rnetboot` | rebooting through the BMC |
+| Nodes | `xdsh` | which image a node runs, and the steps of its profile |
+| Service nodes | `rsync` over ssh | copying an image there before its nodes reboot |
+| Slurm | `scontrol`, `squeue` | jobs, drain and resume. Over ssh if Slurm is on another machine |
+
+It also reads the boot files and the logs of a boot, and changes nothing in them.
+[Settings](settings.md) can put a command of your site in the place of `rpower`, and add steps and hooks.
 
 The number of commands does not grow with the number of nodes: one `lsdef` for the nodes, one for the osimages, one for
 the site table, and `xdsh` with up to 64 nodes at once. Listing 2,000 nodes takes less than a second of xCAT's time.

@@ -202,7 +202,7 @@ func (a *app) build() *cobra.Command {
 			return a.start(q, r)
 		},
 	}
-	c.Flags().StringVar(&note, "note", "", "a line about it that is kept with the image")
+	c.Flags().StringVarP(&note, "note", "m", "", "a line about it that is kept with the image")
 	c.Flags().StringVar(&check, "check", "", "ask the build.done hooks about an image again")
 	c.Flags().BoolVar(&detach, "detach", false, "return as soon as it has begun")
 	c.Flags().BoolVar(&dry, "dry-run", false, "show what would be done, and do nothing")
@@ -300,7 +300,7 @@ driver can be loaded there, and no kernel parameter set.`,
 	c.Flags().StringArrayVar(&copies, "copy", nil, "FROM:TO, a file or folder to put into the copy. Folders above TO are made")
 	c.Flags().StringVar(&resume, "continue", "", "go on with an image that is not finished")
 	c.Flags().BoolVar(&initrd, "initrd", false, "make the initrd anew, also when the kernel stays as it is")
-	c.Flags().StringVar(&note, "note", "", "a line about it that is kept with the image")
+	c.Flags().StringVarP(&note, "note", "m", "", "a line about it that is kept with the image")
 	c.Flags().BoolVar(&detach, "detach", false, "return as soon as it has begun")
 	c.Flags().BoolVar(&dry, "dry-run", false, "show what would be done, and do nothing")
 	return c

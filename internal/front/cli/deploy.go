@@ -59,7 +59,7 @@ func (o *rolling) flags(c *cobra.Command) *cobra.Command {
 	f.BoolVar(&o.yes, "yes", false, "do not ask")
 	f.BoolVar(&o.dry, "dry-run", false, "show what would be done, and do nothing")
 	f.BoolVar(&o.detach, "detach", false, "return as soon as it has begun")
-	f.StringVar(&o.note, "note", "", "a line about it that is kept with the task, and that Slurm shows as the reason")
+	f.StringVarP(&o.note, "note", "m", "", "a line about it that is kept with the task, and that Slurm shows as the reason")
 	f.DurationVar(&o.wait, "lock-wait", 0, "how long to wait for other tasks that have some of the nodes")
 	return c
 }

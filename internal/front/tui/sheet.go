@@ -400,6 +400,9 @@ func (m model) sheetLines() []string {
 					value = o.label
 				}
 			}
+			if value == words.T("sheet.settings") && !here { // As faint as beside it, where it is a hint.
+				c = m.th.Faint
+			}
 			if here && len(f.choices) > 1 {
 				value = m.sign("‹ ", "< ") + value + m.sign(" ›", " >")
 			}

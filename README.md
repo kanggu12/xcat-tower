@@ -85,6 +85,15 @@ docker run --rm -it ghcr.io/kanggu12/xcat-tower-demo
 
 ## How it works
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/pieces-dark.svg">
+    <img alt="How the pieces of xcat-tower fit. On the left you, with the screen, a command, or a script or timer. In the middle the management node: xcat-tower looks at what each node really runs, decides what is next and when to stop, writes it down before it is done, and does it a few nodes at a time. It works with xCAT (genimage, nodeset, rpower), with Slurm (scontrol, squeue) and with its records, which are files in one folder. On the right the nodes: some run the new build and work, some are starting it, some finish their jobs first, and the others work on with the build from before. One goes first, it stops when too many fail, and rollback gives each node what it ran before. It can go again: the images are ordinary osimages of xCAT, and the cluster runs on without it." src="docs/assets/pieces-light.svg">
+  </picture>
+</p>
+
+`--dry-run` says what would be done, with the commands:
+
 ```text
 $ xcat-tower deploy rocky9.6-x86_64-netboot-gpu.20261222-1 gpu --dry-run
 deploy  rocky9.6-x86_64-netboot-gpu.20261222-1
@@ -102,9 +111,8 @@ It would run, for some nodes at a time
   scontrol update NodeName=gpu[01-20] State=RESUME
 ```
 
-It is one program, with no server, no database and nothing on the nodes. Everything goes through the commands of xCAT
-and Slurm, and it shows them before it runs them. The images that it makes are ordinary osimages, so `nodeset` and
-`lsdef` go on working, and the cluster runs on without it.
+There is no server and no database. Everything goes through the commands of xCAT and Slurm, and it shows them before it
+runs them. `nodeset` and `lsdef` go on working beside it.
 
 <p align="center">
   <img alt="A deployment on its way, 6 min 43 s after it began. A band shows how far it is: 11 of 25 nodes are ready and 1 has failed. Below it each state has a line with a sign for each node: 6 are to come, 3 are being drained, 1 is being assigned, 2 are starting and 1 is being made ready. The one that has failed is selected, and on the right is why: /scratch is not mounted on it. At the bottom are the nodes that have come to another state in the last seconds." src="docs/assets/progress.png">

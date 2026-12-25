@@ -39,6 +39,7 @@ func TestWhatIsTold(t *testing.T) {
 		"it comes and goes back":     {{now: all(silent)}, {now: all(silent), want: "+n1 no-answer"}, {now: all(different)}, {now: all(silent)}, {now: all(silent)}},
 		"nobody can tell":            {{now: all(silent)}, {now: all(silent), want: "+n1 no-answer"}, {unsure: true}, {now: all(unknown)}, {now: all(silent)}, {want: "-n1 no-answer"}},
 		"nobody can tell for long":   {{now: all(unknown)}, {now: all(unknown), want: "+n1 unknown"}, {now: all(silent)}, {now: all(silent), want: "+n1 no-answer"}},
+		"nobody knows, all at once":  {{now: all(silent)}, {now: all(unknown), want: "+n1 unknown"}, {now: all(unknown)}, {want: "-n1 unknown"}},
 		"nobody hears of it":         {{now: all(silent)}, {now: all(silent), deaf: true, want: "+n1 no-answer"}, {now: all(silent), want: "+n1 no-answer"}, {now: all(silent)}},
 		"nobody hears of its end":    {{now: all(silent)}, {now: all(silent), want: "+n1 no-answer"}, {deaf: true, want: "-n1 no-answer"}, {want: "-n1 no-answer"}, {}},
 		"its end, and it is back":    {{now: all(silent)}, {now: all(silent), want: "+n1 no-answer"}, {deaf: true, want: "-n1 no-answer"}, {now: all(silent)}, {now: all(silent)}, {want: "-n1 no-answer"}},
@@ -103,6 +104,22 @@ func TestHowLongItHasBeenSo(t *testing.T) {
 	look("", 1, ssh)
 	look("", 1, ssh)
 	look("+n1 no-answer", 1, ssh)
+	look("-n1 no-answer", 0)
+	// One that has started and then hangs, so that nobody can tell, is told of as well.
+	look("", 0, starts)
+	look("", 1, node("n1", Unknown))
+	look("", 1, node("n1", Unknown))
+	look("+n1 unknown", 1, node("n1", Unknown))
+	look("", 1, node("n1", Unknown))
+	look("-n1 unknown", 0)
+	// The same for one that they were told of before somebody restarted it.
+	look("", 1, ssh)
+	look("", 1, ssh)
+	look("+n1 no-answer", 1, ssh)
+	look("", 0, starts)
+	look("", 1, node("n1", Unknown))
+	look("", 1, node("n1", Unknown))
+	look("+n1 unknown", 1, node("n1", Unknown))
 }
 
 // Nobody has heard that it is over, and then nobody can tell for a while. It is told later.

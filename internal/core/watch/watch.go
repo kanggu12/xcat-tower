@@ -92,8 +92,10 @@ func (m Memory) Next(now []Finding, unsure func(Finding) bool, at time.Time, aft
 		f, ok := left[b.key()]
 		delete(left, b.key())
 		switch {
-		case !ok && unsure(b), ok && f.State == Unknown && b.State != Unknown && !b.Over:
-			next.Found = append(next.Found, b) // There is no news about it.
+		// There is no news about what they were told of. Another one that nobody can tell about
+		// any more is trouble of its own, or it would never be told.
+		case !ok && unsure(b), ok && f.State == Unknown && b.State != Unknown && b.is() == b.As && !b.Over:
+			next.Found = append(next.Found, b)
 		case !ok && b.As == "": // Nobody has heard of it.
 		case !ok:
 			if b.Over = true; b.is() != b.As { // What is over is what they were told of.

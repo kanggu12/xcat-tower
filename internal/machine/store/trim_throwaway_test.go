@@ -75,7 +75,7 @@ func TestTrim(t *testing.T) {
 	lost := did(t, s, 294, nil)       // t7: the image that it made is deleted.
 	did(t, s, 99, nil)                // t8: it is not old yet.
 	for name, id := range map[string]string{"r.1": made, "r.2": lost} {
-		if err := s.Reserve(&image.Record{Name: name, Recipe: "r", Task: id}); err != nil {
+		if err := s.Reserve(&image.Record{Name: name, Recipe: "r", Task: id, Packages: []string{"bash"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -132,6 +132,12 @@ func TestTrim(t *testing.T) {
 	}
 	if got := tasks(t, s); got != "t2 t4 t5 t6 t8" {
 		t.Errorf("there are %s in the end", got)
+	}
+	// Of an image that is long gone nobody needs the packages. That it was made here stays.
+	made1, err1 := s.Image("r.1")
+	made2, err2 := s.Image("r.2")
+	if err1 != nil || err2 != nil || len(made1.Packages) != 1 || made2.Packages != nil || made2.Task != lost {
+		t.Errorf("got %+v, %v and %+v, %v", made1, err1, made2, err2)
 	}
 	if id := did(t, s, 0, nil); id != "t9" {
 		t.Errorf("the next one is %s", id)

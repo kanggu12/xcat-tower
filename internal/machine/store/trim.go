@@ -34,10 +34,37 @@ func (s *Store) Trim(before, now time.Time) error {
 	if err := s.trimTasks(before); err != nil {
 		return err
 	}
+	if err := s.trimImages(before); err != nil {
+		return err
+	}
 	if err := s.trimEntries(before); err != nil {
 		return err
 	}
 	return s.write("trimmed", nil)
+}
+
+// trimImages takes what was in an image out of the record of one that is long gone. That it
+// was made, when, by whom and from what stays.
+func (s *Store) trimImages(before time.Time) error {
+	made, err := s.Images()
+	if err != nil {
+		return err
+	}
+	deleted, err := s.Deletions()
+	if err != nil {
+		return err
+	}
+	for name, r := range made {
+		d := deleted[name]
+		if d == nil || d.Gone.IsZero() || !d.Gone.Before(before) || r.Packages == nil && r.Lists == nil && r.Attrs == nil {
+			continue
+		}
+		r.Packages, r.Lists, r.Attrs = nil, nil, nil
+		if err := s.SaveImage(r); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) trimTasks(before time.Time) error {
@@ -138,6 +165,9 @@ func (s *Store) drop(id string) error {
 	if err := os.Rename(s.path("tasks", id), to); err != nil {
 		return err
 	}
+	// On NFS a file that is deleted while it is open stays, by another name, and the folder
+	// could not go. Nobody can take it for a task any more.
+	lock.Release()
 	return empty(to)
 }
 

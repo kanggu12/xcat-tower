@@ -119,6 +119,11 @@ func Main(spec string) int {
 		if args == nil {
 			return fail(errors.New("the image has no package manager that is known"))
 		}
+		if filepath.Base(args[0]) == "apt-get" {
+			// Its lists are as old as the image, and name packages that are gone. Without a way to
+			// newer ones these may still do.
+			do(false, args[0], "update")
+		}
 		if code := do(false, append(args, r.Install...)...); code != 0 {
 			return code
 		}

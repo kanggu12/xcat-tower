@@ -35,6 +35,8 @@ func TestOurs(t *testing.T) {
 		{"it was packed again by hand", func(_ *image.Record, f *Found) { f.ID = "u-2" }, false},
 		{"it was not finished", func(r *image.Record, f *Found) { r.ID, f.ID, f.Packed = "", "", false }, true},
 		{"and somebody has finished it by hand", func(r *image.Record, f *Found) { r.ID, f.ID = "", "" }, false},
+		{"only a part of it was packed", func(r *image.Record, f *Found) { r.ID, r.Lacking = "", "u-1" }, true},
+		{"and then somebody has packed it by hand", func(r *image.Record, f *Found) { r.ID, r.Lacking, f.ID = "", "u-1", "u-2" }, false},
 		{"somebody keeps a file there that would go, too", func(_ *image.Record, f *Found) { f.Files = append(f.Files, "rootimg.cpio.gz.bak") }, false},
 		{"somebody keeps a file there that would stay", func(_ *image.Record, f *Found) { f.Files = append(f.Files, "notes.txt") }, true},
 	} {

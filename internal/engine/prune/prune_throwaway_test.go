@@ -1264,6 +1264,14 @@ func TestPackedAfterTheBuildWasStopped(t *testing.T) {
 	if o, _ := p.plan(t, Order{}, "r.1"); !slices.Contains(strings.Fields(o.names()), "r.1") {
 		t.Errorf("by its name goes %q", o.names())
 	}
+	// One of which only a part was packed is like any other that has failed.
+	r.Lacking = "id-r.1"
+	if err := p.Store.SaveImage(r); err != nil {
+		t.Fatal(err)
+	}
+	if o, stay := p.plan(t, Order{}); !slices.Contains(strings.Fields(o.names()), "r.1") {
+		t.Errorf("goes %q, and it stays for %q", o.names(), stay["r.1"])
+	}
 }
 
 // A node was assigned one image, ran another one, and was only assigned that. It can go back

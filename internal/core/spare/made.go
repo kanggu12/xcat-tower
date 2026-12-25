@@ -1,6 +1,7 @@
 package spare
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"time"
@@ -51,7 +52,8 @@ func Ours(r *image.Record, now Found) bool {
 	if r == nil || r.Kind != task.Build && r.Kind != task.Commit || r.Folder != now.Folder || !r.Same(now.Ident) {
 		return false // One that was brought has a record, too, and it was not made here.
 	}
-	if r.ID != now.ID || r.ID == "" && now.Packed { // Somebody has packed it by hand, and may want it.
+	// One of which only a part was packed has no number of its own, and nobody can use it.
+	if id := cmp.Or(r.ID, r.Lacking); id != now.ID || id == "" && now.Packed { // Somebody has packed it by hand, and may want it.
 		return false
 	}
 	return !slices.ContainsFunc(now.Files, func(f string) bool {

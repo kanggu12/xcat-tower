@@ -516,7 +516,7 @@ func (w *world) judge(name string, chosen map[string]bool, not spare.Ignore) (*I
 	}
 	if !it.Named && !it.Rest {
 		// Where a deletion has not come to its end, somebody has done something since.
-		if r := w.made[name]; r != nil && r.Whole.IsZero() && now.Packed && r.Same(now.Ident) {
+		if r := w.made[name]; r != nil && r.Whole.IsZero() && now.Packed && r.Same(now.Ident) && (now.ID == "" || now.ID != r.Lacking) {
 			return stays(reason.PackedLate, "") // By the daemon, or by a person who wants it.
 		}
 		if d.Half() || !spare.Ours(w.made[name], now) {

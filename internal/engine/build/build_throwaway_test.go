@@ -378,6 +378,10 @@ func TestHalfAnImageIsNotOne(t *testing.T) {
 		if k.Result != task.Broke || !errors.As(k.Err, &why) || why.Code != c.code || m.kept(t, r.Name).Fit() {
 			t.Errorf("%s: got %s, %v", c.what, k.Result, k.Err)
 		}
+		// Of one that is of no use the record says which one that was.
+		if got := m.kept(t, r.Name).Lacking; got != "" != (c.code == reason.HalfPacked) {
+			t.Errorf("%s: %q lacks files", c.what, got)
+		}
 		// The next one starts anew, in another folder.
 		if p, err := m.Plan(t.Context(), "r"); err != nil || p.Image.Folder == r.Folder {
 			t.Errorf("%s: then %+v, %v", c.what, p, err)

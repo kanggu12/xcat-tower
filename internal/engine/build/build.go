@@ -470,6 +470,11 @@ func (m *Maker) check(ctx context.Context, r *image.Record) error {
 		return reason.New(reason.OtherImage, p.Name)
 	}
 	if err := m.all(ctx, r, attrs, p); err != nil {
+		var no *reason.Reason
+		if errors.As(err, &no) && no.Code == reason.HalfPacked { // It is no good to anybody as it is.
+			r.Lacking = id
+			err = errors.Join(err, m.Store.SaveImage(r))
+		}
 		return err
 	}
 	if len(r.Packages) == 0 { // The process that knew them was stopped.
@@ -491,7 +496,7 @@ func (m *Maker) check(ctx context.Context, r *image.Record) error {
 	if r.Unpacked, err = disk.Size(ctx, filepath.Join(r.Folder, "rootimg")); err != nil {
 		return err
 	}
-	r.ID, r.Attrs, r.Whole = id, attrs, m.Now().UTC()
+	r.ID, r.Attrs, r.Whole, r.Lacking = id, attrs, m.Now().UTC(), ""
 	if len(hook.Set(m.Settings.Hook, hook.BuildDone, r.Kind)) == 0 {
 		r.Checked = r.Whole
 	}
@@ -525,6 +530,8 @@ func (m *Maker) hooks(ctx context.Context, r *image.Record, say func(string) err
 		}
 	} else if attrs, err := m.Machine.Definition(ctx, r.Name); err != nil {
 		return err
+	} else if at := attrs["rootimgdir"]; at != "" && at != r.Folder {
+		return reason.New(reason.Replaced, r.Name)
 	}
 	if now := m.Machine.Packed(cluster.Image{Name: r.Name, Provmethod: "netboot", RootImgDir: r.Folder}); !fact.Is(now.ID, r.ID) {
 		return cmp.Or(now.ID.Why(), error(reason.New(reason.Replaced, r.Name)))

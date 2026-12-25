@@ -42,6 +42,9 @@ type Record struct {
 	Lists    map[string]string `json:"lists,omitempty"`    // What was in the files that the definition names, by their paths.
 	Packages []string          `json:"packages,omitempty"`
 
+	// Lacking is the IMAGEUUID of a packed file that was found to have only a part of the image.
+	Lacking string `json:"lacking,omitempty"`
+
 	Checked  time.Time `json:"checked,omitzero"`   // The hooks of build.done took it, or there were none.
 	Rejected string    `json:"rejected,omitempty"` // Why they did not.
 }

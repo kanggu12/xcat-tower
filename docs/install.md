@@ -39,7 +39,13 @@ lists, and puts one file in place: `/usr/local/bin/xcat-tower`. Run by another u
 |:---|:---|
 | `XCAT_TOWER_BIN_DIR` | the folder for the binary |
 | `XCAT_TOWER_VERSION` | another release, such as `v0.1.0` |
-| `XCAT_TOWER_BASE_URL` | where the files are fetched from, for a mirror |
+| `XCAT_TOWER_BASE_URL` | where the files are fetched from, for a mirror: `URL/v0.1.0/` has those of that release, as at GitHub |
+
+They are for the shell that runs it, so they come after the pipe:
+
+```sh
+curl -fsSL https://github.com/kanggu12/xcat-tower/releases/download/v0.1.0/xcat-tower-0.1.0-linux-installer.sh | XCAT_TOWER_BIN_DIR=/opt/bin sh
+```
 
 **Without a way to the internet**, fetch two files somewhere else and copy them to the management node:
 
@@ -47,10 +53,12 @@ lists, and puts one file in place: `/usr/local/bin/xcat-tower`. Run by another u
 v=0.1.0
 curl -fLO https://github.com/kanggu12/xcat-tower/releases/download/v$v/xcat-tower-$v-linux-x64.tar.gz
 curl -fLO https://github.com/kanggu12/xcat-tower/releases/download/v$v/xcat-tower-$v-checksums.txt
+
 # On the management node, in the folder with both files:
+v=0.1.0
 sha256sum -c --ignore-missing xcat-tower-$v-checksums.txt
 tar -xzf xcat-tower-$v-linux-x64.tar.gz
-install -m 755 xcat-tower /usr/local/bin/
+install -m 755 xcat-tower-$v-linux-x64/xcat-tower /usr/local/bin/
 ```
 
 The archives are `linux-x64`, `linux-arm64` and `linux-ppc64le`. Each also has the license, the notices of its
@@ -97,8 +105,9 @@ xcat-tower           # the screen
 
 Its exit status is 0 when all of it is fine, 1 when something is wrong, and 4 when something could not be found out.
 
-To look around without a cluster, `xcat-tower --demo` opens the screen on one that does not exist. The commands take
-`--demo`, too: `xcat-tower --demo status`.
+To look around without a cluster, `xcat-tower --demo` opens the screen on one that does not exist. The commands that show
+something take `--demo`, too (`status`, `nodes`, `images`, `doctor`, `tasks` and `history`), and so do `deploy`, `assign`
+and `power` with `--dry-run`.
 
 ## The first image and the first rollout
 
@@ -159,6 +168,16 @@ rm /usr/local/bin/xcat-tower
 rm -r /etc/xcat-tower                # the settings, if there are any
 rm -r /etc/xcat/xcat-tower           # the records: what was done, by whom, and which images were made
 ```
+
+If you have set up `watch` on a timer, or the completion, these go as well:
+
+```sh
+systemctl disable --now xcat-tower-watch.timer    # first, or it starts a program that is gone
+rm /etc/systemd/system/xcat-tower-watch.*
+rm /etc/bash_completion.d/xcat-tower
+```
+
+So does the file that `[watch] prometheus` names.
 
 Every image that was made is an ordinary osimage, and every node is assigned one in the ordinary way. `nodeset`,
 `lsdef` and `rmimage` go on working with them, and no node needs xcat-tower to start. The exceptions are yours: scripts

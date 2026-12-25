@@ -33,6 +33,12 @@ head -c 24m /dev/zero > /small/fill 2>/dev/null || true
 if XCAT_TOWER_BIN_DIR=/small sh /rel/linux-installer.sh 2>/dev/null; then echo "it installed on a full disk" >&2; exit 1; fi
 /small/xcat-tower --version | grep -qF "xcat-tower $V "
 [ "$(ls -A /small | tr '\n' ' ')" = "fill xcat-tower " ]
+# When the connection breaks on the way, sh has a part of the script. It does nothing of it.
+all=$(wc -c < /rel/linux-installer.sh)
+for left in 2 8 40 900 $((all / 2)); do
+  if head -c $((all - left)) /rel/linux-installer.sh | XCAT_TOWER_BIN_DIR=/tmp/part sh >/dev/null 2>&1; then echo "it ended well $left bytes before its end" >&2; exit 1; fi
+done
+[ ! -e /tmp/part ]
 # A file that is not what the release lists is not installed.
 mkdir -p "/tmp/bad/$V" && cp /rel/"$V"/* "/tmp/bad/$V/" && for f in /tmp/bad/"$V"/*.tar.gz; do echo x >> "$f"; done
 if XCAT_TOWER_BASE_URL=file:///tmp/bad XCAT_TOWER_BIN_DIR=/tmp/there sh /rel/linux-installer.sh 2>/tmp/said; then echo "it installed another file" >&2; exit 1; fi

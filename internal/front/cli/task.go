@@ -33,6 +33,7 @@ import (
 	"github.com/kanggu12/xcat-tower/internal/engine/site"
 	"github.com/kanggu12/xcat-tower/internal/engine/work"
 	"github.com/kanggu12/xcat-tower/internal/front/report"
+	"github.com/kanggu12/xcat-tower/internal/front/tui"
 	"github.com/kanggu12/xcat-tower/internal/front/words"
 	"github.com/kanggu12/xcat-tower/internal/machine/config"
 	"github.com/kanggu12/xcat-tower/internal/machine/inside"
@@ -49,7 +50,7 @@ import (
 // are changed while it runs.
 const settingsFile = "settings.json"
 
-// here opens this machine's xCAT and the records. The demo has neither.
+// here opens this machine's xCAT and the records. The demo has nothing that could be done.
 func (a *app) here(ctx context.Context, read bool) (*site.Site, *store.Store, error) {
 	src, err := a.source()
 	if err != nil {
@@ -68,6 +69,21 @@ func (a *app) here(ctx context.Context, read bool) (*site.Site, *store.Store, er
 		err = reason.New(reason.NewerRecords, "")
 	}
 	return s, records, err
+}
+
+// records are what was written down, for a command that only shows it. The demo has some, too.
+func (a *app) records(ctx context.Context) (tui.Records, error) {
+	if a.demo {
+		if _, err := a.source(); err != nil {
+			return nil, err
+		}
+		return a.toy.Records(time.Now), nil
+	}
+	_, records, err := a.here(ctx, true)
+	if err != nil {
+		return nil, err // Not records: a nil pointer in an interface is not nil.
+	}
+	return records, nil
 }
 
 // maker makes images with the settings and the programs of a site.
@@ -680,7 +696,7 @@ func (a *app) tasks() *cobra.Command {
 		Use: "tasks", Args: cobra.NoArgs,
 		Short: "What is being done, and what was done last",
 		RunE: func(c *cobra.Command, _ []string) error {
-			_, records, err := a.here(c.Context(), true)
+			records, err := a.records(c.Context())
 			if err != nil {
 				return err
 			}
@@ -780,7 +796,7 @@ func (a *app) history() *cobra.Command {
 		Use: "history [OSIMAGE]", Args: cobra.MaximumNArgs(1),
 		Short: "The images that were made, by the osimage that they came from",
 		RunE: func(c *cobra.Command, args []string) error {
-			_, records, err := a.here(c.Context(), true)
+			records, err := a.records(c.Context())
 			if err != nil {
 				return err
 			}

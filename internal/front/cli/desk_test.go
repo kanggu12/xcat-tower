@@ -75,7 +75,7 @@ func TestACommandForTheScreen(t *testing.T) {
 			t.Errorf("%s: exit %d\n%s", line, exit, text)
 		}
 	}
-	if exit, text := a.runs(t.Context(), "power", "off", "gpu", "--expect", "20"); exit != exitRefused || !strings.Contains(text, "nothing is changed in the demo") {
+	if exit, text := a.runs(t.Context(), "power", "off", "gpu", "--expect", "20"); exit != exitRefused || !strings.Contains(text, "nothing is done in it") {
 		t.Errorf("exit %d\n%s", exit, text)
 	}
 	// It has no steps, and nothing that came up by itself.
@@ -87,5 +87,19 @@ func TestACommandForTheScreen(t *testing.T) {
 	d := a.desk(t.Context(), demo.New(time.Now(), 20))
 	if all, err := d.Records.Tasks(); err != nil || len(all) == 0 || d.Why != nil {
 		t.Errorf("%v, %v, %v", all, err, d.Why)
+	}
+}
+
+// Whoever looks around in the demo sees what was done there, and learns that nothing can be.
+func TestTheRecordsOfTheDemo(t *testing.T) {
+	for args, want := range map[string]string{"tasks": "t47", "history": "driver 580"} {
+		var out, errOut strings.Builder
+		if exit := execute([]string{args, "--demo"}, nil, &out, &errOut, t.TempDir()); exit != exitDone || !strings.Contains(out.String(), want) {
+			t.Errorf("%s: %d, %s%s", args, exit, out.String(), errOut.String())
+		}
+	}
+	var out, errOut strings.Builder
+	if exit := execute([]string{"pause", "t47", "--demo"}, nil, &out, &errOut, t.TempDir()); exit != exitRefused || !strings.Contains(errOut.String(), "nothing is done in it") {
+		t.Errorf("pause: %d, %s", exit, errOut.String())
 	}
 }

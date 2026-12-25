@@ -9,6 +9,8 @@ import (
 
 	"github.com/kanggu12/xcat-tower/internal/core/rollout"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
+	"github.com/kanggu12/xcat-tower/internal/front/mark"
+	"github.com/kanggu12/xcat-tower/internal/front/report"
 	"github.com/kanggu12/xcat-tower/internal/front/words"
 )
 
@@ -47,13 +49,17 @@ func (m model) does() [][2]string {
 			}
 			return append(all, [2]string{"a", words.T("key.abort")})
 		}
-		if m.page == progress && j.run != nil {
-			if j.count(rollout.Failed)+j.count(rollout.Skipped)+j.count(rollout.Waiting) > 0 {
-				all = append(all, [2]string{"t", words.T("key.retry")})
-			}
-			if j.plan.Assign {
-				all = append(all, [2]string{"u", words.T("key.rollback")})
-			}
+		// Where the nodes of a task are is only read once it is open. Of the others its end is
+		// known, and what can be done is in the plan that comes next.
+		left, gave := j.Nodes > 0 && report.Went(j.Task) != mark.Done, slices.Contains([]string{task.Deploy, task.Assign, task.Rollback}, j.Kind)
+		if j.run != nil {
+			left, gave = j.count(rollout.Failed)+j.count(rollout.Skipped)+j.count(rollout.Waiting) > 0, j.plan.Assign
+		}
+		if left {
+			all = append(all, [2]string{"t", words.T("key.retry")})
+		}
+		if gave {
+			all = append(all, [2]string{"u", words.T("key.rollback")})
 		}
 		return all
 	}
@@ -115,7 +121,11 @@ func (m *model) act(key string) tea.Cmd {
 		name := m.pickedImage()
 		switch key {
 		case "d":
-			return m.show(m.deploying(name, m.named(m.elder(name))))
+			var some []string
+			if m.newest(name) == name { // Whom an older one is for, somebody has to say.
+				some = m.elder(name)
+			}
+			return m.show(m.deploying(name, m.named(some)))
 		case "b":
 			of, _ := recipe(name)
 			if _, ok := m.view.Images[of]; !ok {
@@ -125,6 +135,11 @@ func (m *model) act(key string) tea.Cmd {
 		case "e":
 			return m.show(copying(name))
 		case "v":
+			// An osimage that builds are made from has no record of its own. It is about the last
+			// of those then.
+			if r := m.made[name]; r == nil && m.newest(name) != name {
+				name = m.newest(name)
+			}
 			args := []string{"diff", name}
 			if len(m.chosen) == 2 {
 				args = append([]string{"diff"}, m.chosen...)

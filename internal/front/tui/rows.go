@@ -62,7 +62,7 @@ func (m model) left() int {
 		return m.w
 	}
 	if m.page == list || m.page == builds {
-		return m.w - max(50, m.w*9/20)
+		return m.w - max(50, m.w*2/5)
 	}
 	return max(62, m.w/2)
 }
@@ -107,7 +107,7 @@ func (m model) ids() []string {
 		}
 		return all
 	case builds:
-		for _, name := range m.diskless() {
+		for _, name := range m.built() {
 			all = append(all, "image:"+name)
 		}
 		return all
@@ -238,7 +238,11 @@ func (m model) lookRows() ([]row, int) {
 		}
 		text := fg(m.th.Of(g.State), m.mark(g.State)) + " " + fg(m.th.Ink, fit(some(g.Names, 24), names)) + "  " + fg(m.th.Of(g.State), fit(words.State(g.State), states))
 		if room := w - ansi.StringWidth(text) - ansi.StringWidth(count) - 3; room > 8 && g.Why != "" {
-			text += "  " + fg(m.th.Muted, ansi.Truncate(shorten(g.Why, short), room-2, "…"))
+			why, image := shorten(g.Why, short)
+			if ansi.StringWidth(why) > room-2 && image != "" { // Which image it is tells more than half a sentence.
+				why = image
+			}
+			text += "  " + fg(m.th.Muted, ansi.Truncate(why, room-2, "…"))
 		}
 		text = fit(text, w-ansi.StringWidth(count)-1) + " " + fg(m.th.Muted, count)
 		r := row{id: "look:" + g.State.String() + ":" + g.Why, text: text, why: some(g.Names, 40) + " \x00 " + g.Why, pick: pick{"some", words.State(g.State), g.Names}}
@@ -253,15 +257,15 @@ func (m model) lookRows() ([]row, int) {
 	return rows, len(all)
 }
 
-// shorten puts the short names of osimages in a text. The line at the bottom and
-// the second pane have it with the whole ones.
-func shorten(text string, short map[string]string) string {
+// shorten puts the short name of an osimage in a text that ends with one, and says which it
+// is. The line at the bottom and the second pane have it with the whole name.
+func shorten(text string, short map[string]string) (string, string) {
 	for name, s := range short {
 		if name != "" && strings.HasSuffix(text, name) {
-			return strings.TrimSuffix(text, name) + s
+			return strings.TrimSuffix(text, name) + s, s
 		}
 	}
-	return text
+	return text, ""
 }
 
 // some writes names as ranges, as many as fit, and how many are left out.
@@ -510,7 +514,7 @@ func (m model) listRows() []row {
 				c.running = words.State(state.Disk)
 			case n.Runs == "":
 				c.running = words.State(state.Unknown)
-			case n.State == state.Same || n.State == state.Settings:
+			case n.State == state.Same || n.State == state.Settings, n.State == state.Misplaced && n.Runs == n.Assigned:
 				c.running = words.T("nodes.same")
 			}
 		}
@@ -591,6 +595,24 @@ func (m model) listRows() []row {
 		rows[i].why = n.Name + " \x00 " + words.Why(n.Why)
 	}
 	return append([]row{{text: line(head, "", faint, faint)}}, rows...)
+}
+
+// short is an osimage's name for a list, or that of anything else as it is.
+func (m model) short(name string) string {
+	if m.view == nil {
+		return name
+	}
+	if s := shortNames(m.view)[name]; s != "" && name != "" {
+		return s
+	}
+	if i, ok := m.view.Images[name]; ok && i.Profile != "" { // One that no node has.
+		_, part := recipe(name)
+		return strings.TrimSpace(i.Profile + " " + part)
+	}
+	if title, part := recipe(name); part != "" && m.view.Images[title].Profile != "" { // It was not made.
+		return m.view.Images[title].Profile + " " + part
+	}
+	return name
 }
 
 // shortNames gives each osimage that nodes have a name for lists: its profile and

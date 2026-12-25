@@ -16,8 +16,10 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kanggu12/xcat-tower/internal/core/nodes"
+	"github.com/kanggu12/xcat-tower/internal/core/state"
 	"github.com/kanggu12/xcat-tower/internal/core/task"
 	"github.com/kanggu12/xcat-tower/internal/front/mark"
+	"github.com/kanggu12/xcat-tower/internal/front/report"
 	"github.com/kanggu12/xcat-tower/internal/front/words"
 )
 
@@ -26,12 +28,14 @@ import (
 // somebody would type it. A sheet without a way to begin only shows what a command says.
 type sheet struct {
 	title  string
+	of     []report.Row // What it is about, where that cannot be chosen.
 	fields []field
 	at     int // The field that the keys go to.
 	line   func(*sheet) []string
 	dry    []string // What makes the command only say what it would do. nil: it cannot.
 	begin  []string // What makes it begin without a question. nil: there is nothing to begin.
 	note   string   // What it does, for one that cannot say it itself.
+	unsure bool     // Something could not be read when the command was asked.
 	why    bool     // There is no command. It only says why something cannot be done.
 	// lacks says what somebody has to fill in before there is anything to ask, or "".
 	lacks func(*sheet) string
@@ -45,6 +49,7 @@ type sheet struct {
 	stop   context.CancelFunc
 	cuts   int // How many nodes have jobs that would be ended.
 	scroll int
+	told   string // Why nothing has begun although somebody pressed enter, in the demo.
 }
 
 // field is something to choose or to write.
@@ -61,9 +66,10 @@ type field struct {
 
 type choice struct{ value, label string }
 
+// value is what a field has. One that is not there now has nothing, whatever was put in it.
 func (s *sheet) value(name string) string {
 	for _, f := range s.fields {
-		if f.name == name {
+		if f.name == name && (f.only == nil || f.only(s)) {
 			return strings.TrimSpace(f.value)
 		}
 	}
@@ -81,6 +87,13 @@ func (s *sheet) there() []int {
 	return all
 }
 
+// settle puts the keys at a field that is there, when theirs has gone.
+func (s *sheet) settle() {
+	if all := s.there(); len(all) > 0 && !slices.Contains(all, s.at) {
+		s.at = all[len(all)-1]
+	}
+}
+
 // can reports whether what the sheet says can begin.
 func (s *sheet) can() bool {
 	if s.begin == nil || s.doing || s.asking || !s.asked || s.dry != nil && s.exit > 1 || s.lacks != nil && s.lacks(s) != "" {
@@ -90,6 +103,9 @@ func (s *sheet) can() bool {
 		if s.fields[i].must && strings.TrimSpace(s.fields[i].value) == "" {
 			return false
 		}
+	}
+	if s.kills() && s.value("cuts") != strconv.Itoa(s.cuts) {
+		return false
 	}
 	return s.value("sure") == "" || s.value("sure") == "yes"
 }
@@ -114,6 +130,9 @@ type (
 
 // ends reports whether jobs are to be ended.
 func (s *sheet) ends() bool { return s.value("how") == "now" && s.value("do") != "on" }
+
+// kills reports whether nodes have jobs that would be ended. Somebody has to say how many.
+func (s *sheet) kills() bool { return s.ends() && s.cuts > 0 }
 
 // typed is the command line of the sheet, without what is only for this program.
 func (s *sheet) typed() []string {
@@ -187,7 +206,12 @@ func busyIn(text string) int {
 func (m *model) changed() tea.Cmd {
 	s := m.sheet
 	s.round++
-	s.asked, s.exit, s.scroll = false, 0, 0
+	s.asked, s.exit, s.scroll, s.told = false, 0, 0, ""
+	for i := range s.fields { // Whatever was confirmed was about what the sheet said before.
+		if s.fields[i].must && s.fields[i].quiet {
+			s.fields[i].value = ""
+		}
+	}
 	if s.stop != nil {
 		s.stop()
 	}
@@ -210,6 +234,10 @@ func (s *sheet) refuse(why string) {
 func (m *model) start() tea.Cmd {
 	s := m.sheet
 	if !s.can() {
+		return nil
+	}
+	if m.o.Desk.Demo {
+		s.told, s.scroll = words.T("sheet.demo"), 0
 		return nil
 	}
 	s.doing = true
@@ -235,6 +263,8 @@ func (m model) said(msg saidMsg) (tea.Model, tea.Cmd) {
 	}
 	s.asking, s.doing = false, false
 	s.exit, s.says, s.cuts, s.asked = msg.exit, strings.Split(strings.TrimRight(msg.text, "\n"), "\n"), msg.cuts, !msg.begun
+	s.unsure = s.unsure || msg.exit == 4
+	s.settle()
 	if !msg.begun {
 		return m, nil
 	}
@@ -275,17 +305,17 @@ func (m model) write(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		return m, m.start()
 	case "pgup":
-		s.scroll = max(0, s.scroll-m.sheetRoom()+1)
+		s.scroll = max(0, s.scroll-max(1, m.sheetRoom()-1))
 		return m, nil
 	case "pgdown":
-		s.scroll = max(0, min(s.scroll+m.sheetRoom()-1, len(m.sheetText())-m.sheetRoom()))
+		s.scroll = max(0, min(s.scroll+max(1, m.sheetRoom()-1), len(m.sheetText())-m.sheetRoom()))
 		return m, nil
 	case "up", "down", "tab", "shift+tab":
 		step := 1
 		if k == "up" || k == "shift+tab" {
 			step = -1
 		}
-		if len(s.fields) == 0 { // There is only the text to move in.
+		if len(s.there()) == 0 { // There is only the text to move in.
 			s.scroll = max(0, min(s.scroll+step, len(m.sheetText())-m.sheetRoom()))
 			return m, nil
 		}
@@ -293,7 +323,7 @@ func (m model) write(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		s.at = all[max(0, min(slices.Index(all, s.at)+step, len(all)-1))]
 		return m, nil
 	}
-	if len(s.fields) == 0 {
+	if len(s.there()) == 0 {
 		if k == "q" {
 			return m, tea.Quit
 		}
@@ -332,9 +362,32 @@ func (m model) write(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, m.changed()
 }
 
+// leastPlan is how many lines of what the command says are always there. Nobody starts what
+// they cannot read.
+const leastPlan = 5
+
+// sheetTop is what is above what the command says: how many lines about what the sheet is for,
+// and the fields. In a low window only the ones around that of the keys are there.
+func (m model) sheetTop() (of int, fields []int) {
+	s := m.sheet
+	of, fields = len(s.of), s.there()
+	room := m.body() - 2 - min(leastPlan, len(m.sheetText()))
+	if of+len(fields) <= room {
+		return of, fields
+	}
+	of = 0
+	room = max(1, min(room, len(fields)))
+	if len(fields) > 0 {
+		from := max(0, min(slices.Index(fields, s.at)-room/2, len(fields)-room))
+		fields = fields[from : from+room]
+	}
+	return of, fields
+}
+
 // sheetRoom is how many lines there are for what the command says.
 func (m model) sheetRoom() int {
-	n := len(m.sheet.there())
+	of, fields := m.sheetTop()
+	n := of + len(fields)
 	if n > 0 {
 		n += 2 // An empty line, and the title of what is below it.
 	}
@@ -349,26 +402,53 @@ func (m model) sheetText() []string {
 		return []string{m.signOf(mark.Going) + " " + fg(m.th.Move, words.T("sheet.asking"))}
 	case s.doing:
 		return []string{m.signOf(mark.Going) + " " + fg(m.th.Move, words.T("sheet.doing"))}
-	case s.dry == nil && s.begin != nil && s.exit == 0:
-		var out []string
+	}
+	var out []string
+	if s.told != "" {
+		for _, l := range folded(s.told, min(76, m.w-6)) {
+			out = append(out, fg(m.th.Wait, l))
+		}
+		out = append(out, "")
+	}
+	if s.dry == nil && s.begin != nil && s.exit == 0 {
 		for _, l := range folded(s.note, min(76, m.w-6)) {
 			out = append(out, fg(m.th.Ink, l))
 		}
 		return out
 	}
-	var out []string
+	var head string // The titles of a table, while its rows come.
 	for _, l := range s.says {
-		out = append(out, m.painted(l, s.exit > 1)...)
+		if titles.MatchString(l) {
+			head = l
+			out = append(out, fg(m.th.Muted, l))
+			continue
+		}
+		if head != "" && strings.HasPrefix(l, head[:len(head)-len(strings.TrimLeft(head, " "))]) && ansi.StringWidth(l) <= m.w-6 {
+			out = append(out, fg(m.th.Ink, l)) // The name is what the row is about.
+			continue
+		}
+		head = ""
+		// What went wrong has the name of the program before it, as in a shell. The rest is a plan
+		// that somebody can read as any other, also where nothing is left to do.
+		why, wrong := strings.CutPrefix(l, "xcat-tower: ")
+		if wrong || s.exit > 1 && len(s.says) == 1 {
+			l = mark.Of(state.NoAnswer, m.o.ASCII) + " " + why
+		}
+		out = append(out, m.painted(l)...)
 	}
 	return out
 }
 
 // named is a line of a command that has a name, and what there is to say about it after a gap.
-var named = regexp.MustCompile(`^( +)(\S+(?: \S+)*)(  +)(\S.*)$`)
+var named = regexp.MustCompile(`^( {1,6})(\S+(?: \S+)*)(  +)(\S.*)$`)
+
+// titles is the line with the names of the columns of a table.
+var titles = regexp.MustCompile(`^ *[A-Z]+(?:  +[A-Z]+)+$`)
 
 // painted gives a line of what a command says the colour of its sign, and folds it where
-// it is too long. The names of what it says step back.
-func (m model) painted(line string, bad bool) []string {
+// it is too long: what comes after a name or a time stays beside that. The names of what it
+// says step back.
+func (m model) painted(line string) []string {
 	c := m.th.Ink
 	indent := len(line) - len(strings.TrimLeft(line, " "))
 	first, _, _ := strings.Cut(strings.TrimSpace(line), " ")
@@ -380,21 +460,32 @@ func (m model) painted(line string, bad bool) []string {
 	case "○", "o":
 		c = m.th.Wait
 	}
-	if bad {
+	if strings.HasSuffix(line, words.T("roll.ended")) { // Jobs that somebody waits for.
 		c = m.th.Bad
 	}
 	if ansi.StringWidth(line) <= m.w-6 {
-		if p := named.FindStringSubmatch(line); p != nil && !bad && c == m.th.Ink {
+		p := named.FindStringSubmatch(line)
+		if p != nil && (c == m.th.Ink || strings.HasSuffix(line, words.T("roll.ended"))) {
 			return []string{p[1] + fg(m.th.Muted, p[2]) + p[3] + fg(c, p[4])}
 		}
 		return []string{fg(c, line)}
 	}
-	var out []string
-	for i, l := range folded(strings.TrimSpace(line), m.w-6-indent-2) {
-		if i > 0 {
-			l = "  " + l
+	head, text, under := fg(c, strings.Repeat(" ", indent)), strings.TrimSpace(line), indent+2
+	if at := strings.LastIndex(text, "  "); at > 0 && indent+ansi.StringWidth(text[:at]) < m.w/2 {
+		under = indent + ansi.StringWidth(text[:at+2])
+		if p := named.FindStringSubmatch(line); p != nil && c == m.th.Ink { // As where it fits.
+			head = p[1] + fg(m.th.Muted, p[2]) + fg(c, strings.TrimPrefix(line, p[1]+p[2])[:indent+at+2-len(p[1]+p[2])])
+		} else {
+			head = fg(c, line[:indent+at+2])
 		}
-		out = append(out, fg(c, strings.Repeat(" ", indent)+l))
+		text = text[at+2:]
+	}
+	var out []string
+	for i, l := range folded(text, m.w-6-under) {
+		if i > 0 {
+			head = strings.Repeat(" ", under)
+		}
+		out = append(out, head+fg(c, l))
 	}
 	return out
 }
@@ -403,13 +494,20 @@ func (m model) painted(line string, bad bool) []string {
 func (m model) sheetLines() []string {
 	s := m.sheet
 	wide := 0
+	for _, r := range s.of {
+		wide = max(wide, ansi.StringWidth(r.Name))
+	}
 	for _, i := range s.there() {
 		wide = max(wide, ansi.StringWidth(s.fields[i].label))
 	}
 	var out []string
-	for _, i := range s.there() {
+	of, fields := m.sheetTop()
+	for _, r := range s.of[:of] {
+		out = append(out, "   "+fg(m.th.Muted, fit(r.Name, wide))+"  "+bold(m.th.Ink, r.Value)+"  "+fg(m.th.Muted, r.Note))
+	}
+	for _, i := range fields {
 		f, here := s.fields[i], i == s.at
-		value, c := f.value, m.th.Ink
+		value, hint, c := f.value, "", m.th.Ink
 		switch {
 		case len(f.choices) > 0:
 			for _, o := range f.choices {
@@ -417,7 +515,7 @@ func (m model) sheetLines() []string {
 					value = o.label
 				}
 			}
-			if value == words.T("sheet.settings") && !here { // As faint as beside it, where it is a hint.
+			if f.value == "" && !here { // As faint as beside it, where it is a hint.
 				c = m.th.Faint
 			}
 			if here && len(f.choices) > 1 {
@@ -425,8 +523,8 @@ func (m model) sheetLines() []string {
 			}
 		case here:
 			value += m.sign("▏", "_")
-			if f.value == "" && f.hint != "" {
-				value += "  " + f.hint
+			if f.value == "" { // What stands there until something is written.
+				hint = m.sign("", " ") + f.hint // The thin line leaves room beside it, and "_" does not.
 			}
 		case value == "":
 			value, c = f.hint, m.th.Faint
@@ -435,7 +533,7 @@ func (m model) sheetLines() []string {
 		if ansi.StringWidth(value) > room { // The end of it is where somebody writes.
 			value = "…" + ansi.TruncateLeft(value, ansi.StringWidth(value)-room+1, "")
 		}
-		text := fg(m.th.Muted, fit(f.label, wide)) + "  " + fg(c, value)
+		text := fg(m.th.Muted, fit(f.label, wide)) + "  " + fg(c, value) + fg(m.th.Muted, hint)
 		if here {
 			out = append(out, " "+highlight(fg(m.th.Mark, m.sign("▌", ">"))+" "+text, m.th.Selected, m.w-2))
 		} else {
@@ -481,21 +579,47 @@ func which(s *sheet) string {
 }
 
 // waves are the fields for how many nodes go at a time.
-func waves(up bool) []field {
+func (m model) waves(up bool) []field {
 	var all []field
 	if up {
 		all = append(all, field{name: "how", label: words.T("sheet.how"), value: "wait", choices: []choice{
 			{"wait", words.T("sheet.wait")}, {"now", words.T("sheet.now")}}})
 	}
-	return append(all, field{name: "fanout", label: words.T("sheet.fanout"), hint: words.T("sheet.settings")})
+	return append(all, field{name: "fanout", label: words.T("sheet.fanout"), hint: usual(m.o.Desk.Fanout)})
+}
+
+// usual says what holds when a field is left empty.
+func usual(n int) string {
+	if n <= 0 {
+		return words.T("sheet.settings")
+	}
+	return words.T("sheet.usual", words.Count(n))
 }
 
 // firsts are the fields for those that go first.
-func firsts() []field {
-	return []field{
-		{name: "canary", label: words.T("sheet.canary"), hint: words.T("sheet.settings")},
-		{name: "after", label: words.T("sheet.after"), choices: []choice{{"", words.T("sheet.settings")}, {"go", words.T("sheet.go")}, {"stop", words.T("sheet.stop")}}},
+func (m model) firsts(kind string) []field {
+	canary, after := usual(m.o.Desk.Canary), words.T("sheet.settings")
+	switch {
+	case kind != task.Deploy: // Only a deployment has some go first without being asked to.
+		canary, after = words.T("sheet.usual", words.T("sheet.nobody")), words.T("sheet.usual", words.T("sheet.go"))
+	case m.o.Desk.After == "go":
+		after = words.T("sheet.usual", words.T("sheet.go"))
+	case m.o.Desk.After == "stop":
+		after = words.T("sheet.usual", words.T("sheet.stop"))
 	}
+	some := func(s *sheet) bool { // Without a canary there is nothing after it.
+		n := s.value("canary")
+		return n != "0" && (n != "" || kind == task.Deploy)
+	}
+	return []field{
+		{name: "canary", label: words.T("sheet.canary"), hint: canary},
+		{name: "after", label: words.T("sheet.after"), choices: []choice{{"", after}, {"go", words.T("sheet.go")}, {"stop", words.T("sheet.stop")}}, only: some},
+	}
+}
+
+// cuts is the field in which somebody writes on how many nodes jobs are to be ended.
+func cuts() field {
+	return field{name: "cuts", label: words.T("sheet.count"), hint: words.T("sheet.cuts.hint"), only: (*sheet).kills, must: true, quiet: true}
 }
 
 // count is the field in which somebody writes how many nodes are to be switched off.
@@ -531,9 +655,14 @@ func (m model) deploying(image, some string) *sheet {
 		{name: "image", label: words.T("sheet.image"), value: image, choices: all},
 		{name: "nodes", label: words.T("sheet.nodes"), value: some, hint: words.T("sheet.range")},
 	}
-	how := waves(true)
+	how := m.waves(true)
 	how[0].choices = slices.Insert(how[0].choices, 1, choice{"next", words.T("sheet.next")})
-	fields = append(append(append(fields, how...), firsts()...), note())
+	how = append(how, m.firsts(task.Deploy)...)
+	for i := 1; i < len(how); i++ { // Nothing restarts then, and nobody goes first.
+		also := how[i].only
+		how[i].only = func(s *sheet) bool { return s.value("how") != "next" && (also == nil || also(s)) }
+	}
+	fields = append(append(fields, how...), note(), cuts())
 	return &sheet{title: words.T("key.deploy"), fields: fields, at: 1, dry: dryRun, begin: yes, lacks: which, line: func(s *sheet) []string {
 		if s.value("how") == "next" { // Nothing restarts, so nothing goes first.
 			return with([]string{task.Assign, s.value("image"), s.value("nodes")}, "--note", s.value("note"))
@@ -608,9 +737,9 @@ func (m model) powering(some string) *sheet {
 	fields := []field{{name: "do", label: words.T("sheet.do"), value: "reboot", choices: []choice{
 		{"reboot", words.T("sheet.reboot")}, {"on", words.T("sheet.on")}, {"off", words.T("sheet.off")}}},
 		{name: "nodes", label: words.T("sheet.nodes"), value: some, hint: words.T("sheet.range")}}
-	how := waves(true)
+	how := m.waves(true)
 	how[0].only = func(s *sheet) bool { return s.value("do") != "on" } // Those have no jobs.
-	fields = append(append(fields, how...), note(), count(off))
+	fields = append(append(fields, how...), note(), cuts(), count(off))
 	return &sheet{title: words.T("key.power"), fields: fields, dry: dryRun, begin: yes, lacks: which, line: func(s *sheet) []string {
 		return s.flagged([]string{"power", s.value("do"), s.value("nodes")})
 	}}
@@ -628,16 +757,20 @@ func (m model) readying(some string) *sheet {
 
 // following is the sheet for doing a task again, or taking it back.
 func (m model) following(verb string, j job) *sheet {
-	title := words.T("key.retry")
+	title, all := words.T("key.retry"), words.T("sheet.failed")
 	if verb == task.Rollback {
-		title = words.T("key.rollback")
+		title, all = words.T("key.rollback"), words.T("sheet.every")
 	}
-	fields := []field{{name: "nodes", label: words.T("sheet.nodes"), hint: words.T("sheet.every")}}
-	fields = append(append(append(fields, waves(true)...), firsts()...), note())
+	fields := []field{{name: "nodes", label: words.T("sheet.nodes"), hint: all}}
+	kind := j.Kind
+	if verb == task.Rollback {
+		kind = verb
+	}
+	fields = append(append(append(fields, m.waves(true)...), m.firsts(kind)...), note(), cuts())
 	if verb == "retry" && j.Kind == task.PowerOff {
 		fields = append(fields, count(nil))
 	}
-	return &sheet{title: title, fields: fields, dry: dryRun, begin: yes, line: func(s *sheet) []string {
+	return &sheet{title: title, of: aboutTask(j), fields: fields, dry: dryRun, begin: yes, line: func(s *sheet) []string {
 		args := []string{verb, j.ID}
 		if some := s.value("nodes"); some != "" {
 			args = append(args, some)
@@ -646,21 +779,31 @@ func (m model) following(verb string, j job) *sheet {
 	}}
 }
 
+// aboutTask is what a sheet says about the task that it is for.
+func aboutTask(j job) []report.Row {
+	return []report.Row{{Name: words.T("sheet.task"), Value: j.ID + " " + j.Kind, Note: strings.Join(j.Images[:min(1, len(j.Images))], " ")}}
+}
+
+// aboutImage is the same for an osimage.
+func aboutImage(name string) []report.Row {
+	return []report.Row{{Name: words.T("sheet.image"), Value: name}}
+}
+
 // telling is the sheet for asking a task for something.
 func telling(verb, title, does string, j job) *sheet {
-	return &sheet{title: title, begin: []string{"--detach"}, note: does, line: func(*sheet) []string { return []string{verb, j.ID} }}
+	return &sheet{title: title, of: aboutTask(j), begin: []string{"--detach"}, note: does, line: func(*sheet) []string { return []string{verb, j.ID} }}
 }
 
 // building is the sheet for a new build of an osimage, and copying for a copy of one with
 // changes.
 func building(of string) *sheet {
-	return &sheet{title: words.T("key.build"), dry: dryRun, begin: []string{"--detach"}, fields: []field{note()}, line: func(s *sheet) []string {
+	return &sheet{title: words.T("key.build"), of: aboutImage(of), dry: dryRun, begin: []string{"--detach"}, fields: []field{note()}, line: func(s *sheet) []string {
 		return with([]string{task.Build, of}, "--note", s.value("note"))
 	}}
 }
 
 func copying(of string) *sheet {
-	return &sheet{title: words.T("key.commit"), dry: dryRun, begin: []string{"--detach"}, fields: []field{
+	return &sheet{title: words.T("key.commit"), of: aboutImage(of), dry: dryRun, begin: []string{"--detach"}, fields: []field{
 		{name: "install", label: words.T("sheet.install"), hint: words.T("sheet.packages")},
 		{name: "run", label: words.T("sheet.run"), hint: words.T("sheet.line")},
 		note(),
@@ -680,12 +823,16 @@ func copying(of string) *sheet {
 
 // deleting is the sheet for deleting an osimage, or all that nobody uses.
 func deleting(name string) *sheet {
-	return &sheet{title: words.T("key.prune"), dry: dryRun, begin: yes, fields: []field{
-		{name: "sure", label: words.T("sheet.sure"), hint: words.T("sheet.sure.hint"), must: true, quiet: true}}, line: func(*sheet) []string {
-		if name == "" {
-			return []string{task.Prune}
+	return &sheet{title: words.T("key.prune"), of: aboutImage(name), dry: dryRun, begin: yes, fields: []field{
+		// Nothing is deleted while a node does not say what it runs. Somebody can vouch for it.
+		{name: "without", label: words.T("sheet.without"), hint: words.T("sheet.without.hint"), only: func(s *sheet) bool { return s.unsure }},
+		{name: "sure", label: words.T("sheet.sure"), hint: words.T("sheet.sure.hint"), must: true, quiet: true,
+			only: func(s *sheet) bool { return s.exit == 0 }}}, at: 1, line: func(s *sheet) []string {
+		args := []string{task.Prune}
+		if name != "" {
+			args = append(args, name)
 		}
-		return []string{task.Prune, name}
+		return with(args, "--without", s.value("without"))
 	}}
 }
 

@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"maps"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -357,8 +358,8 @@ func TestTheTitle(t *testing.T) {
 	}
 	m := open(t, src, 120, 40)
 	has(first(m, 3), " ▀▄▄▄▄▀  xcat-tower", " █▄██▄█  mn01  ·  xCAT ", "222 nodes \n", "just now \n ───")
-	has(first(press(m, "n"), 3), "mn01  ·  Nodes  ", "to look at first  ·  just now")
-	has(first(press(m, "?"), 3), "mn01  ·  help  ")
+	has(first(press(m, "n"), 3), "mn01  ·  Nodes  ", "problems first  ·  just now")
+	has(first(press(m, "?"), 3), "mn01  ·  Help  ")
 	has(first(open(t, src, 60, tall), 2), "mn01  ·  xCAT ") // Two lines are enough on the narrowest screen, too.
 	has(first(open(t, src, 80, 24), 2), " ▙▟ xcat-tower", "  ·  mn01  ", "222 nodes  ·  just now \n ───")
 	// Without colors the two halves are one, and no pixel is lost with what was behind it.
@@ -654,13 +655,13 @@ func TestTheHelpScrollsNothingElse(t *testing.T) {
 
 // The checks end with the names of nodes, and nobody can do anything without those.
 func TestTheChecksAreWhole(t *testing.T) {
-	m := open(t, demo.New(time.Now(), 200), 80, 24, "c")
+	m := open(t, demo.New(time.Now(), 200), 60, 24, "c")
 	text := strings.Join(m.checkLines(), "\n")
 	if strings.Contains(text, "…") || len(m.checkLines()) <= len(m.all) {
 		t.Errorf("it is cut off:\n%s", ansi.Strip(text))
 	}
 	for _, l := range m.checkLines() {
-		if ansi.StringWidth(l) > 80 {
+		if ansi.StringWidth(l) > 60 {
 			t.Errorf("%d wide: %s", ansi.StringWidth(l), ansi.Strip(l))
 		}
 	}
@@ -689,5 +690,28 @@ func TestTheHelpFits(t *testing.T) {
 	m = open(t, demo.New(time.Now(), 20), 80, 20, "?")
 	if !strings.Contains(m.keys(), words.T("key.more")) {
 		t.Errorf("%q does not say that there is more", ansi.Strip(m.keys()))
+	}
+}
+
+// A field that is not there now adds nothing to the command line, whatever was put in it before.
+func TestAFieldThatIsHiddenHasNothing(t *testing.T) {
+	d := &typed{}
+	m := at(t, d, 0, 100, 40, "n", "d", "down", "down", "down", "2", "down", "right", "right")
+	if got := strings.Join(m.sheet.typed(), " "); !strings.HasSuffix(got, " --canary 2 --after-canary stop") {
+		t.Errorf("%q", got)
+	}
+	m = press(m, "up", "backspace", "0")
+	if got := strings.Join(m.sheet.typed(), " "); !strings.HasSuffix(got, " --canary 0") {
+		t.Errorf("%q", got)
+	}
+}
+
+// Where there is no room for a sentence or a whole name on the first page, which image it is stays.
+func TestTheImageStaysInSight(t *testing.T) {
+	cut := regexp.MustCompile(`\d…|com\w*…|compute 2\w*…`)
+	for w := 80; w <= 160; w += 4 {
+		if text := ansi.Strip(at(t, &typed{}, 0, w, 36).draw()); cut.MatchString(text) {
+			t.Errorf("%d columns: %q\n%s", w, cut.FindString(text), text)
+		}
 	}
 }

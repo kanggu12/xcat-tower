@@ -60,19 +60,27 @@ func (m model) signOf(went mark.Went) string {
 	return fg(m.th.ofTask(went), sign)
 }
 
-// about says what a task is for: its image, or how many of them.
-func (j job) about(room int) string {
-	switch n := len(j.Images); {
-	case n == 0:
+// purpose says what a task is for: its image, by its short name or its date where there is no
+// room for the whole one, or how many of them.
+func (m model) purpose(j job, room int) string {
+	if len(j.Images) == 0 {
 		return ""
-	case n > 1:
-		return words.T("tasks.more", ansi.Truncate(j.Images[0], max(room-12, 8), "…"), words.Count(n-1))
 	}
-	_, part := recipe(j.Images[0])
-	if ansi.StringWidth(j.Images[0]) > room && part != "" { // Which build it is says the most.
-		return "…" + ansi.TruncateLeft(j.Images[0], ansi.StringWidth(j.Images[0])-room+1, "")
+	name, more := j.Images[0], len(j.Images)-1
+	if more > 0 {
+		room -= 12
 	}
-	return ansi.Truncate(j.Images[0], max(room, 8), "…")
+	if ansi.StringWidth(name) > room {
+		name = m.short(name)
+	}
+	if _, part := recipe(j.Images[0]); part != "" && ansi.StringWidth(name) > room { // The date tells builds apart.
+		name = part
+	}
+	name = ansi.Truncate(name, max(room, 8), "…")
+	if more > 0 {
+		return words.T("tasks.more", name, words.Count(more))
+	}
+	return name
 }
 
 // stands says how it stands, in a few words.
@@ -92,6 +100,20 @@ func (j job) stands() string {
 	return strings.Join(parts, ", ")
 }
 
+// standing is that in its colors: what failed is red, whatever the rest is.
+func (m model) standing(j job) string {
+	c, text := m.th.saysTask(j.went()), j.stands()
+	if j.run == nil || !j.Alive() || j.count(rollout.Failed) == 0 {
+		return fg(c, text)
+	}
+	parts := strings.Split(text, ", ")
+	parts[0], parts[1] = fg(c, parts[0]), fg(m.th.Bad, parts[1])
+	for i := 2; i < len(parts); i++ {
+		parts[i] = fg(c, parts[i])
+	}
+	return strings.Join(parts, fg(m.th.Faint, ", "))
+}
+
 // liveRows are the tasks on the first page, as many as there is room for.
 func (m model) liveRows(room int) []row {
 	var rows []row
@@ -100,15 +122,10 @@ func (m model) liveRows(room int) []row {
 		if len(rows) == room {
 			break
 		}
-		went := j.went()
-		stands, failed := j.stands(), ""
-		if a, b, some := strings.Cut(stands, ", "); some && j.count(rollout.Failed) > 0 {
-			stands, failed = a, ", "+b
-		}
-		text := m.signOf(went) + " " + fg(m.th.Ink, fit(j.ID, 5)+" "+j.Kind) + "  "
-		room := w - ansi.StringWidth(stands+failed) - 1
-		text += fg(m.th.Muted, j.about(room-ansi.StringWidth(text)-1))
-		rows = append(rows, row{id: "task:" + j.ID, task: j.ID, text: fit(text, room) + " " + fg(m.th.saysTask(went), stands) + fg(m.th.Bad, failed)})
+		text := m.signOf(j.went()) + " " + fg(m.th.Ink, fit(j.ID, 5)+" "+j.Kind) + "  "
+		room := w - ansi.StringWidth(j.stands()) - 1
+		text += fg(m.th.Muted, m.purpose(j, room-ansi.StringWidth(text)-1))
+		rows = append(rows, row{id: "task:" + j.ID, task: j.ID, text: fit(text, room) + " " + m.standing(j)})
 	}
 	return rows
 }
@@ -158,7 +175,7 @@ func (m model) taskRows() []row {
 		if j.Nodes > 0 {
 			count = words.Count(j.Nodes)
 		}
-		table[i] = cells{"  " + j.ID, j.Kind, j.about(1 << 10), count, j.stands(), report.Ago(m.now().Sub(j.At)), j.By}
+		table[i] = cells{"  " + j.ID, j.Kind, m.purpose(j, 1<<10), count, m.standing(j), report.Ago(m.now().Sub(j.At)), j.By}
 	}
 	width := func(of func(cells) string) int {
 		n := ansi.StringWidth(of(head))
@@ -186,7 +203,7 @@ func (m model) taskRows() []row {
 		}
 	}
 	what = max(0, min(what, rest()))
-	line := func(c cells, sign string, mid string, tint, soft, ink func(string) string) string {
+	line := func(c cells, sign string, mid string, soft, ink func(string) string) string {
 		s := sign + ink(fit(c.id, id)[ansi.StringWidth(sign):]) + "  " + ink(fit(c.kind, kind)) + "  "
 		if what > 0 {
 			s += soft(fit(mid, what)) + "  "
@@ -194,7 +211,7 @@ func (m model) taskRows() []row {
 		if count > 0 {
 			s += soft(right(c.nodes, count)) + "  "
 		}
-		s += tint(fit(c.stands, stands))
+		s += fit(c.stands, stands)
 		if began > 0 {
 			s += "  " + soft(right(c.began, began))
 		}
@@ -207,14 +224,13 @@ func (m model) taskRows() []row {
 	ink := func(s string) string { return fg(m.th.Ink, s) }
 	rows := make([]row, len(all))
 	for i, j := range all {
-		went := j.went()
-		tint := func(s string) string { return fg(m.th.saysTask(went), s) }
-		rows[i] = row{id: "task:" + j.ID, task: j.ID, text: line(table[i], m.signOf(went)+" ", j.about(what), tint, muted, ink), why: j.ID + " \x00 " + m.whyJob(j)}
+		rows[i] = row{id: "task:" + j.ID, task: j.ID, text: line(table[i], m.signOf(j.went())+" ", m.purpose(j, what), muted, ink), why: j.ID + " \x00 " + m.whyJob(j)}
 	}
 	room := m.body() - 1
 	from := window(rows, m.selected(), room)
 	faint := func(s string) string { return fg(m.th.Faint, s) }
-	return append([]row{{text: line(head, "", head.what, faint, faint, faint)}}, rows[from:min(len(rows), from+room)]...)
+	head.stands = faint(head.stands)
+	return append([]row{{text: line(head, "", head.what, faint, faint)}}, rows[from:min(len(rows), from+room)]...)
 }
 
 // whyJob is what there is to say about a task besides how it stands.
@@ -232,10 +248,10 @@ func (m model) whyJob(j job) string {
 	return strings.Join(parts, ", ")
 }
 
-// along is the order of the states that nodes pass on their way, as the page of a task has
-// them from the top down.
-var along = []rollout.State{rollout.Waiting, rollout.Draining, rollout.Assigning, rollout.Leaving, rollout.Booting, rollout.Halting, rollout.Checking,
-	rollout.Returning, rollout.Undoing, rollout.Mending, rollout.Held, rollout.Failed, rollout.Skipped, rollout.Ready}
+// along is the order of the states of nodes, as the band of a task has them from the left and
+// its page from the top: those that are done first, and at the end those that have yet to begin.
+var along = []rollout.State{rollout.Ready, rollout.Skipped, rollout.Failed, rollout.Held, rollout.Mending, rollout.Undoing, rollout.Returning,
+	rollout.Checking, rollout.Halting, rollout.Booting, rollout.Leaving, rollout.Assigning, rollout.Draining, rollout.Waiting}
 
 // atState is how far the nodes in a state have come.
 func atState(s rollout.State) mark.Went {
@@ -293,12 +309,12 @@ func (t Theme) inState(s rollout.State) color.Color {
 func (m model) wayLines() []string {
 	j := m.one
 	var parts []part
-	for i := len(along) - 1; i >= 0; i-- {
-		c, sign := m.th.inState(along[i]), mark.OfTask(atState(along[i]), m.o.ASCII)
-		if along[i] == rollout.Waiting {
+	for _, s := range along {
+		c, sign := m.th.inState(s), mark.OfTask(atState(s), m.o.ASCII)
+		if s == rollout.Waiting {
 			c = m.th.Rule // What is not begun is the empty part of the band.
 		}
-		parts = append(parts, part{j.count(along[i]), c, sign})
+		parts = append(parts, part{j.count(s), c, sign})
 	}
 	went := j.went()
 	word := words.T("tasks.ready", words.Count(j.count(rollout.Ready)), words.Count(len(j.plan.Nodes)))
@@ -494,7 +510,7 @@ func (m model) stateLines(j *job, s rollout.State, w int) []string {
 	if len(by) == 0 {
 		return nil
 	}
-	out := []string{m.heading(j.atWord(s), words.Count(len(j.in(s))), w)}
+	out := []string{m.heading(capital(j.atWord(s)), words.Count(len(j.in(s))), w)}
 	for _, why := range slices.SortedFunc(maps.Keys(by), func(a, b string) int { return cmp.Or(len(by[b])-len(by[a]), cmp.Compare(a, b)) }) {
 		for _, l := range folded(strings.Join(nodes.Fold(by[why]), ", "), w) {
 			out = append(out, fg(m.th.Ink, l))
@@ -519,7 +535,11 @@ func (m model) stepLines(j *job, room int) []string {
 	}
 	var out []string
 	for _, s := range j.Steps {
-		out = append(out, m.painted(strings.TrimPrefix(t.Step(s, j.Running, m.now()), "  "), false)...)
+		line := strings.TrimPrefix(t.Step(s, j.Running, m.now()), "  ")
+		if s.Err != nil && j.Err != nil && words.Why(s.Err) == words.Why(j.Err) { // It is said above why.
+			line = strings.TrimRight(strings.TrimSuffix(line, words.Why(s.Err)), " ")
+		}
+		out = append(out, m.painted(line)...)
 	}
 	left := room - len(out) - 2
 	if left < 2 || len(j.says) == 0 || j.says[len(j.says)-1] == "" {
@@ -544,6 +564,18 @@ func clean(s string) string {
 	}, s)
 }
 
+// built are the osimages in the order of their list: each before its builds, and of those the
+// newest first.
+func (m model) built() []string {
+	all := m.diskless()
+	slices.SortStableFunc(all, func(a, b string) int {
+		ra, pa := recipe(a)
+		rb, pb := recipe(b)
+		return cmp.Or(nodes.Compare(ra, rb), cmp.Compare(b2i(pa != ""), b2i(pb != "")))
+	})
+	return all
+}
+
 // fitness is what can be done with an image that was made here, or "".
 func (m model) fitness(name string) string {
 	r := m.made[name]
@@ -556,88 +588,102 @@ func (m model) fitness(name string) string {
 // buildRows lays out the list of osimages: the builds of each below its name, the newest
 // one first.
 func (m model) buildRows() []row {
-	all, w := m.diskless(), m.left()-4
+	all, w := m.built(), m.left()-4
 	if len(all) == 0 {
 		return []row{{text: fg(m.th.Muted, words.T("images.undefined"))}}
 	}
 	used := report.Counts(m.view)
-	const count, state, made, size = 7, 10, 11, 6
-	label := func(n string) string {
+	type cells struct{ name, nodes, stands, made, size, says string }
+	head := cells{"  " + words.T("col.image"), words.T("col.nodes"), words.T("col.state"), words.T("col.made"), words.T("col.size"), words.T("col.note")}
+	table := make([]cells, len(all))
+	tints := make([]color.Color, len(all))
+	for i, n := range all {
+		is, r := m.view.Images[n], m.made[n]
+		c := cells{name: "  " + n}
 		if _, part := recipe(n); part != "" {
-			return "  " + part
+			c.name = "    " + part
+		}
+		given := 0
+		for _, count := range used[n] {
+			given += count
+		}
+		if given > 0 {
+			c.nodes = words.Count(given)
+		}
+		fitness := m.fitness(n)
+		if tints[i] = m.th.Muted; fitness != "" {
+			c.stands = words.T("build." + fitness)
+		}
+		switch fitness {
+		case "rejected", "half-gone":
+			tints[i] = m.th.Bad
+		case "unfinished", "unchecked":
+			tints[i] = m.th.Wait
+		}
+		at := is.Packed.At
+		if r != nil && !r.At.IsZero() {
+			at = r.At
+		}
+		if !at.IsZero() {
+			c.made = report.Ago(m.now().Sub(at))
+		}
+		if is.Packed.Size > 0 {
+			c.size = report.Size(is.Packed.Size)
+		}
+		if r != nil {
+			c.says = cmp.Or(r.Rejected, r.Note)
+		}
+		table[i] = c
+	}
+	width := func(of func(cells) string) int {
+		n := ansi.StringWidth(of(head))
+		for _, c := range table {
+			n = max(n, ansi.StringWidth(of(c)))
 		}
 		return n
 	}
-	name := 14
-	for _, n := range all {
-		if l := ansi.StringWidth(label(n)); l+2 <= w-count-state-made-size-8 { // A longer one has a line for itself.
-			name = max(name, l+2)
+	count, stands := width(func(c cells) string { return c.nodes }), width(func(c cells) string { return c.stands })
+	made, size := width(func(c cells) string { return c.made }), width(func(c cells) string { return c.size })
+	rest := w - count - stands - made - size - 8
+	name := ansi.StringWidth(head.name)
+	for _, c := range table {
+		if l := ansi.StringWidth(c.name); l <= rest { // A longer one has a line for itself.
+			name = max(name, l)
 		}
 	}
-	note := w - name - count - state - made - size - 10
-	line := func(first, nodes, stands, when, big, says string, tint color.Color) string {
-		s := first + fg(m.th.Muted, right(nodes, count)) + "  " + fg(tint, fit(stands, state)) + "  " + fg(m.th.Muted, right(when, made)+"  "+right(big, size))
+	note := rest - name - 2
+	line := func(first string, c cells, tint color.Color) string {
+		s := first + "  " + fg(m.th.Muted, right(c.nodes, count)) + "  " + fg(tint, fit(c.stands, stands)) + "  " + fg(m.th.Muted, right(c.made, made)+"  "+right(c.size, size))
 		if note >= 8 {
-			s += "  " + fg(m.th.Muted, ansi.Truncate(says, note, "…"))
+			s += "  " + fg(m.th.Muted, ansi.Truncate(c.says, note, "…"))
 		}
 		return s
 	}
 	var rows []row
 	last := ""
-	for _, n := range all {
+	for i, n := range all {
 		if of, part := recipe(n); part != "" && of != last {
 			rows = append(rows, row{text: "  " + fg(m.th.Ink, of)})
 			last = of
+		} else if part == "" { // It is the title of its builds as well.
+			last = n
 		}
-		i, r := m.view.Images[n], m.made[n]
-		given := 0
-		for _, c := range used[n] {
-			given += c
-		}
-		fitness, word, tint := m.fitness(n), "", m.th.Muted
-		if fitness != "" {
-			word = words.T("build." + fitness)
-		}
-		switch fitness {
-		case "rejected", "half-gone":
-			tint = m.th.Bad
-		case "unfinished", "unchecked":
-			tint = m.th.Wait
-		}
-		at := i.Packed.At
-		if r != nil && !r.At.IsZero() {
-			at = r.At
-		}
-		number, when, big, says := "", "", "", ""
-		if given > 0 {
-			number = words.Count(given)
-		}
-		if !at.IsZero() {
-			when = report.Ago(m.now().Sub(at))
-		}
-		if i.Packed.Size > 0 {
-			big = report.Size(i.Packed.Size)
-		}
-		if r != nil {
-			says = cmp.Or(r.Rejected, r.Note)
-		}
-		first := "  "
+		c := table[i]
+		text := c.name
 		if slices.Contains(m.chosen, n) {
-			first = m.sign("●", "*") + " "
+			text = m.sign("●", "*") + text[1:]
 		}
-		if ansi.StringWidth(label(n))+2 > name { // Never cut: half a name is another name.
-			rows = append(rows, row{text: fg(m.th.Ink, first+n)})
+		first := fit(text, name)
+		if ansi.StringWidth(text) > name { // Never cut: half a name is another name.
+			rows = append(rows, row{text: fg(m.th.Ink, text)})
 			first = strings.Repeat(" ", name)
-		} else {
-			first = fit(first+label(n), name)
 		}
-		rows = append(rows, row{id: "image:" + n, pick: pick{kind: "image", name: n}, why: n + " \x00 " + says,
-			text: line(fg(m.th.Ink, first), number, word, when, big, says, tint)})
+		rows = append(rows, row{id: "image:" + n, pick: pick{kind: "image", name: n}, why: n + " \x00 " + c.says, text: line(fg(m.th.Ink, first), c, tints[i])})
 	}
-	head := fg(m.th.Faint, ansi.Strip(line(fit("  "+words.T("col.image"), name), words.T("col.nodes"), words.T("col.state"), words.T("col.made"), words.T("col.size"), words.T("col.note"), m.th.Faint)))
+	title := fg(m.th.Faint, ansi.Strip(line(fit(head.name, name), head, m.th.Faint)))
 	room := m.body() - 1
 	from := window(rows, m.selected(), room)
-	return append([]row{{text: head}}, rows[from:min(len(rows), from+room)]...)
+	return append([]row{{text: title}}, rows[from:min(len(rows), from+room)]...)
 }
 
 // taskSide is a task next to the list that the cursor is on.

@@ -203,6 +203,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
+		if m.w < smallestW || m.h < smallestH {
+			return m, nil
+		}
+		// With more room, what was above the window comes back into it.
+		if m.page == help || m.page == checks {
+			m.scroll = max(0, min(m.scroll, m.text()-m.body()))
+		}
+		if m.page == paper {
+			m.sheet.scroll = max(0, min(m.sheet.scroll, len(m.sheetText())-m.sheetRoom()))
+		}
 	case tea.BackgroundColorMsg:
 		if m.o.Theme == "" {
 			m.th = NewTheme(msg.IsDark()).Over(msg.Color).In(m.profile)
@@ -279,7 +289,7 @@ func (m model) paste(text string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	s := m.sheet
-	if len(s.fields) == 0 || s.doing || len(s.fields[s.at].choices) > 0 {
+	if len(s.there()) == 0 || s.doing || len(s.fields[s.at].choices) > 0 {
 		return m, nil
 	}
 	f := &s.fields[s.at]
@@ -386,6 +396,9 @@ func (m model) press(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	if m.shown && k != "q" && k != "ctrl+c" && k != "r" && k != "esc" && k != "left" {
+		return m, nil // The error is over the page, and nobody would see what another key does.
+	}
 	switch k {
 	case "q", "ctrl+c":
 		return m, tea.Quit
@@ -462,6 +475,9 @@ func (m *model) up() {
 	case m.page == list && m.find != "":
 		m.find = ""
 	case len(m.back) > 0:
+		if m.page == list || m.page == builds { // Those were picked for this page.
+			m.chosen = nil
+		}
 		m.page, m.back = m.back[len(m.back)-1], m.back[:len(m.back)-1]
 		m.scroll = 0 // That was of the page that is left.
 	}

@@ -66,11 +66,8 @@ func (m model) draw() string {
 	for len(lines) < m.h {
 		lines = append(lines, "")
 	}
-	lines = lines[:m.top()+m.body()]
-	if m.explains() {
-		lines = append(lines, m.about())
-	}
-	lines = append(lines, m.rule("┴", "+"))
+	lines = append(lines[:m.top()+m.body()], m.rule("┴", "+"))
+	lines = append(lines, m.about()...)
 	if m.counted() {
 		lines = append(lines, m.totals())
 	}
@@ -93,7 +90,10 @@ func (m model) top() int {
 // body is how many lines there are between those above and those below.
 func (m model) body() int {
 	n := m.h - m.top() - 2 // A line, and the keys.
-	if m.explains() {
+	switch {
+	case m.page == paper: // Its command can be long.
+		n -= len(m.about())
+	case m.explains():
 		n--
 	}
 	if m.counted() {
@@ -103,9 +103,9 @@ func (m model) body() int {
 }
 
 // explains reports whether there is a line below the body for what the selected row is
-// about, or for the command. Where a second pane says it, there is not.
+// about. Where a second pane says it, there is not.
 func (m model) explains() bool {
-	return m.page == paper || !m.split() && (m.page == home || m.page == list || m.page == tasks || m.page == builds)
+	return m.view != nil && !m.shown && !m.split() && (m.page == home || m.page == list || m.page == tasks || m.page == builds)
 }
 
 // counted reports whether the nodes are counted below the body, on a page that has no room
@@ -146,37 +146,49 @@ func (m model) sign(sign, plain string) string {
 	return sign
 }
 
+// capital is a word as it begins a title.
+func capital(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
 // header is the title: the name and the page on the left, how much and how old it is on
 // the right. On a high screen the name has a line of its own, above the machine and the page.
 func (m model) header() []string {
 	logo := m.logo()
 	name := m.name() + " " + fg(m.th.Muted, version.Short())
-	where := m.o.Host
+	where, brief := m.o.Host, "" // And what it is called where there is little room.
 	switch m.page {
 	case list:
 		where = words.T("head.list")
 		if m.pick.name != "" {
-			where = m.pick.name
+			where = capital(m.pick.name)
+			if m.pick.kind == "image" || m.pick.kind == "group" { // Those are names.
+				where, brief = m.pick.name, m.short(m.pick.name)
+			}
 		}
 	case single:
 		where = m.node
 	case checks:
-		where = words.T("key.checks")
+		where = capital(words.T("key.checks"))
 	case help:
-		where = words.T("key.help")
+		where = capital(words.T("key.help"))
 	case tasks:
-		where = words.T("key.tasks")
+		where = capital(words.T("key.tasks"))
 	case builds:
-		where = words.T("key.builds")
+		where = capital(words.T("key.builds"))
 	case progress:
 		where = m.task
 		if m.one != nil {
 			where += " " + m.one.Kind
 		}
 	case paper:
-		where = m.sheet.title
+		where = capital(m.sheet.title)
 	}
 	var r []string
+	unread := "" // That some boot files are not known.
 	switch {
 	case m.reading && !m.whole && m.view != nil && m.page != checks:
 		read := 0
@@ -207,7 +219,8 @@ func (m model) header() []string {
 		}
 		// Every node can be well for now, and what they start next is not known.
 		if n := len(m.view.Unread()); n > 0 && m.w >= 80 {
-			r = append(r, fg(m.th.Wait, words.N("boot.short", n)))
+			unread = fg(m.th.Wait, words.N("boot.short", n))
+			r = append(r, unread)
 		}
 		// While it is read again, what is on the screen is as old as before.
 		if age := report.Ago(m.now().Sub(m.view.At)); m.err != nil {
@@ -216,7 +229,7 @@ func (m model) header() []string {
 			r = append(r, fg(m.th.Muted, age))
 		}
 	}
-	many := "" // How many nodes the page is about.
+	many, sorted := "", "" // How many nodes the page is about, and how they are sorted.
 	if m.whole {
 		n := len(m.view.Nodes)
 		if m.page == list {
@@ -226,8 +239,13 @@ func (m model) header() []string {
 			many = fg(m.th.Muted, words.N("count.nodes", n))
 		}
 		if m.page == list {
-			r = slices.Insert(r, 0, fg(m.th.Muted, words.T([]string{"sort.look", "sort.name", "sort.up", "sort.jobs"}[m.order])))
+			sorted = fg(m.th.Muted, words.T([]string{"sort.look", "sort.name", "sort.up", "sort.jobs"}[m.order]))
+			r = slices.Insert(r, 0, sorted)
 		}
+	}
+	chosen := ""
+	if n := len(m.chosen); n > 0 && (m.page == list || m.page == builds) { // Some of them can be out of sight.
+		chosen = fg(m.th.Mark, words.T("count.chosen", words.Count(n)))
 	}
 	var first []string
 	l := " " + logo[0] + " " + name
@@ -240,22 +258,46 @@ func (m model) header() []string {
 	} else if many != "" {
 		r = append([]string{many}, r...)
 	}
-	if m.page == list && m.w < 80 && (m.finding || m.find != "") { // What is looked for needs the room.
-		r = r[:min(len(r), 1)]
-	}
-	rest := strings.Join(r, m.dot())
-	for len(r) > 2 && ansi.StringWidth(l)+ansi.StringWidth(rest)+4 > m.w { // How many and how old is said last.
-		r = slices.Delete(r, 1, 2)
-		rest = strings.Join(r, m.dot())
+	if chosen != "" {
+		r = append([]string{chosen}, r...)
 	}
 	joint := m.dot()
 	if m.roomy() && m.page == home { // Nothing stands before the machine.
 		joint = ""
 	}
-	room := m.w - 2 - ansi.StringWidth(l) - ansi.StringWidth(joint) - ansi.StringWidth(rest) - 4
+	looking := m.page == list && (m.finding || m.find != "")
+	space := func() int {
+		return m.w - 2 - ansi.StringWidth(l) - ansi.StringWidth(joint) - ansi.StringWidth(strings.Join(r, m.dot())) - 4
+	}
+	need := ansi.StringWidth(where)
+	if brief != "" {
+		need = ansi.StringWidth(brief)
+	}
+	if looking {
+		need += 6 + ansi.StringWidth(m.find)
+	}
+	// What the page is about has to be there. How the nodes are sorted goes first, and how many
+	// there are before that something is not known.
+	for len(r) > 1 && space() < need {
+		at := slices.Index(r, sorted)
+		if at < 0 && unread != "" {
+			at = slices.Index(r, many)
+		}
+		if at < 0 && (len(r) > 2 || looking) {
+			at = len(r) - 2
+		}
+		if at < 0 {
+			break
+		}
+		r = slices.Delete(r, at, at+1)
+	}
+	rest, room := strings.Join(r, m.dot()), space()
+	if brief != "" && ansi.StringWidth(where) > room {
+		where = brief
+	}
 	if where != "" && room > 6 {
 		looks := ""
-		if m.page == list && (m.finding || m.find != "") {
+		if looking {
 			cursor := ""
 			if m.finding {
 				cursor = m.sign("▏", "_")
@@ -462,6 +504,9 @@ func inNumber(word string, at int) bool {
 
 // nodeLines is everything about a node.
 func (m model) nodeLines(name string, w int) []string {
+	if name == "" { // Nothing is selected, as when no node has the words that were looked for.
+		return nil
+	}
 	i := slices.IndexFunc(m.view.Nodes, func(n look.Node) bool { return n.Name == name })
 	if i < 0 { // It was there before the last reading.
 		return []string{fg(m.th.Muted, words.T("node.gone", name))}
@@ -510,18 +555,34 @@ func (m model) groupLines(p pick, w int) []string {
 	return append(out, m.nodeMap(p, w)...)
 }
 
-// about is the line above the keys: what the selected row is about, where there is no
-// second pane, and the command that a sheet stands for.
-func (m model) about() string {
-	if m.page == paper && !m.shown {
+// about is what stands between the page and the keys: what the selected row is about, where
+// there is no second pane, and the command that a sheet stands for.
+func (m model) about() []string {
+	if m.page == paper && !m.shown && m.w >= smallestW {
 		if m.sheet.why {
-			return ""
+			return nil
 		}
-		return " " + bold(m.th.Mark, "$") + " " + fg(m.th.Ink, ansi.Truncate(quoted(m.sheet.typed()), m.w-4, "…"))
+		all := folded(quoted(m.sheet.typed()), m.w-6)
+		if len(all) > 3 { // The names of the nodes are the long part, and what it does with them comes after those.
+			all = []string{all[0], ansi.Truncate(all[1], m.w-8, "") + " …", all[len(all)-1]}
+		}
+		for i, l := range all {
+			head := "   "
+			if i == 0 {
+				head = " " + bold(m.th.Mark, "$") + " "
+			}
+			all[i] = head + strings.Repeat(" ", min(i, 1)*2) + fg(m.th.Ink, l)
+		}
+		return all
 	}
-	if m.view == nil || m.shown || !m.explains() {
-		return ""
+	if !m.explains() {
+		return nil
 	}
+	return []string{m.aboutRow()}
+}
+
+// aboutRow is the line about the selected row.
+func (m model) aboutRow() string {
 	id := m.selected()
 	for _, r := range m.rows() {
 		if r.id != id || id == "" {
@@ -630,17 +691,19 @@ func (m model) caps() []cap {
 	case m.shown:
 		add("r", "key.again")
 		add("esc", "key.close")
+		add("q", "key.quit")
+		return all
 	case m.page == paper:
 		if s := m.sheet; s.can() {
 			add("enter", "key.start")
 		}
-		if len(m.sheet.fields) > 1 {
+		if len(m.sheet.there()) > 1 {
 			add(m.sign("↑↓", "up/down"), "key.field")
 		}
-		if s := m.sheet; len(s.fields) > 0 && len(s.fields[s.at].choices) > 1 {
+		if s := m.sheet; len(s.there()) > 0 && len(s.fields[s.at].choices) > 1 {
 			add(m.sign("←→", "left/right"), "key.change")
 		}
-		if len(m.sheetText()) > m.sheetRoom() {
+		if len(m.sheetText()) > m.sheet.scroll+m.sheetRoom() {
 			add("pgdn", "key.more")
 		}
 		add("esc", "key.back")
@@ -666,6 +729,7 @@ func (m model) caps() []cap {
 		acts()
 		add("esc", "key.back")
 	case m.page == builds:
+		add("enter", "key.nodes")
 		acts()
 		add("space", "key.pick")
 		add("esc", "key.back")
@@ -680,14 +744,14 @@ func (m model) caps() []cap {
 		add("r", "key.again")
 		add("esc", "key.back")
 	case m.page == single, m.page == checks:
-		if m.page == checks && m.text() > m.body() {
+		if m.page == checks && m.text() > m.scroll+m.body() {
 			add("down", "key.more")
 		}
 		acts()
 		add("r", "key.again")
 		add("esc", "key.back")
 	case m.page == help:
-		if m.text() > m.body() {
+		if m.text() > m.scroll+m.body() {
 			add("down", "key.more")
 		}
 		add("esc", "key.back")
@@ -696,16 +760,26 @@ func (m model) caps() []cap {
 		add("?", "key.help")
 		add("q", "key.quit")
 	}
-	for { // The help and the way out are the last to go.
+	// The help, and the way back or out, are the last to go: whoever does not see the way back
+	// takes the way out.
+	keep := 2
+	if m.page != home && len(all) > 2 && all[len(all)-3].key == "esc" {
+		keep = 3
+	}
+	for {
 		at := 1
 		for i, k := range all {
 			all[i].from, all[i].to = at, at+ansi.StringWidth(k.key)+3+ansi.StringWidth(k.label)
 			at = all[i].to + 2
 		}
-		if at-2 < m.w || len(all) < 3 { // As far as the lines above go.
+		switch {
+		case at-2 < m.w || len(all) <= keep: // As far as the lines above go.
 			return all
+		case keep == 3 && all[len(all)-1].key == "q":
+			all, keep = all[:len(all)-1], 2
+		default:
+			all = slices.Delete(all, len(all)-keep-1, len(all)-keep)
 		}
-		all = slices.Delete(all, len(all)-3, len(all)-2)
 	}
 }
 

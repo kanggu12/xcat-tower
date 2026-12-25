@@ -40,6 +40,12 @@ type Desk struct {
 	Do func(ctx context.Context, args ...string) (exit int, says string)
 	// Why there is none of this, or nil.
 	Why error
+	// Demo: there is no cluster, and nothing begins.
+	Demo bool
+	// How many go first and how many at once when nobody says it, and what comes after those
+	// that go first. Zero: not known.
+	Canary, Fanout int
+	After          string
 }
 
 // job is a task, and for one whose nodes are on their way how they stand.

@@ -214,7 +214,7 @@ func (a *app) root() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return a.screen(c.Context(), src, tui.Options{Host: a.host, ASCII: a.ascii})
+			return a.screen(c.Context(), src, tui.Options{Host: a.host, ASCII: a.ascii, Desk: a.desk(c.Context(), src)})
 		},
 	}
 	root.SetVersionTemplate("xcat-tower {{.Version}}\n")

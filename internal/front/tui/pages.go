@@ -63,8 +63,13 @@ func (m model) helpLines() []string {
 		}
 		out = append(out, "   "+bold(m.th.Ink, words.T(key)))
 	}
+	keys := func(all ...[3]string) {
+		for _, k := range all {
+			out = append(out, "   "+fit(m.th.key(k[0], ""), 9)+fg(m.th.Ink, fit(words.T(k[1]), 40))+fg(m.th.Muted, k[2]))
+		}
+	}
 	title("help.keys")
-	for _, k := range [][3]string{
+	keys([][3]string{
 		{"enter", "help.open", "xcat-tower node NODE"},
 		{"n", "help.nodes", "xcat-tower nodes"},
 		{"g", "help.groups", ""},
@@ -73,8 +78,27 @@ func (m model) helpLines() []string {
 		{"/", "help.find", "xcat-tower nodes NODERANGE"},
 		{"r", "help.again", "xcat-tower status"},
 		{"q", "help.quit", ""},
-	} {
-		out = append(out, "   "+fit(m.th.key(k[0], ""), 9)+fg(m.th.Ink, fit(words.T(k[1]), 40))+fg(m.th.Muted, k[2]))
+	}...)
+	if m.o.Desk != nil {
+		// Whatever these do is shown first, as the command that would do it, and begins with enter.
+		title("help.does")
+		keys([][3]string{
+			{"h", "help.tasks", "xcat-tower tasks"},
+			{"i", "help.builds", "xcat-tower images"},
+			{"space", "help.pick", ""},
+			{"d", "help.deploy", "xcat-tower deploy OSIMAGE NODERANGE"},
+			{"w", "help.power", "xcat-tower power on|off|reboot"},
+			{"f", "help.recover", "xcat-tower recover NODERANGE"},
+			{"y", "help.diagnose", "xcat-tower diagnose NODERANGE"},
+			{"b", "help.build", "xcat-tower build OSIMAGE"},
+			{"e", "help.commit", "xcat-tower commit OSIMAGE"},
+			{"v", "help.diff", "xcat-tower diff OSIMAGE OSIMAGE"},
+			{"x", "help.prune", "xcat-tower prune OSIMAGE"},
+			{"p", "help.pause", "xcat-tower pause|resume TASK"},
+			{"a", "help.abort", "xcat-tower abort TASK"},
+			{"t", "help.retry", "xcat-tower retry TASK"},
+			{"u", "help.rollback", "xcat-tower rollback TASK"},
+		}...)
 	}
 	title("help.signs")
 	for _, g := range []struct {

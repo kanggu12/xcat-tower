@@ -23,6 +23,7 @@ type row struct {
 	text string
 	pick pick   // The nodes that it opens.
 	node string // Or the one node.
+	task string // Or the task.
 	why  string // For the line at the bottom.
 }
 
@@ -53,6 +54,9 @@ func (m model) body() int {
 	if m.page == help || m.page == checks {
 		return m.h - 4
 	}
+	if m.page == tasks || m.page == progress || m.page == paper { // One line about the selected row, or the command.
+		return m.h - 5
+	}
 	return m.h - 6
 }
 
@@ -61,10 +65,10 @@ const wide = 110
 
 // left is the width of the left pane, or of the only one.
 func (m model) left() int {
-	if m.w < wide || m.page == single || m.page == help || m.page == checks {
+	if m.w < wide || m.page == single || m.page == help || m.page == checks || m.page == tasks || m.page == progress || m.page == paper {
 		return m.w
 	}
-	if m.page == list {
+	if m.page == list || m.page == builds {
 		return m.w - max(50, m.w*9/20)
 	}
 	return max(62, m.w/2)
@@ -80,6 +84,12 @@ func (m model) rows() []row {
 		return m.homeRows()
 	case list:
 		return m.listRows()
+	case tasks:
+		return m.taskRows()
+	case progress:
+		return m.stateRows()
+	case builds:
+		return m.buildRows()
 	}
 	return nil
 }
@@ -97,11 +107,29 @@ func (m model) ids() []string {
 		}
 		return all
 	}
-	if m.page != home {
+	switch m.page {
+	case tasks:
+		for _, j := range m.everyJob() {
+			all = append(all, "task:"+j.ID)
+		}
+		return all
+	case builds:
+		for _, name := range m.diskless() {
+			all = append(all, "image:"+name)
+		}
+		return all
+	case progress:
+		for _, r := range m.stateRows() {
+			if r.id != "" {
+				all = append(all, r.id)
+			}
+		}
+		return all
+	case home:
+	default:
 		return nil
 	}
-	looks, _ := m.lookRows()
-	for _, r := range slices.Concat(looks, m.imageRows(m.left())) {
+	for _, r := range m.homeAll() {
 		if r.id != "" {
 			all = append(all, r.id)
 		}
@@ -128,7 +156,7 @@ func (m model) move(n int) model {
 	case help:
 		m.scroll = max(0, min(m.scroll+n, len(m.helpLines())-m.body()))
 		return m
-	case home, list:
+	case home, list, tasks, progress, builds:
 	default:
 		return m
 	}
@@ -152,9 +180,15 @@ func (m *model) enter() {
 		m.open(single)
 		return
 	}
-	for _, r := range m.homeAll() {
+	rows := m.rows()
+	if m.page == home {
+		rows = m.homeAll()
+	}
+	for _, r := range rows {
 		switch {
 		case r.id != id:
+		case r.task != "":
+			m.follow(r.task)
 		case r.node != "":
 			m.node = r.node
 			m.open(single)
@@ -167,7 +201,18 @@ func (m *model) enter() {
 // homeAll are all the rows of the first page.
 func (m model) homeAll() []row {
 	looks, _ := m.lookRows()
-	return slices.Concat(looks, m.imageRows(m.left()))
+	return slices.Concat(looks, m.liveRows(m.liveRoom()), m.imageRows(m.left()))
+}
+
+// liveRoom is how many tasks the first page has room for. Two are always there.
+func (m model) liveRoom() int { return max(2, m.body()/6) }
+
+// liveLines is how many lines of the first page the tasks take.
+func (m model) liveLines() int {
+	if len(m.live) == 0 {
+		return 0
+	}
+	return min(len(m.live), m.liveRoom()) + 2
 }
 
 // lookRows are the rows of what needs a look, as many as there is room for, and how
@@ -177,7 +222,7 @@ func (m model) lookRows() ([]row, int) {
 	// The images get what they need, and at least half: a cluster on which much is
 	// wrong still has to show what runs on it.
 	images := len(m.imageRows(m.left()))
-	room := max(3, m.body()-5-min(images, max(4, m.body()/2-2)))
+	room := max(3, m.body()-m.liveLines()-5-min(images, max(4, m.body()/2-2)))
 	shown := all
 	if len(all) > room {
 		shown = all[:room-1]
@@ -383,6 +428,13 @@ func (m model) homeRows() []row {
 		out = append(out, row{text: fg(m.th.Muted, words.T("look.reading"))})
 	}
 	out = append(out, row{})
+	if live := m.liveRows(m.liveRoom()); len(live) > 0 {
+		note := ""
+		if n := len(m.live) - len(live); n > 0 {
+			note = words.N("look.more", n)
+		}
+		out = append(append(append(out, title(words.T("tasks.title"), note)), live...), row{})
+	}
 
 	images := m.imageRows(w)
 	room := h - len(out) - 1
@@ -552,6 +604,9 @@ func (m model) listRows() []row {
 			*drop = 0
 		}
 	}
+	if len(m.chosen) > 0 { // Room for the sign of those that were picked.
+		name += 2
+	}
 	line := func(c cells, sign string, ink, soft func(string) string) string {
 		s := sign + ink(fit(c.name, name-ansi.StringWidth(sign))) + "  " + fit(c.state, st) + "  " + soft(fit(c.assigned, as))
 		if ru > 0 {
@@ -579,7 +634,13 @@ func (m model) listRows() []row {
 	for i := range rows {
 		n, c := all[from+i], table[from+i]
 		c.state = fg(m.th.Of(n.State), c.state)
-		rows[i].text = line(c, fg(m.th.Of(n.State), m.mark(n.State))+" ", ink, muted)
+		sign := fg(m.th.Of(n.State), m.mark(n.State)) + " "
+		if slices.Contains(m.chosen, n.Name) {
+			sign += fg(m.th.Ink, m.sign("●", "*")) + " "
+		} else if len(m.chosen) > 0 {
+			sign += "  "
+		}
+		rows[i].text = line(c, sign, ink, muted)
 		rows[i].why = n.Name + " \x00 " + words.Why(n.Why)
 	}
 	return append([]row{{text: line(head, "", muted, muted)}}, rows...)

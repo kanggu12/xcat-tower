@@ -40,6 +40,10 @@ func (m model) draw() string {
 		body = all[min(m.scroll, len(all)):]
 	case m.page == checks:
 		body = m.checkLines()
+	case m.page == paper:
+		body = m.sheetLines()
+	case m.page == progress:
+		body = m.progressLines()
 	case m.view == nil:
 		body = []string{"   " + fg(m.th.Muted, words.T("reading.first"))}
 	case len(m.view.Nodes) == 0:
@@ -54,7 +58,11 @@ func (m model) draw() string {
 		lines = append(lines, "")
 	}
 	lines = append(lines[:2+m.body()], "")
-	if m.page != help && m.page != checks {
+	switch m.page {
+	case help, checks:
+	case tasks, progress, paper:
+		lines = append(lines, m.about())
+	default:
 		lines = append(lines, m.about(), m.totals())
 	}
 	return m.frame(append(lines, m.keys()))
@@ -104,6 +112,17 @@ func (m model) header() string {
 		where = words.T("key.checks")
 	case help:
 		where = words.T("key.help")
+	case tasks:
+		where = words.T("key.tasks")
+	case builds:
+		where = words.T("key.builds")
+	case progress:
+		where = m.task
+		if m.one != nil {
+			where += " " + m.one.Kind
+		}
+	case paper:
+		where = m.sheet.title
 	}
 	var r []string
 	switch {
@@ -121,6 +140,10 @@ func (m model) header() string {
 		}
 		if m.all != nil {
 			r = append(r, fg(m.th.Muted, report.Ago(m.now().Sub(m.checked))))
+		}
+	case m.page == tasks || m.page == progress || m.page == paper: // They are not about how the nodes were.
+		if m.deskErr != nil {
+			r = append(r, fg(m.th.Bad, words.T("tasks.unread")))
 		}
 	case m.view == nil:
 		if m.reading {
@@ -209,9 +232,15 @@ func (m model) side(id string, w int) []string {
 	if m.page == list {
 		return m.nodeLines(id, w)
 	}
-	for _, r := range m.homeAll() {
+	rows := m.rows()
+	if m.page == home {
+		rows = m.homeAll()
+	}
+	for _, r := range rows {
 		switch {
 		case r.id != id || id == "":
+		case r.task != "":
+			return m.taskSide(r.task, w)
 		case r.node != "":
 			return m.nodeLines(r.node, w)
 		case r.pick.kind == "image":
@@ -279,7 +308,11 @@ func folded(text string, w int) []string {
 		for ansi.StringWidth(word) > w {
 			head := ansi.Truncate(word, max(w, 2), "")
 			for _, parts := range []string{"./,", "-_:@"} {
-				if at := strings.LastIndexAny(head, parts); at > 0 {
+				at := strings.LastIndexAny(head, parts)
+				for at > 0 && inNumber(word, at) {
+					at = strings.LastIndexAny(head[:at], parts)
+				}
+				if at > 0 {
 					head = head[:at+1]
 					break
 				}
@@ -289,6 +322,15 @@ func folded(text string, w int) []string {
 		line = word
 	}
 	return append(out, line)
+}
+
+// inNumber reports whether a dot is one in a number, as in "rocky9.6", and not the one
+// before the date of a build.
+func inNumber(word string, at int) bool {
+	digit := func(r rune) bool { return r >= '0' && r <= '9' }
+	after := word[at+1:]
+	n := len(after) - len(strings.TrimLeftFunc(after, digit))
+	return word[at] == '.' && at > 0 && digit(rune(word[at-1])) && n > 0 && n < 8
 }
 
 // nodeLines is everything about a node.
@@ -392,7 +434,13 @@ func (m model) about() string {
 		}
 		return " " + fg(m.th.Muted, words.T("key.find")) + "  " + fg(m.th.Ink, m.find+cursor)
 	}
-	if m.view == nil || m.shown || m.left() < m.w || m.page != home && m.page != list {
+	if m.page == paper && !m.shown {
+		if m.sheet.why {
+			return ""
+		}
+		return " " + fg(m.th.Muted, ansi.Truncate(quoted(m.sheet.typed()), m.w-2, "…"))
+	}
+	if m.view == nil || m.shown || m.left() < m.w || m.page != home && m.page != list && m.page != tasks && m.page != builds {
 		return ""
 	}
 	id := m.selected()
@@ -400,7 +448,10 @@ func (m model) about() string {
 		if r.id != id || id == "" {
 			continue
 		}
-		if r.pick.kind == "image" || r.pick.kind == "group" {
+		if r.task != "" && m.page == home {
+			return " " + fg(m.th.Ink, r.task) + m.dot() + fg(m.th.Muted, ansi.Truncate(strings.Join(m.byID(r.task).Images, " "), max(8, m.w-14), "…"))
+		}
+		if m.page == home && (r.pick.kind == "image" || r.pick.kind == "group") {
 			return " " + fg(m.th.Ink, ansi.Truncate(m.summary(r.pick), m.w-3, "…"))
 		}
 		who, why, _ := strings.Cut(r.why, " \x00 ")
@@ -431,7 +482,7 @@ func (m model) summary(p pick) string {
 
 // totals counts the nodes by state, and shows what the signs mean by it.
 func (m model) totals() string {
-	if m.view == nil || m.page == help || m.page == checks {
+	if m.view == nil || m.page == help || m.page == checks || m.page == tasks || m.page == progress || m.page == paper {
 		return ""
 	}
 	counts := map[state.State]int{}
@@ -483,6 +534,11 @@ func (m model) keys() string {
 	type k struct{ key, label string }
 	var all []k
 	add := func(key, label string) { all = append(all, k{key, words.T(label)}) }
+	acts := func() {
+		for _, d := range m.does() {
+			all = append(all, k{d[0], d[1]})
+		}
+	}
 	switch {
 	case m.finding:
 		add("enter", "key.done")
@@ -490,8 +546,23 @@ func (m model) keys() string {
 	case m.shown:
 		add("r", "key.again")
 		add("esc", "key.close")
+	case m.page == paper:
+		if s := m.sheet; s.can() {
+			add("enter", "key.start")
+		}
+		if len(m.sheet.fields) > 1 {
+			add(m.sign("↑↓", "up/down"), "key.field")
+		}
+		if s := m.sheet; len(s.fields) > 0 && len(s.fields[s.at].choices) > 1 {
+			add(m.sign("←→", "left/right"), "key.change")
+		}
+		if len(m.sheetText()) > m.sheetRoom() {
+			add("pgdn", "key.more")
+		}
+		add("esc", "key.back")
 	case m.page == home && m.view != nil && len(m.view.Nodes) > 0:
 		add("enter", "key.open")
+		acts()
 		add("n", "key.nodes")
 		if m.groups {
 			add("g", "key.images")
@@ -504,13 +575,28 @@ func (m model) keys() string {
 	case m.page == home:
 		add("r", "key.again")
 		add("c", "key.checks")
+	case m.page == tasks, m.page == progress:
+		if len(m.ids()) > 0 {
+			add("enter", "key.open")
+		}
+		acts()
+		add("esc", "key.back")
+	case m.page == builds:
+		acts()
+		add("space", "key.pick")
+		add("esc", "key.back")
 	case m.page == list:
 		add("enter", "key.open")
+		if m.desk() {
+			add("space", "key.pick")
+		}
+		acts()
 		add("s", "key.sort")
 		add("/", "key.find")
 		add("r", "key.again")
 		add("esc", "key.back")
 	case m.page == single, m.page == checks:
+		acts()
 		add("r", "key.again")
 		add("esc", "key.back")
 	case m.page == help:
@@ -519,7 +605,7 @@ func (m model) keys() string {
 		}
 		add("esc", "key.back")
 	}
-	if !m.finding && m.page != help {
+	if !m.finding && m.page != help && (m.page != paper || m.shown) {
 		add("?", "key.help")
 		add("q", "key.quit")
 	}

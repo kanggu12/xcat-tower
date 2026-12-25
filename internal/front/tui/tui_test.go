@@ -372,6 +372,8 @@ func TestFolded(t *testing.T) {
 		{"0 jobs  Not responding [slurm@2026-12-24T20:39:15]", 30, "0 jobs  Not responding|[slurm@2026-12-24T20:39:15]"},
 		{"rocky9.6-x86_64-netboot-compute.20261218-1", 41, "rocky9.6-x86_64-netboot-compute.|20261218-1"},
 		{"/install/netboot/rocky9.9/x86_64/compute", 30, "/install/netboot/rocky9.9/|x86_64/compute"},
+		{"rocky9.6-x86_64-netboot-compute.20261218-1", 26, "rocky9.6-x86_64-netboot-|compute.20261218-1"},
+		{"/install/netboot/rocky9.6-x86_64", 27, "/install/netboot/|rocky9.6-x86_64"},
 		{"one-very-long-word", 10, "one-very-|long-word"},
 		{"abcdefghijkl", 5, "abcde|fghij|kl"},
 		{"배정된 이미지로 떠 있음", 14, "배정된|이미지로 떠|있음"},

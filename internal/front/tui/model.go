@@ -13,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 
+	"github.com/kanggu12/xcat-tower/internal/core/image"
 	"github.com/kanggu12/xcat-tower/internal/engine/doctor"
 	"github.com/kanggu12/xcat-tower/internal/engine/look"
 )
@@ -26,6 +27,10 @@ const (
 	single             // One node.
 	checks             // What doctor says.
 	help
+	tasks    // What is being done and was done.
+	progress // One task.
+	builds   // The osimages, and what is known about how they were made.
+	paper    // A command that is put together, or what one says.
 )
 
 // sortBy is the order of the list of nodes.
@@ -59,6 +64,7 @@ type Options struct {
 	Host  string
 	ASCII bool
 	Theme string // "dark", "light", or "" to ask the terminal.
+	Desk  *Desk  // nil: there is only the cluster to look at.
 }
 
 // model is the state of the screen.
@@ -96,6 +102,19 @@ type model struct {
 	checked  time.Time // When they were made.
 	checking bool
 	scroll   int // Of the help.
+
+	ticks   int
+	looking bool  // The records are being read.
+	deskErr error // Why they could not be.
+	live    []job // The tasks that have not ended, the last one first.
+	past    []job // Every task, as it was a few seconds ago. nil: not read yet.
+	task    string
+	one     *job // The task whose page is open. nil: not read yet.
+	made    map[string]*image.Record
+	gone    map[string]*image.Deletion
+	chosen  []string // The nodes, or the osimages, that were picked with space.
+	sheet   *sheet
+	calm    time.Duration // How long nothing has to be typed before a command is asked again.
 }
 
 func newModel(ctx context.Context, src doctor.Source, o Options) model {
@@ -179,7 +198,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.profile = msg.Profile
 		m.th = NewTheme(m.th.Dark).In(m.profile)
 	case tickMsg:
-		return m, tick()
+		m.ticks++
+		return m, tea.Batch(tick(), m.records())
+	case deskMsg:
+		return m.heardDesk(msg)
+	case settledMsg:
+		if msg.s != m.sheet || msg.round != msg.s.round || m.page != paper {
+			return m, nil
+		}
+		return m, m.ask()
+	case saidMsg:
+		return m.said(msg)
 	case checksMsg:
 		m.all, m.checked, m.checking = msg.all, m.now(), false
 	case viewMsg:
@@ -224,6 +253,9 @@ func (m model) heard(msg viewMsg) (tea.Model, tea.Cmd) {
 // press takes a key.
 func (m model) press(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
+	if m.page == paper && !m.shown {
+		return m.write(msg)
+	}
 	if m.finding {
 		switch k {
 		case "enter", "down":
@@ -270,6 +302,12 @@ func (m model) press(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.move(1 << 20), nil
 	case "enter", "right":
 		m.enter()
+		return m, m.records()
+	case "space":
+		m.choose()
+		return m.move(1), nil
+	case "h", "i", "d", "w", "f", "y", "b", "e", "v", "x", "p", "a", "u", "t":
+		return m, m.act(k)
 	case "n":
 		if m.page == home {
 			m.nodes(pick{})
@@ -316,7 +354,7 @@ func (m *model) up() {
 
 // nodes opens the list of some nodes.
 func (m *model) nodes(p pick) {
-	m.pick, m.find, m.kept = p, "", &picks{}
+	m.pick, m.find, m.kept, m.chosen = p, "", &picks{}, nil
 	delete(m.sel, list)
 	delete(m.at, list)
 	m.open(list)

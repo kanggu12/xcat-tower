@@ -256,6 +256,9 @@ func (c *Cluster) Settings() []string { return nil }
 // Missing are the commands that are not there: the demo needs none.
 func (c *Cluster) Missing() []string { return nil }
 
+// Kept is where the records would be.
+func (c *Cluster) Kept(context.Context) (string, error) { return "/etc/xcat/xcat-tower", nil }
+
 // Free is the room for images.
 func (c *Cluster) Free(string) (int64, error) { return 412 << 30, nil }
 

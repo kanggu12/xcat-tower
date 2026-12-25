@@ -319,6 +319,7 @@ var texts = map[string]string{
 	"doctor.site.unset":        "master and domain have to be set",
 	"doctor.space":             "Space",
 	"doctor.space.free":        "%s has %s free",
+	"doctor.records":           "Records",
 	"doctor.service-nodes":     "Service nodes",
 	"doctor.service-nodes.all": "all %s answer",
 	"doctor.service-nodes.bad": "no answer from %s",

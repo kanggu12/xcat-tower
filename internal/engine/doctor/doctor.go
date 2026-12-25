@@ -25,6 +25,7 @@ const (
 	Commands  = "commands"
 	Site      = "site"
 	Space     = "space"
+	Records   = "records"
 	Servers   = "service-nodes"
 	Nodes     = "nodes"
 	Images    = "images"
@@ -47,7 +48,8 @@ type Source interface {
 	Settings() []string // The files that were read.
 	Missing() []string  // xCAT's commands that are not there.
 	Free(dir string) (int64, error)
-	Profiles(ctx context.Context) error // An error: one is wrong, or two have the same node.
+	Kept(ctx context.Context) (string, error) // Where the records are, or "" for who has none. An error: they cannot be used.
+	Profiles(ctx context.Context) error       // An error: one is wrong, or two have the same node.
 }
 
 // Room is the least free space in /install to make another image in: a packed
@@ -81,6 +83,11 @@ func Run(ctx context.Context, src Source) []Check {
 	add(Site, site["master"] != "" && site["domain"] != "", site["master"], err)
 	free, err := src.Free(install)
 	add(Space, free >= Room, path.Clean(install)+" "+strconv.FormatInt(free, 10), err)
+	if kept, err := src.Kept(ctx); err != nil { // Whatever changes something would stop at once.
+		all = append(all, Check{Name: Records, OK: fact.Some(false), Err: err})
+	} else if kept != "" {
+		add(Records, true, kept, nil)
+	}
 	err = src.Profiles(ctx)
 	var wrong *reason.Reason
 	if errors.As(err, &wrong) { // The settings are wrong. Any other error is a command that failed.

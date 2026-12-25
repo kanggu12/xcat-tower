@@ -181,13 +181,34 @@ func (s *Site) profiles(ctx context.Context) (map[string]string, error) {
 // the other files of xCAT, which a management node that takes over has too. With read
 // nothing is made or changed.
 func (s *Site) Records(ctx context.Context, read bool) (*store.Store, error) {
-	dir := s.Files.State.Dir
-	if dir == "" {
-		site, err := s.Site(ctx)
-		if err != nil {
-			return nil, err
-		}
-		dir = filepath.Join(cmp.Or(site["xcatconfdir"], "/etc/xcat"), "xcat-tower")
+	dir, err := s.kept(ctx)
+	if err != nil {
+		return nil, err
 	}
 	return store.Open(dir, read)
+}
+
+// kept is the folder of the records.
+func (s *Site) kept(ctx context.Context) (string, error) {
+	if dir := s.Files.State.Dir; dir != "" {
+		return dir, nil
+	}
+	site, err := s.Site(ctx)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(cmp.Or(site["xcatconfdir"], "/etc/xcat"), "xcat-tower"), nil
+}
+
+// Kept is the folder of the records, and an error when they cannot be used. For a user
+// who is not root it is "": the records are root's, and nothing is wrong with that.
+func (s *Site) Kept(ctx context.Context) (string, error) {
+	if os.Geteuid() != 0 {
+		return "", nil
+	}
+	dir, err := s.kept(ctx)
+	if err == nil {
+		_, err = store.Open(dir, true)
+	}
+	return dir, err
 }

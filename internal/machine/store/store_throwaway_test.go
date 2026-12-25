@@ -231,6 +231,42 @@ func TestRecordsOfOthersAreLeftAlone(t *testing.T) {
 	}
 }
 
+// Somebody who names a folder in the settings makes it as folders are made.
+func TestAnEmptyFolderIsClosedToOthers(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil { // Whatever the umask is.
+		t.Fatal(err)
+	}
+	if _, err := Open(dir, true); err != nil {
+		t.Errorf("an empty folder cannot be looked at: %v", err)
+	}
+	if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o755 {
+		t.Errorf("it was changed by looking: %v, %v", st.Mode(), err)
+	}
+	if _, err := Open(dir, false); err != nil {
+		t.Errorf("an empty folder was not taken: %v", err)
+	}
+	if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o700 {
+		t.Errorf("it is still open: %v, %v", st.Mode(), err)
+	}
+	// One with something in it may have been written to by others.
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, read := range []bool{true, false} {
+		if _, err := Open(dir, read); err == nil || !strings.Contains(err.Error(), "chmod go= "+dir) {
+			t.Errorf("read %v: got %v", read, err)
+		}
+	}
+	theirs := t.TempDir()
+	if err := os.Chown(theirs, 4242, 4242); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(theirs, false); err == nil {
+		t.Error("the folder of another user was taken")
+	}
+}
+
 func TestAudit(t *testing.T) {
 	s := open(t)
 	var all sync.WaitGroup

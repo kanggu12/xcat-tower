@@ -17,6 +17,7 @@ import (
 
 // odd is the demo without its faults, and with some of its answers changed.
 type odd struct {
+	kept error
 	*demo.Cluster
 	off, silent bool  // Every node is.
 	asking      error // Why none of them could be asked.
@@ -98,6 +99,7 @@ func (o odd) Loads(string, cluster.Image, time.Time) error { return o.loads }
 func (o odd) Free(string) (int64, error)                   { return o.free, nil }
 func (o odd) Profiles(context.Context) error               { return o.profiles }
 func (o odd) Missing() []string                            { return o.missing }
+func (o odd) Kept(context.Context) (string, error)         { return "/records", o.kept }
 func (o odd) Version(ctx context.Context) (string, error)  { return "2.20.1", o.version }
 
 func TestEachCheck(t *testing.T) {
@@ -113,6 +115,8 @@ func TestEachCheck(t *testing.T) {
 		{"all is well", odd{free: plenty}, "", "yes", ""},
 		{"with a switch among the nodes", odd{free: plenty, device: true}, "", "yes", ""},
 		{"no room", odd{free: 1 << 30}, doctor.Space, "no", "/install 1073741824"},
+		{"the records are there", odd{free: plenty}, doctor.Records, "yes", "/records"},
+		{"the records cannot be used", odd{free: plenty, kept: errors.New("open to other users")}, doctor.Records, "no", "open to other users"},
 		{"a command is missing", odd{free: plenty, missing: []string{"xdsh"}}, doctor.Commands, "no", "xdsh"},
 		{"no daemon", odd{free: plenty, version: refused}, doctor.XCAT, "?", "permission denied"},
 		{"a profile that is wrong", odd{free: plenty, profiles: reason.New(reason.CutShort, "")}, doctor.Profiles, "no", "cut-short"},

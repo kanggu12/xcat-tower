@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -45,16 +46,27 @@ func Open(dir string, read bool) (*Store, error) {
 	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) && read {
 		return s, nil
 	}
+	switch empty, err := closed(dir, read); {
+	case err != nil:
+		return nil, err
+	case empty && read: // Nothing was ever done.
+		return s, nil
+	}
 	if !read {
-		for _, d := range []string{dir, s.path("tasks"), s.path("images"), s.path("deletions")} {
-			if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-				return nil, err
-			}
+		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, err
 		}
 	}
 	// Whoever can write here can have root delete an image.
 	if err := own(dir, true); err != nil {
 		return nil, err
+	}
+	if !read { // Not before: a folder that is refused is left as it was.
+		for _, d := range []string{"tasks", "images", "deletions"} {
+			if err := os.Mkdir(s.path(d), 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+				return nil, err
+			}
+		}
 	}
 	switch text, err := os.ReadFile(s.path("format")); {
 	case errors.Is(err, fs.ErrNotExist) && !read:
@@ -84,6 +96,28 @@ func (s *Store) path(parts ...string) string {
 	return filepath.Join(append([]string{s.dir}, parts...)...)
 }
 
+// closed reports whether a folder has nothing in it. Somebody who names a folder in the
+// settings makes it with mkdir, and then everybody can read it. As long as it is empty
+// it is closed to them here, unless read is true.
+func closed(dir string, read bool) (empty bool, err error) {
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return false, nil // It is not there, or is something else, and own says what.
+	}
+	defer f.Close()
+	if _, err := f.Readdirnames(1); !errors.Is(err, io.EOF) {
+		return false, nil
+	}
+	st, err := f.Stat()
+	if err != nil || int(st.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+		return false, err // What another user has made is not taken.
+	}
+	if !read && st.Mode().Perm()&0o077 != 0 {
+		err = f.Chmod(0o700)
+	}
+	return true, err
+}
+
 // own returns an error unless a file or folder is this user's alone.
 func own(path string, folder bool) error {
 	st, err := os.Lstat(path)
@@ -96,7 +130,7 @@ func own(path string, folder bool) error {
 	case int(st.Sys().(*syscall.Stat_t).Uid) != os.Geteuid():
 		return fmt.Errorf("%s belongs to another user", path)
 	case st.Mode().Perm()&0o077 != 0:
-		return fmt.Errorf("%s is open to other users: %s", path, st.Mode().Perm())
+		return fmt.Errorf("%s is open to other users: %s. chmod go= %s closes it", path, st.Mode().Perm(), path)
 	}
 	return nil
 }
